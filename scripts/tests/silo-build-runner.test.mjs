@@ -12,6 +12,8 @@
 //   anyempty   an append build takes ANY rowless object as "nothing new", hiding a malformed answer
 //   replytyped a reply is written over what the person typed
 //   replyquiet a mailbox that could not be searched is recorded as a clean run
+//   replystale an answer to an email since sent again stays on its row
+//   replysame  the same newest rows are looked for every run
 //   replyholds rows are not stored when the mailbox cannot be searched
 //   vaguenote  a refused answer is recorded only as "could not be read", not what was wrong
 import { test } from 'node:test';
@@ -22,7 +24,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_RUNNER_MUTATION || '';
-const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown', 'stalemerge', 'emptyfails', 'anyempty', 'vaguenote', 'replytyped', 'replyquiet', 'replyholds'];
+const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown', 'stalemerge', 'emptyfails', 'anyempty', 'vaguenote', 'replytyped', 'replyquiet', 'replyholds', 'replystale', 'replysame'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const FN = new URL('../../supabase/functions/', import.meta.url);
 const dir = await mkdtemp(join(tmpdir(), 'build-run-'));
@@ -38,12 +40,15 @@ if (MUT === 'anyempty') await swap('_shared/silo-build-core.mjs', "rowObject(val
 if (MUT === 'vaguenote') await swap('silo-build-run/handler.mjs', "error instanceof Refusal || error?.silo_build_core ? error.message", "error instanceof Refusal ? error.message");
 if (MUT === 'replytyped') await swap('_shared/silo-reply-match.mjs', "if (was === v || (was !== '' && ai !== was)) continue;", "if (was === v) continue;");
 if (MUT === 'replyquiet') await swap('silo-build-run/handler.mjs', "const outcome = looked?.unread ? 'partial' : 'ok';", "const outcome = 'ok';");
+if (MUT === 'replystale') await swap('_shared/silo-reply-match.mjs', "if (!of || (r._look && r._look.of) !== of) {", "if (false) {");
+if (MUT === 'replysame') await swap('_shared/silo-reply-match.mjs', "a.last - b.last || ", "");
 if (MUT === 'replyholds') await swap('_shared/silo-reply-match.mjs', "} catch (e) { why = why || String((e && e.message) || e); }", "} catch (e) { throw e; }");
 if (MUT === 'nokeyed') await swap('silo-build-run/handler.mjs', "if (!sameSecret(req.headers.get('x-silo-cron-key'), secret)) return", "if (false) return");
 if (MUT === 'ownerdead') await swap('silo-build-run/handler.mjs', "  if (!build.owner_live) {", "  if (false) {");
 if (MUT === 'overwrite') await swap('silo-build-run/handler.mjs', "    current = { rows: again.rows, version: again.version };", "    current = { rows: again.rows, version: build.version };");
 if (MUT === 'stalemerge') await swap('silo-build-run/handler.mjs', "    if (!sameRead(spec, build.schedule, again.spec, again.schedule, grid)) {", "    if (false) {");
 if (MUT === 'keepown') await swap('_shared/silo-build-core.mjs', "    for (const n of own) row[n] = was && n in was ? was[n] : (row[n] ?? '');", "    for (const n of own) row[n] = '';");
+const R = await import(pathToFileURL(join(dir, '_shared', 'silo-reply-match.mjs')).href);
 const H = await import(pathToFileURL(join(dir, 'silo-build-run', 'handler.mjs')).href);
 
 const OWNER = 'aaaaaaaa-0000-4000-8000-000000000001';
@@ -264,9 +269,30 @@ test('what the person typed in a reply column stays', async () => {
 test('a mailbox that cannot be searched: the rows are stored, what was found stays, and the run says so', async () => {
   const db = fakeDb({ reads: POS }), had = { 'Vendor said': 'arrives Jan 19' };
   const read = async () => { throw new Error('Gmail needs signing in again before SILO can read it.'); };
-  assert.equal(await H.runBuild({ db, build: late({ rows: [{ _key: 'PO-7', PO: 'PO-7', ...had, _ai: had }] }), read }), 'partial');
+  assert.equal(await H.runBuild({ db, build: late({ rows: [{ _key: 'PO-7', PO: 'PO-7', ...had, _ai: had, _look: { of: R.askedOf({ PO: 'PO-7', 'Sent to': 'mia@harbor.example', Sent: '2026-12-20T10:00:00Z' }, REPLIES), at: 1 } }] }), read }), 'partial');
   const [s] = stored(db);
   assert.deepEqual([s.p_outcome, s.p_rows.length, s.p_rows[0]['Vendor said'], s.p_note], ['partial', 2, 'arrives Jan 19', 'Refreshed 2 rows. Gmail could not be searched for 2 rows.']);
+});
+
+test('an order sent again, or not sent any more, loses the old answer even when the mailbox cannot be searched', async () => {
+  const had = { 'Vendor said': 'arrives Jan 19', 'New date': '2027-01-19' }, was = { _key: 'PO-7', PO: 'PO-7', 'Sent to': 'mia@harbor.example', Sent: '2026-12-20T10:00:00Z', ...had, _ai: had };
+  was._look = { of: R.askedOf(was, REPLIES), at: 1 };
+  for (const sent_at of [null, '2026-12-26T10:00:00Z']) {
+    const db = fakeDb({ reads: { [POSQL]: [{ po_name: 'PO-7', sent_to: 'mia@harbor.example', sent_at }] } });
+    await H.runBuild({ db, build: late({ rows: [was] }), read: async () => { throw new Error('down'); } });
+    const [r] = stored(db)[0].p_rows;
+    assert.deepEqual([r['Vendor said'], r['New date'], r._ai], ['', '', undefined], String(sent_at));
+  }
+});
+
+test('a list longer than one look: the next run starts with the rows this one left', async () => {
+  const many = Array.from({ length: 45 }, (_, i) => ({ po_name: 'PO-' + (100 + i), sent_to: 'mia@harbor.example', sent_at: new Date(Date.UTC(2026, 10, 1 + i)).toISOString() }));
+  const seen = [], read = async (q) => { seen.push(/"(PO-\d+)"/.exec(q.args.query)[1]); return { ok: true, structured: {} }; };
+  const one = fakeDb({ reads: { [POSQL]: many } });
+  assert.equal(await H.runBuild({ db: one, build: late(), read, clock: () => 1000 }), 'ok');
+  assert.equal(stored(one)[0].p_note, 'Refreshed 45 rows. 5 rows searched next time.');
+  await H.runBuild({ db: fakeDb({ reads: { [POSQL]: many } }), build: late({ rows: stored(one)[0].p_rows }), read, clock: () => 2000 });
+  assert.equal(new Set(seen).size, 45);
 });
 
 test('the person stopped it looking while it ran: the answers are not laid in', async () => {

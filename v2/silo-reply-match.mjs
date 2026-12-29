@@ -77,26 +77,46 @@ export function replySearch(w) {
   return { query: `from:(${w.from.join(' OR ')}) ${quote(w.names[0])} after:${Math.floor(Date.parse(w.since) / 1000)}`, pageSize: 5 };
 }
 
-/** Which of a grid's rows can be asked about: who was written to, by what name, and when. */
+/** What a row asks the mailbox: who was written to, by what name, and when.
+ *  null when it has not all three. */
+function askOf(r, replies) {
+  const from = [...new Set(String(r[replies.to] || '').split(/[\s,;<>]+/).filter(plain))], name = String(r[replies.name] || '').trim(), since = String(r[replies.since] || '');
+  if (!from.length || !name || !Number.isFinite(Date.parse(since))) return null;
+  return { from, names: [name], since };
+}
+/** The same, in one string: an answer belongs to a row only while this holds. */
+export function askedOf(r, replies) {
+  const w = askOf(r, replies);
+  return w && JSON.stringify([replies.connection, [...new Set(w.from.map(address))].sort(), w.names[0], Date.parse(w.since)]);
+}
+// A row known only by its place in the list is another row once the list moves.
+const PLACE = /^#\d+$/;
+
+/** The rows to look for, longest since the last look first, then the newest. */
 export function repliesAsked(rows, replies) {
-  return (rows || []).filter((r) => r && r._key != null).map((r) => ({
-    key: String(r._key), from: [...new Set(String(r[replies.to] || '').split(/[\s,;<>]+/).filter(plain))], names: [String(r[replies.name] || '').trim()].filter(Boolean), since: String(r[replies.since] || ''),
-  })).filter((w) => w.from.length && w.names.length && Number.isFinite(Date.parse(w.since)))
-    .sort((a, b) => Date.parse(b.since) - Date.parse(a.since));
+  return (rows || []).flatMap((r) => {
+    const w = r && r._key != null && askOf(r, replies);
+    if (!w) return [];
+    const of = askedOf(r, replies);
+    return [{ key: String(r._key), of, last: r._look && r._look.of === of ? Number(r._look.at) || 0 : 0, ...w }];
+  }).sort((a, b) => a.last - b.last || Date.parse(b.since) - Date.parse(a.since));
 }
 
 /**
- * Look for each row's answer, newest first. Searches only, through `read`.
- * @returns { found: Map(key -> reply | null), unread, why } a row not reached is not in `found`
+ * Look for the rows' answers. Searches only, through `read`; at most `most` a
+ * look, and a row tried now (answered or not) goes behind the ones that were not.
+ * @returns { found: Map(key -> reply | null), tried: Map(key -> what was asked),
+ *   at, unread, waiting, why }  unread: could not be searched; waiting: next time
  */
-export async function lookForReplies({ rows, replies, read, room = () => true, most = REPLIES_MOST }) {
-  const all = repliesAsked(rows, replies), queue = all.slice(0, most), known = [...new Set((rows || []).map((r) => String(r[replies.name] || '').trim()).filter(Boolean))];
-  const found = new Map();
+export async function lookForReplies({ rows, replies, read, room = () => true, most = REPLIES_MOST, at = Date.now() }) {
+  const all = repliesAsked(rows, replies), able = all.filter((w) => !PLACE.test(w.key)), queue = able.slice(0, most), known = [...new Set((rows || []).map((r) => String(r[replies.name] || '').trim()).filter(Boolean))];
+  const found = new Map(), tried = new Map();
   let why = '';
   await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, queue.length) }, async () => {
     while (queue.length) {
       const w = queue.shift();
       if (!room()) continue;
+      tried.set(w.key, w.of);
       try {
         const got = await read(REPLY_TOOL, replySearch(w));
         if (!got || got.ok === false) throw new Error((got && got.error) || 'no answer');
@@ -106,33 +126,49 @@ export async function lookForReplies({ rows, replies, read, room = () => true, m
       } catch (e) { why = why || String((e && e.message) || e); }
     }
   }));
-  return { found, unread: all.length - found.size, why };
+  // Not one search in the time there was is a look that failed, not a queue.
+  const waiting = tried.size ? able.length - tried.size : 0;
+  return { found, tried, at, unread: all.length - waiting - found.size, waiting, why };
 }
 
 /** What was found, laid in the grid's reply columns. What a person typed there
  *  stays; what SILO wrote follows the newest answer, or goes when there is none
- *  since the last email. Returns how many rows have an answer they had not. */
-export function applyReplies(rows, replies, found) {
+ *  since the last email, or when the row now asks something else (sent again,
+ *  not sent, another mailbox): with or without a look, an answer to another
+ *  email is never left standing. Returns how many rows have a new answer. */
+export function applyReplies(rows, replies, looked = null) {
   let fresh = 0;
+  const { found = new Map(), tried = new Map(), at = 0, waiting = 0 } = looked || {};
   const out = (rows || []).map((r) => {
-    if (!found.has(String(r._key))) return r;
-    const got = found.get(String(r._key)), said = { [replies.words]: got ? got.words : '', ...(replies.date ? { [replies.date]: (got && got.date) || '' } : {}), ...(replies.link ? { [replies.link]: (got && got.url) || '' } : {}) };
+    const key = String(r._key), of = PLACE.test(key) ? null : askedOf(r, replies);
+    const lay = (row, said) => {
+      const next = { ...row, _ai: { ...row._ai } };
+      for (const [n, v] of Object.entries(said)) {
+        const was = row[n] ?? '', ai = row._ai && row._ai[n];
+        if (was === v || (was !== '' && ai !== was)) continue;
+        next[n] = v;
+        if (v === '') delete next._ai[n]; else next._ai[n] = v;
+        if (n === replies.words && v !== '') fresh += 1;
+      }
+      if (!Object.keys(next._ai).length) delete next._ai;
+      return Object.keys(said).some((n) => next[n] !== row[n]) ? next : row;
+    };
+    const said = (got) => ({ [replies.words]: got ? got.words : '', ...(replies.date ? { [replies.date]: (got && got.date) || '' } : {}), ...(replies.link ? { [replies.link]: (got && got.url) || '' } : {}) });
     let row = r;
-    for (const [n, v] of Object.entries(said)) {
-      const was = r[n] ?? '', ai = r._ai && r._ai[n];
-      if (was === v || (was !== '' && ai !== was)) continue;
-      if (row === r) row = { ...r, _ai: { ...r._ai } };
-      row[n] = v;
-      if (v === '') delete row._ai[n]; else row._ai[n] = v;
-      if (n === replies.words && v !== '') fresh += 1;
+    if (!of || (r._look && r._look.of) !== of) { const { _look, ...rest } = lay(row, said(null)); row = rest; }
+    if (of && tried.get(key) === of) {
+      if (found.has(key)) row = lay(row, said(found.get(key)));
+      // The turn matters only where some had to wait: a look that reached
+      // every row and found nothing new leaves them exactly as they were.
+      if (waiting || !row._look) row = { ...row, _look: { of, at } };
     }
-    if (row !== r && !Object.keys(row._ai).length) delete row._ai;
     return row;
   });
   return { rows: out, fresh };
 }
 
 /** What a look came to, in a few words; '' when it found nothing new. */
-export function repliesWords({ fresh = 0, unread = 0 } = {}, connection) {
-  return [fresh ? `${fresh} new ${fresh === 1 ? 'reply' : 'replies'}.` : '', unread ? `${connection} could not be searched for ${unread} ${unread === 1 ? 'row' : 'rows'}.` : ''].filter(Boolean).join(' ');
+export function repliesWords({ fresh = 0, unread = 0, waiting = 0 } = {}, connection) {
+  const n = (x) => `${x} ${x === 1 ? 'row' : 'rows'}`;
+  return [fresh ? `${fresh} new ${fresh === 1 ? 'reply' : 'replies'}.` : '', unread ? `${connection} could not be searched for ${n(unread)}.` : '', waiting ? `${n(waiting)} searched next time.` : ''].filter(Boolean).join(' ');
 }

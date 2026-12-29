@@ -98,7 +98,7 @@ async function fillFor({ db, build, grid, source, rows, fetchImpl, now, actionsO
 async function repliesFor({ db, build, grid, rows, fetchImpl, now, actionsOn, read = readVisibleConnection, deadline, clock }) {
   let visible = null;
   return await lookForReplies({
-    rows, replies: grid.replies, room: () => clock() < deadline,
+    rows, replies: grid.replies, room: () => clock() < deadline, at: clock(),
     read: async (toolName, args) => {
       if (!actionsOn) throw new Refusal('Connected apps are not switched on for this workspace.', 403);
       visible ||= Promise.resolve(db.rpc('silo_build_owner_connections', { p_build: build.id })).then(check);
@@ -151,9 +151,9 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
     let answers = '';
     if (grid.replies) {
       looked ||= await repliesFor({ db, build, grid, rows: merged.rows, fetchImpl, now, actionsOn, read, deadline: Math.min(deadline - ROOM_MS / 2, clock() + REPLIES_MS), clock });
-      const laid = applyReplies(merged.rows, grid.replies, looked.found);
+      const laid = applyReplies(merged.rows, grid.replies, looked);
       merged.rows = laid.rows;
-      answers = repliesWords({ fresh: laid.fresh, unread: looked.unread }, grid.replies.connection);
+      answers = repliesWords({ ...looked, fresh: laid.fresh }, grid.replies.connection);
     }
     const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, answers, words].filter(Boolean).join(' ');
     const outcome = looked?.unread ? 'partial' : 'ok';

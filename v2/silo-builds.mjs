@@ -15,8 +15,8 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=6';
-import * as R from './silo-reply-match.mjs?v=1';
+import * as C from './silo-build-core.mjs?v=7';
+import * as R from './silo-reply-match.mjs?v=2';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
 const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
@@ -64,11 +64,12 @@ export function readWords(before, out, build) {
   if (out.unsearched) return { ok: false, words: out.unsearched };
   const g = build.spec.blocks.find((b) => b.type === 'grid');
   if (!g || !g.source) return { ok: true, words: '' };
-  const was = new Map(before.map((r) => [String(r._key), JSON.stringify(r)])), now = new Map((build.rows || []).map((r) => [String(r._key), JSON.stringify(r)]));
+  // When a row was last looked for is no change in it.
+  const of = (rows) => new Map((rows || []).map(({ _look, ...r }) => [String(r._key), JSON.stringify(r)])), was = of(before), now = of(build.rows);
   const fresh = [...now.keys()].filter((k) => !was.has(k)).length, gone = [...was.keys()].filter((k) => !now.has(k)).length;
   const changed = [...now].filter(([k, r]) => was.has(k) && was.get(k) !== r).length;
   const said = [fresh && fresh + (fresh === 1 ? ' new row' : ' new rows'), changed && changed + ' changed', gone && gone + ' gone'].filter(Boolean);
-  return { ok: true, words: said.join(', ') || 'nothing new' };
+  return { ok: true, words: [said.join(', ') || 'nothing new', out.waiting].filter(Boolean).join(', ') };
 }
 const CADENCE_LABEL = { weekdays: 'Weekdays', daily: 'Every day', monday: 'Mondays', month_first: '1st of month' };
 const KIND_LABEL = { tracker: 'Tracker', tech_pack: 'Tech pack', brief: 'Brief', plan: 'Plan', comparison: 'Comparison',
@@ -465,13 +466,19 @@ export function laidOver(base, mine, now) {
   const was = new Map(((base && base.rows) || []).map((r) => [String(r._key), r])), here = new Map((mine.rows || []).map((r) => [String(r._key), r]));
   const own = g.columns.filter((c) => !c.field).map((c) => c.name);
   const mg = mine.spec.blocks.find((b) => b.type === 'grid') || {};
+  const answer = (n) => !!g.replies && [g.replies.words, g.replies.date, g.replies.link].includes(n);
   const sameAsk = fillAsk(mine) === fillAsk(now), same = (a, b) => JSON.stringify(sorted(a ?? null)) === JSON.stringify(sorted(b ?? null));
   out.rows = (out.rows || []).filter((r) => here.has(String(r._key)) || !was.has(String(r._key))).map((r) => {
     const m = here.get(String(r._key)), w = was.get(String(r._key)) || C.newRow({ _key: r._key }, g.columns, g.detail || null);
     if (!m) return r;
     const row = { ...r };
     for (const n of own) if (n in m && String(m[n] ?? '') !== String(w[n] ?? '')) {
+      if (answer(n) && (m[n] ?? '') === '' && C.siloWrote(w, n)) continue;
       if (!C.siloWrote(m, n)) { row[n] = m[n]; continue; }
+      // An answer from the mailbox only while the row still asks the same.
+      const at = answer(n) && R.askedOf(row, g.replies);
+      if (answer(n) && !(at && m._look && m._look.of === at && m._look.at >= ((r._look && r._look.of === at && r._look.at) || 0))) continue;
+      if (at) row._look = m._look;
       // What SILO wrote goes only where a fill may: a cell still blank, for the same instruction.
       if (sameAsk && (row[n] ?? '') === '') { row[n] = m[n]; row._ai = { ...row._ai, [n]: m[n] }; }
     }
@@ -486,7 +493,7 @@ export function laidOver(base, mine, now) {
   // wrote in it for another instruction does not, and it waits for the new one.
   const added = (mine.rows || []).filter((r) => !was.has(String(r._key)) && !there.has(String(r._key)) && (r._manual || sameRead)).map((r) => {
     if (r._manual || sameAsk) return r;
-    const { _ai, _full, _due, _miss, ...row } = r;
+    const { _ai, _full, _due, _miss, _look, ...row } = r;
     for (const n of Object.keys(_ai || {})) if (C.siloWrote(r, n)) row[n] = '';
     return C.newRow(row, g.columns, g.detail || null);
   });
@@ -505,7 +512,7 @@ export function sameDesign(a, b) {
 export function contextOf(build, mode, edited) {
   const { asks: _asks, words: _words, ...spec } = clone(build.spec);
   const instructions = Object.fromEntries(C.linesOf(build).filter((l) => l.text).map((l) => [l.key, l.text]));
-  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
+  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, _look, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
 }
 
 /* What is stored. */
@@ -551,7 +558,7 @@ export async function refresh(build, o, { withApps = false, grid: withGrid = tru
     readSql(o, s.sql).then((rows) => { data[s.id] = { rows }; }, (e) => { data[s.id] = { error: String(e && e.message || e) }; })));
   const grid = build.spec.blocks.find((b) => b.type === 'grid');
   const src = grid && grid.source ? build.spec.sources.find((s) => s.id === grid.source) : null;
-  let added = 0, gridError = null, unsearched = '';
+  let added = 0, gridError = null, unsearched = '', waiting = '';
   if (withGrid && src && (src.kind === 'sql' || withApps)) {
     try {
       const incoming = src.kind === 'sql'
@@ -566,15 +573,18 @@ export async function refresh(build, o, { withApps = false, grid: withGrid = tru
       }
       build.rows = merged.rows.slice(0, C.ROWS_MAX);
       added = merged.added;
-      // Its owner's mailbox and nobody else's: what is found is stored for all who open it.
-      if (replies && grid.replies && (!build.created_by || build.created_by === o.userId)) {
-        const looked = await R.lookForReplies({ rows: build.rows, replies: grid.replies, read: (tool, args) => readApp(o, { connection: grid.replies.connection, tool, arguments: args }) });
-        build.rows = R.applyReplies(build.rows, grid.replies, looked.found).rows;
-        if (looked.unread) unsearched = R.repliesWords(looked, grid.replies.connection).replace(/\.$/, '');
+      if (grid.replies) {
+        // Its owner's mailbox and nobody else's: what is found is stored for all who open it.
+        const looked = replies && (!build.created_by || build.created_by === o.userId)
+          ? await R.lookForReplies({ rows: build.rows, replies: grid.replies, read: (tool, args) => readApp(o, { connection: grid.replies.connection, tool, arguments: args }) }) : null;
+        build.rows = R.applyReplies(build.rows, grid.replies, looked).rows;
+        const said = (x) => R.repliesWords(x, grid.replies.connection).replace(/\.$/, '');
+        if (looked && looked.unread) unsearched = said({ unread: looked.unread });
+        else if (looked && looked.waiting) waiting = said({ waiting: looked.waiting });
       }
     } catch (e) { gridError = String(e && e.message || e); }
   }
-  return { data, added, gridError, ...(unsearched ? { unsearched } : {}) };
+  return { data, added, gridError, ...(unsearched ? { unsearched } : {}), ...(waiting ? { waiting } : {}) };
 }
 
 /* ------------------------------------------------------------ drawing */

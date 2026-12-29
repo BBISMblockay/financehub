@@ -11,6 +11,9 @@ const CFG = { connection: 'Gmail', to: 'Sent to', name: 'PO', since: 'Sent', wor
 const COLS = [{ name: 'PO', type: 'text', field: 'po' }, { name: 'Sent to', type: 'text', field: 'to' }, { name: 'Sent', type: 'date', field: 'sent' },
   { name: 'Vendor said', type: 'text' }, { name: 'New date', type: 'date' }, { name: 'Email', type: 'link' }, { name: 'Status', type: 'choice', options: ['Open'], start: 'Open' }];
 const row = (k, over = {}) => ({ _key: k, PO: k, 'Sent to': 'mia@harbor.example', Sent: '2026-12-20T10:00:00Z', 'Vendor said': '', 'New date': '', Email: '', ...over });
+const asked = (r) => ({ ...r, _look: { of: R.askedOf(r, CFG), at: 1 } });
+// What a look that found this, for this row, hands over.
+const look = (r, got) => ({ found: new Map(got === undefined ? [] : [[r._key, got]]), tried: new Map([[r._key, R.askedOf(r, CFG)]]), at: 2 });
 const mail = (snippet, over = {}) => ({ messages: [{ subject: 'Re: order', snippet, sender: 'Mia <mia@harbor.example>', date: '2026-12-22T10:00:00Z', viewUrl: 'https://mail.google.com/x', ...over }] });
 
 test('the canvas copy is byte-for-byte the shared one', async () => {
@@ -42,23 +45,24 @@ test('an address cannot widen the search', () => {
 test('an answer goes in its own row; a date only when it is that order\'s', async () => {
   const rows = [row('PO-7'), row('PO-8')];
   const got = await R.lookForReplies({ rows, replies: CFG, read: async (_t, { query }) => ({ structured: { threads: [query.includes('"PO-7"') ? mail('PO-7 arrives Jan 19') : mail('PO-8 is late. PO-7 arrives Jan 19')] } }) });
-  const { rows: out, fresh } = R.applyReplies(rows, CFG, got.found);
+  const { rows: out, fresh } = R.applyReplies(rows, CFG, got);
   assert.equal(fresh, 2);
   assert.deepEqual(out.map((r) => [r['Vendor said'], r['New date'], r.Email]), [['PO-7 arrives Jan 19', '2027-01-19', 'https://mail.google.com/x'], ['PO-8 is late. PO-7 arrives Jan 19', '', 'https://mail.google.com/x']]);
   assert.deepEqual(out[0]._ai, { 'Vendor said': 'PO-7 arrives Jan 19', 'New date': '2027-01-19', Email: 'https://mail.google.com/x' });
-  assert.equal(R.applyReplies(out, CFG, got.found).fresh, 0, 'the same answer is not news twice');
+  assert.equal(R.applyReplies(out, CFG, got).fresh, 0, 'the same answer is not news twice');
 });
 
 test('a newer answer takes the old one\'s place, date and all; what a person typed stays', () => {
   const ai = { 'Vendor said': 'arrives Jan 19', 'New date': '2027-01-19' };
-  const was = row('PO-7', { ...ai, _ai: ai }), now = new Map([['PO-7', { words: 'It slipped again', date: null, url: '' }]]);
+  const was = asked(row('PO-7', { ...ai, _ai: ai })), now = look(was, { words: 'It slipped again', date: null, url: '' });
   const [r] = R.applyReplies([was], CFG, now).rows;
-  assert.deepEqual([r['Vendor said'], r['New date'], r._ai], ['It slipped again', '', { 'Vendor said': 'It slipped again' }]);
+  assert.deepEqual([r['Vendor said'], r['New date'], r._ai, r._look.at], ['It slipped again', '', { 'Vendor said': 'It slipped again' }, 1]);
   const [mine] = R.applyReplies([{ ...was, 'New date': '2027-02-01' }], CFG, now).rows;
   assert.deepEqual([mine['Vendor said'], mine['New date']], ['It slipped again', '2027-02-01']);
-  const [none] = R.applyReplies([was], CFG, new Map([['PO-7', null]])).rows;
+  const [none] = R.applyReplies([was], CFG, look(was, null)).rows;
   assert.deepEqual([none['Vendor said'], none['New date'], none._ai], ['', '', undefined], 'no answer since the last email');
-  assert.equal(R.applyReplies([was], CFG, new Map()).rows[0], was, 'not looked for: as it was');
+  assert.equal(R.applyReplies([was], CFG).rows[0], was, 'not looked for: as it was');
+  assert.equal(R.applyReplies([was], CFG, look(was)).rows[0], was, 'the mailbox could not be searched: as it was');
 });
 
 test('a mailbox that does not answer is said, never taken for no reply', async () => {
@@ -76,8 +80,54 @@ test('the newest are looked for first, only so many at once, and the rest are co
   const rows = Array.from({ length: 45 }, (_, i) => row('PO-' + i, { Sent: new Date(Date.UTC(2026, 10, 1 + i)).toISOString() }));
   const seen = [];
   const got = await R.lookForReplies({ rows, replies: CFG, read: async (_t, a) => { seen.push(a.query); return { structured: {} }; } });
-  assert.deepEqual([seen.length, got.unread], [R.REPLIES_MOST, 5]);
+  assert.deepEqual([seen.length, got.unread, got.waiting], [R.REPLIES_MOST, 0, 5]);
+  assert.equal(R.repliesWords(got, 'Gmail'), '5 rows searched next time.');
   assert.match(seen[0], /"PO-44"/);
   const late = await R.lookForReplies({ rows, replies: CFG, room: () => false, read: async () => assert.fail('out of time') });
   assert.equal(late.unread, 45);
+});
+
+test('a list longer than one look is all looked for over the next, failed searches included', async () => {
+  let rows = Array.from({ length: 45 }, (_, i) => row('PO-' + i, { Sent: new Date(Date.UTC(2026, 10, 1 + i)).toISOString() }));
+  for (const read of [async () => ({ structured: {} }), async () => { throw new Error('down'); }]) {
+    const looks = [];
+    for (const at of [10, 20]) {
+      const seen = [];
+      const got = await R.lookForReplies({ rows, replies: CFG, at, read: (t, a) => { seen.push(/"(PO-\d+)"/.exec(a.query)[1]); return read(t, a); } });
+      rows = R.applyReplies(rows, CFG, got).rows; looks.push(seen);
+    }
+    assert.deepEqual(looks[1].slice(0, 5).sort(), ['PO-0', 'PO-1', 'PO-2', 'PO-3', 'PO-4']);
+    rows = rows.map(({ _look, ...r }) => r);
+  }
+  // Out of time part of the way: the ones not reached come first next time.
+  let n = 0;
+  const cut = await R.lookForReplies({ rows, replies: CFG, at: 30, room: () => n < 10, read: async () => { n += 1; return { structured: {} }; } });
+  rows = R.applyReplies(rows, CFG, cut).rows;
+  assert.equal(cut.waiting, 45 - cut.tried.size);
+  assert.ok(R.repliesAsked(rows, CFG).slice(0, cut.waiting).every((w) => !cut.tried.has(w.key)));
+});
+
+test('an answer stays only while the row asks the same: sent again, not sent, or another mailbox, it goes', () => {
+  const ai = { 'Vendor said': 'arrives Jan 19', 'New date': '2027-01-19' }, was = asked(row('PO-7', { ...ai, _ai: ai }));
+  for (const [r, cfg] of [[{ ...was, Sent: '' }, CFG], [{ ...was, Sent: '2026-12-26T10:00:00Z' }, CFG], [{ ...was, 'Sent to': 'sam@harbor.example' }, CFG], [{ ...was, PO: 'PO-8' }, CFG], [was, { ...CFG, connection: 'Other' }]]) {
+    // Nobody looked, and a look that could not search, come to the same.
+    for (const looked of [null, { found: new Map(), tried: new Map([['PO-7', R.askedOf(r, cfg)]]), at: 2 }]) {
+      const [out] = R.applyReplies([r], cfg, looked).rows;
+      assert.deepEqual([out['Vendor said'], out['New date'], out._ai], ['', '', undefined], JSON.stringify([r.Sent, r['Sent to'], r.PO, cfg.connection]));
+    }
+    assert.equal(R.applyReplies([{ ...r, 'New date': '2027-02-01' }], cfg).rows[0]['New date'], '2027-02-01', 'what a person typed stays');
+  }
+  // The same moment written another way is the same email.
+  assert.equal(R.applyReplies([{ ...was, Sent: '2026-12-20T10:00:00+00:00', 'Sent to': 'MIA@harbor.example' }], CFG).rows[0]['New date'], '2027-01-19');
+  // An answer to what the row asked before the look came back is not laid in.
+  const late = R.applyReplies([{ ...was, Sent: '2026-12-26T10:00:00Z' }], CFG, look(was, { words: 'old news', date: null, url: '' })).rows[0];
+  assert.deepEqual([late['Vendor said'], late._look], ['', undefined]);
+});
+
+test('a row known only by its place in the list is never looked for, and keeps no answer', async () => {
+  const rows = [row('#0', { PO: 'PO-7' })];
+  const got = await R.lookForReplies({ rows, replies: CFG, read: async () => assert.fail('searched') });
+  assert.equal(got.unread, 1);
+  const ai = { 'Vendor said': 'arrives Jan 19' };
+  assert.equal(R.applyReplies([{ ...rows[0], ...ai, _ai: ai }], CFG, got).rows[0]['Vendor said'], '');
 });

@@ -38,6 +38,8 @@ const MUTATIONS = {
   appondraw: ['/silo-builds.mjs', "    const out = await refresh(st.build, o, { withApps: false, draft: st.draft, replies: st.draft || !st.build.id });", "    const out = await refresh(st.build, o, { withApps: true });"],
   // Whoever opens a shared build searches their own mailbox into it.
   otherbox: ['/silo-builds.mjs', "(!build.created_by || build.created_by === o.userId)", "true"],
+  // Only a look in the mailbox takes away an answer to an email since sent again.
+  replystale: ['/silo-builds.mjs', "build.rows = R.applyReplies(build.rows, grid.replies, looked).rows;", "if (looked) build.rows = R.applyReplies(build.rows, grid.replies, looked).rows;"],
   // A renamed column is no longer the one replies go in.
   replyrename: ['/silo-builds.mjs', "keepReplies(g, was.name, col.name)", "keepReplies(g)"],
   // A mailbox that could not be searched reads as checked.
@@ -1347,6 +1349,28 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.ok('it says one changed', /1 changed/.test(await text(tk, '[data-build-checked]')));
     await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version > 1);
     R.eq([(await stored(tk)).rows[0]['New date'], (await stored(tk)).spec.blocks[0].replies.words], ['2027-01-19', 'Vendor said']);
+    await tk.close();
+
+    R.test('an order sent again loses the answer to the earlier email as soon as it is read, for whoever opens it', async () => {});
+    const HAD = { 'Vendor said': 'PO-7 arrives Jan 2', 'New date': '2027-01-02' };
+    for (const by of [USER, OTHER]) {
+      tk = await openLate(LATE({ created_by: by, shared: by === OTHER, rows: [{ _key: 'PO-7', PO: 'PO-7', 'Sent to': 'mia@harbor.example', Sent: '2026-12-10T10:00:00Z', ...HAD, _ai: HAD,
+        _look: { of: JSON.stringify(['Gmail', ['mia@harbor.example'], 'PO-7', Date.parse('2026-12-10T10:00:00Z')]), at: 1 } }] }), ANSWERED);
+      await until(tk, () => /Dec 20|2026-12-20/.test((document.querySelector('[data-row="PO-7"]') || {}).innerText || ''));
+      const shown = await tk.evaluate(() => { const r = document.querySelector('[data-row="PO-7"]'); return r.innerText + [...r.querySelectorAll('input,textarea')].map((x) => x.value).join(' '); });
+      R.eq([/Jan 2|2027-01-02/.test(shown), (await edges(tk, 'silo-action-run')).length], [false, 0]);
+      await tk.close();
+    }
+
+    R.test('a second look that finds the same is nothing new, and saves nothing', async () => {});
+    tk = await openLate(LATE(), ANSWERED);
+    await tk.click('[data-build-run]');
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version > 1);
+    const once = (await stored(tk)).version;
+    await tk.click('[data-build-run]');
+    await until(tk, () => /nothing new/.test((document.querySelector('[data-build-checked]') || {}).textContent || ''));
+    await tk.waitForTimeout(1500);
+    R.eq([(await stored(tk)).version, (await edges(tk, 'silo-action-run')).length], [once, 2]);
     await tk.close();
 
     R.test('a reply column goes on being filled under its new name', async () => {});
