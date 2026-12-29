@@ -214,5 +214,55 @@ test('only superseded read-only checks on an identical ref can be canceled', () 
   }
 });
 
+/** The slugs the workflow would deploy for these changed paths. */
+function picks(files, touched) {
+  const dir = mkdtempSync(join(tmpdir(), 'pick-fns-'));
+  for (const [path, body] of Object.entries(files)) {
+    mkdirSync(join(dir, 'supabase/functions', path, '..'), { recursive: true });
+    writeFileSync(join(dir, 'supabase/functions', path), body);
+  }
+  const list = join(dir, 'touched-files.txt');
+  writeFileSync(list, touched.map((t) => `supabase/functions/${t}\n`).join(''));
+  const out = spawnSync('node', [join(ROOT, 'scripts/functions-to-deploy.mjs'), list], { cwd: dir, encoding: 'utf8' });
+  eq(out.status, 0, `exit status (${out.stderr})`);
+  return out.stdout.split('\n').filter(Boolean);
+}
+const BORROWERS = {
+  'lender/index.ts': "import { a } from './a-lib.mjs';\n",
+  'lender/a-lib.mjs': 'export const a = 1;\n',
+  'lender/a.test.mjs': "import { a } from './a-lib.mjs';\n",
+  'direct/index.ts': "import {\n  a,\n} from '../lender/a-lib.mjs';\n",
+  'through/index.ts': "import './handler.mjs';\n",
+  'through/handler.mjs': "export { a } from \"../_shared/wrap.mjs\";\n",
+  '_shared/wrap.mjs': "export const a = (await import('../lender/a-lib.mjs')).a;\n",
+  'alone/index.ts': "import { serve } from 'https://example.test/lender/a-lib.mjs';\n",
+  'loop/index.ts': "import './b.mjs';\n",
+  'loop/b.mjs': "import './index.ts';\n",
+};
+
+test('a function that imports a changed file from another one is deployed with it', () => {
+  eq(picks(BORROWERS, ['lender/a-lib.mjs']), ['direct', 'lender', 'through'], 'a borrowed file');
+  eq(picks(BORROWERS, ['_shared/wrap.mjs']), ['through'], 'a shared file');
+  eq(picks(BORROWERS, ['alone/index.ts']), ['alone'], 'its own file only');
+  eq(picks(BORROWERS, ['lender/a.test.mjs']), ['lender'], 'a file nobody bundles');
+  eq(picks(BORROWERS, ['CLAUDE.md', 'gone/lib.mjs', '_shared/unused.mjs']), [], 'nothing to deploy');
+  eq(picks(BORROWERS, []), [], 'an empty merge');
+});
+
+test('the real borrowers of the shared chat files are found', () => {
+  const list = join(mkdtempSync(join(tmpdir(), 'pick-real-')), 'touched.txt');
+  writeFileSync(list, 'supabase/functions/silo-chat/model-request-lib.mjs\n');
+  const out = spawnSync('node', ['scripts/functions-to-deploy.mjs', list], { cwd: ROOT, encoding: 'utf8' });
+  const slugs = out.stdout.split('\n').filter(Boolean);
+  for (const slug of ['silo-chat', 'silo-chat-prompt-warm', 'silo-today-background']) ok(slugs.includes(slug), `${slug} missing from ${slugs}`);
+  ok(slugs.length < 12, `far too many: ${slugs}`);
+});
+
+test('the workflow asks that rule for its list, and a failure of it stops the run', () => {
+  const wf = read('.github/workflows/auto-apply-migrations.yml');
+  ok(/^\s*node scripts\/functions-to-deploy\.mjs touched-files\.txt > deploy-functions\.txt$/m.test(wf), 'the list is made some other way');
+  ok(wf.indexOf('set -euo pipefail') < wf.indexOf('functions-to-deploy.mjs touched-files.txt'), 'its failure would be forgiven');
+});
+
 console.log(`\n${count - failures}/${count} checks passed`);
 process.exit(failures ? 1 : 0);

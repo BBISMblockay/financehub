@@ -478,6 +478,8 @@ on:
       - 'v2/integrations.html'
       - '.github/workflows/deploy-edge-function.yml'
       - 'scripts/deploy-edge-functions.sh'
+      - 'scripts/functions-to-deploy.mjs'
+      - 'scripts/lib/functions-to-deploy.mjs'
       - 'supabase/functions/google-oauth-start/**'
       - 'supabase/functions/google-oauth-callback/**'
       - 'supabase/functions/tiktok-oauth-start/**'

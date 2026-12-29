@@ -57,6 +57,8 @@ jobs:
         uses: supabase/setup-cli@v1
         with:
           version: latest
+          # Without it the release look-up shares GitHub's unauthenticated limit.
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Validate inputs
         run: |

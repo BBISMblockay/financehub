@@ -126,8 +126,8 @@ Database rules: `supabase/CLAUDE.md`.
 
 ## Edge functions (summary)
 
-Sources are in `supabase/functions/`. **Merging to `main` deploys the functions that merge changed**, and
-nothing else, inside the `auto-apply-migrations.yml` job itself (`scripts/deploy-edge-functions.sh`; the
+Sources are in `supabase/functions/`. **Merging to `main` deploys the functions that merge changed**,
+any that import a file it changed, and nothing else, inside the `auto-apply-migrations.yml` job itself (`scripts/deploy-edge-functions.sh`; the
 "Deploy Edge Function" workflow is the by-hand route for a redeploy or for `all`). An agent never
 deploys by hand without Blake's approval; the merge is what carries it. Never paste source through an API client. Several deployed functions
 and triggers have no source here. Rules: `supabase/functions/CLAUDE.md`. Per-function reference:
@@ -137,7 +137,7 @@ and triggers have no source here. Rules: `supabase/functions/CLAUDE.md`. Per-fun
 
 | Check | What it catches |
 |-------|-----------------|
-| `auto-apply-migrations.yml` (push to `main` touching `supabase/migrations/**` or `supabase/functions/**`) | Applies every migration ADDED and deploys every function CHANGED since the LAST SUCCESSFUL run of this workflow, not only what this push carried (#1811, 2026-12-18) — so a run this repo's queue cancelled is caught up by the next push rather than lost. Red leaves the last success where it is, so nothing is skipped. Red means an apply failed and rolled back: read the job summary, which names the file |
+| `auto-apply-migrations.yml` (push to `main` touching `supabase/migrations/**` or `supabase/functions/**`) | Applies every migration ADDED and deploys every function CHANGED (its own files or one it imports from another function) since the LAST SUCCESSFUL run of this workflow, not only what this push carried (#1811, 2026-12-18) — so a run this repo's queue cancelled is caught up by the next push rather than lost. Red leaves the last success where it is, so nothing is skipped. Red means an apply failed and rolled back: read the job summary, which names the file |
 | `deployment-drift-check.yml` (daily + push to `supabase/**`) | A migration not applied (`verify_v2_schema.sql`) or a function whose deployed source differs from `main`. Its push-triggered run RACES the auto-apply above and can be red while that is still working — the 12:00 UTC run or a re-run is the one to read. Red after that means an apply or deploy is OWED: report it and ask; it is never permission to run one |
 | `report-tieouts-nightly.yml` | A SILO report whose numbers no longer reconcile, or whose tie-outs are stale |
 | `sales-freshness-check.yml` | A nightly sync that did not run (it re-runs the sync itself) |
