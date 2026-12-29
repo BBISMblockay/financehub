@@ -174,12 +174,12 @@
 }
 
 /* Employer benefits beside pay. */
-.opr-support-total { grid-column: 1/-1; border-top: 0; padding-top: 0; }
-.opr-support-total h3 { margin: 0 0 8px; font-size: 14px; }
-.opr .bcn-table.opr-total-table th, .opr .bcn-table.opr-total-table td { padding: 6px 8px; text-align: right; font-size: 13px; }
+.opr-support-total { grid-column: 1/-1; }
+.opr-enrollment-file { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 12px; }
+.opr .bcn-table.opr-total-table th, .opr .bcn-table.opr-total-table td { padding: 4px 8px; text-align: right; font-size: 12px; }
 .opr .bcn-table.opr-total-table tr > :first-child { text-align: left; white-space: normal; }
 .opr .bcn-table.opr-total-table tbody th { font-weight: 400; color: var(--bcn-ink); background: transparent; border-bottom: 1px solid var(--bcn-border); }
-.opr .bcn-table.opr-total-table .opr-total-row > * { font-weight: 700; border-top: 2px solid var(--bcn-border-strong); }
+.opr .bcn-table.opr-total-table .opr-total-row > * { font-weight: 650; border-top: 1px solid var(--bcn-border-strong); }
 .opr-import-dialog { width: min(720px,calc(100vw - 28px)); overflow-y: auto; }
 .opr-import-dialog h4 { margin: 14px 0 4px; font-size: 13px; }
 .opr-import-status { min-height: 1.4em; }
