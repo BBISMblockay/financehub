@@ -1550,7 +1550,7 @@ export function mount(host, build, o) {
       else if (b.type === 'what_if') drawWhatIf(body, b, bi, ctl);
     });
     const g = grid(), table = g && g.source && body.querySelector('[data-build-grid]');
-    if (o.onGrid && g) o.onGrid({ id: 'grid', title: g.title || st.build.title }, st.build.rows || [], g.columns, body.querySelector('[data-build-grid]'));
+    if (o.onGrid && g) o.onGrid({ id: 'grid', title: g.title || st.build.title, byPlace: pairedByPlace(st.build) }, st.build.rows || [], g.columns, body.querySelector('[data-build-grid]'));
     if (table) void onRows({ id: 'grid', title: g.title || '' }, gridRows(g), table, null);
     const next = st.build.spec.next || [];
     const form = el('form', 'sb-revise');
@@ -1619,8 +1619,9 @@ export function mount(host, build, o) {
           }
         }
       }
-      const out = await refresh(now, o, { draft: st.draft });
-      return { build: now, data: out.data, gridError: out.gridError };
+      const saved = now.rows || [], out = await refresh(now, o, { draft: st.draft });
+      if (pairedByPlace(now)) now.rows = saved;
+      return { build: now, asSaved: pairedByPlace(now) || fromApp(now), data: out.data, gridError: out.gridError };
     },
     /** The figures as just read for a question, where one of them moved. */
     showNow(data) { st.data = data; showFigures(); },
@@ -1753,6 +1754,14 @@ export async function list(host, o) {
   });
   t.appendChild(tb); box.appendChild(t);
 }
+
+const gridOf = (b) => b.spec.blocks.find((x) => x.type === 'grid');
+const sourceOf = (b) => { const g = gridOf(b); return g && b.spec.sources.find((s) => s.id === g.source); };
+const fromApp = (b) => (sourceOf(b) || {}).kind === 'app';
+/** A report's rows with no id, and columns typed beside them: read again, a
+ *  typed value goes with the place in the list, not with the row. So these
+ *  cannot be asked about one at a time, and are taken as they were saved. */
+export const pairedByPlace = (b) => (sourceOf(b) || {}).kind === 'sql' && gridOf(b).columns.some((c) => !c.field) && (b.rows || []).some((r) => !r._manual && /^#\d+$/.test(String(r._key)));
 
 /** The saved build as it is now: null where it is gone or not this person's to
  *  read. A read that failed says so, so it is never taken for "gone". */

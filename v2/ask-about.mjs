@@ -48,7 +48,13 @@ export function findAgain(name, was, rows) {
   return exact.length === 1 ? { row: exact[0] } : { why: 'unclear' };
 }
 /** The rows a pressed point stands for: its own panel's, on a split chart. */
-const at = (rows, p) => rows.filter((r) => same(r[p.field], p.value) && (!p.panel || same(r[p.panel.field], p.panel.value)));
+// '01' and '1' are two names, as the chart draws them.
+const called = (v) => (blank(v) ? '—' : String(v));
+function at(rows, p) {
+  const mine = p.panel ? rows.filter((r) => called(r[p.panel.field]) === called(p.panel.value)) : rows;
+  const exact = mine.filter((r) => called(r[p.field]) === called(p.value));
+  return exact.length ? exact : mine.filter((r) => same(r[p.field], p.value));
+}
 /** What changed in a row since it was on screen: [{ what, was, now }]. */
 export function movedIn(was, now, label) {
   return Object.keys(now).filter((c) => !PRIVATE.test(c) && c in was && !same(was[c], now[c]))
@@ -94,6 +100,7 @@ export function create(o) {
       const td = el('td', 'tc-askrow'), row = rows[Number(tr.dataset.at ?? tr.dataset.row)];
       tr.prepend(td);
       if (!row) continue;
+      if (block.byPlace && PLACE.test(String(row._key))) continue;
       const key = keyed && !PLACE.test(String(row._key)) ? String(row._key) : null, name = key || only(row);
       if (!name) continue;
       const box = el('input'), hit = el('label');
@@ -149,7 +156,7 @@ export function create(o) {
       if (!s) return '';
       if (s.what === 'rows') { const rows = [...s.rows.values()].map((r) => r.row), total = totalOf(rows, s.cols, s.format); return rows.length + ' selected' + (total ? ' · ' + total : ''); }
       const total = totalOf(s.drawn, s.cols, s.format), day = globalThis.SiloCanvasPictures && globalThis.SiloCanvasPictures.dayOf(s.point.value);
-      return (day ? globalThis.SiloCanvasPictures.short(day) : String(s.point.value)).slice(0, 60) + (s.point.panel ? ', ' + String(blank(s.point.panel.value) ? '—' : s.point.panel.value).slice(0, 40) : '') + (total ? ' · ' + total : '');
+      return (day ? globalThis.SiloCanvasPictures.short(day) : String(s.point.value)).slice(0, 60) + (s.point.panel ? ', ' + called(s.point.panel.value).slice(0, 40) : '') + (total ? ' · ' + total : '');
     },
     /** What a question asked now is about, held as it is on screen. `read`
      *  reads it again: { item } to send, or { stop } with why it is not. */
@@ -224,7 +231,7 @@ async function readBuild(open, s) {
   const plain = (r) => { const out = {}; for (const [k, v] of Object.entries(r)) if (k === '_full' || !PRIVATE.test(k)) out[k] = v; return out; };
   if (!s) {
     return { item: { ...base, what: 'whole', blocks: b.spec.blocks.map((x) => {
-      if (x.type === 'grid') return { title: x.title || b.title, type: 'grid', rows: (b.rows || []).slice(0, MOST).map(({ _full, ...r }) => plain(r)), total_rows: (b.rows || []).length, as_saved: true, unread: !!now.gridError };
+      if (x.type === 'grid') return { title: x.title || b.title, type: 'grid', rows: (b.rows || []).slice(0, MOST).map(({ _full, ...r }) => plain(r)), total_rows: (b.rows || []).length, as_saved: now.asSaved, unread: !!now.gridError };
       if (x.type === 'checklist') return { title: x.title || 'Checklist', type: x.type, rows: x.items.slice(0, MOST).map((i) => ({ item: i.text ?? i.label ?? i.item, done: !!i.done })), total_rows: x.items.length };
       if (x.type === 'notes') return { title: x.title || 'Notes', type: x.type, text: x.text };
       if (x.type === 'what_if') return { title: x.title || 'What if', type: x.type, text: JSON.stringify(x.calculation) };
@@ -237,7 +244,7 @@ async function readBuild(open, s) {
     const rows = b.rows || [], got = pickedNow(s, rows, (r) => String(r._key));
     if (got.stop) return got;
     const g = b.spec.blocks.find((x) => x.type === 'grid'), src = g && b.spec.sources.find((x) => x.id === g.source);
-    return { item: { ...base, what: 'rows', block: s.block, rows: capped(got.rows).map((r) => plain(g && g.detail && !r._manual && !r._full ? { ...r, _full: NOT_OPENED } : r)), sql: src && src.kind === 'sql' ? src.sql : '', moved: got.moved, ...got.extra }, now: got.rows };
+    return { item: { ...base, what: 'rows', block: s.block, rows: capped(got.rows).map((r) => plain(g && g.detail && !r._manual && !r._full ? { ...r, _full: NOT_OPENED } : r)), as_saved: now.asSaved, sql: src && src.kind === 'sql' ? src.sql : '', moved: got.moved, ...got.extra }, now: got.rows };
   }
   const t = open.tile(s.block.id), src = t && b.spec.sources.find((x) => x.kind === 'sql' && x.sql === t.widget.query_sql);
   if (!src) return { stop: LOST };
@@ -249,4 +256,4 @@ async function readBuild(open, s) {
   return { item: { ...base, what: s.what, block: s.block, rows: capped(got.rows), total_rows: got.extra.field ? got.rows.length : null, sql: src.sql, moved: got.moved, ...got.extra }, now: got.rows };
 }
 
-if (typeof window !== 'undefined') window.SiloAskAbout = Object.freeze({ create, nameOf, findAgain, movedIn, totalOf });
+if (typeof window !== 'undefined') window.SiloAskAbout = Object.freeze({ create, nameOf, findAgain, movedIn, totalOf, at });

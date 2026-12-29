@@ -1043,6 +1043,7 @@ const edgeRuntime = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unk
 // instead. Keyed by the Request object, which the wrapper passes to both the
 // handler and this function, so nothing outlives the request.
 const COMPANY_AT_START = new WeakMap<Request, string>();
+const WITHHELD = new WeakSet<Request>();
 async function storeFinishedResponse(req: Request, requestId: string, status: number, body: unknown) {
   const auth = req.headers.get('Authorization') || '';
   if (!/^Bearer\s+\S+/i.test(auth)) return;
@@ -1201,6 +1202,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const body = await req.json();
     ({ history } = body);
     withheld = holdsPrivate(history, body?.canvas_about);
+    if (withheld) WITHHELD.add(req);
 
     // ONE request, ONE id, minted by the browser. The client's crash-recovery
     // path (a gateway 504 on a long draft, a backgrounded mobile tab) reads
@@ -4766,4 +4768,6 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
   headers: CORS,
   waitUntil: edgeRuntime?.waitUntil ? (p: Promise<unknown>) => edgeRuntime.waitUntil!(p) : null,
   storeResponse: storeFinishedResponse,
+  // The log keeps no answer for these, so this row is the only one there is.
+  alsoStore: (req: Request, status: number) => status < 300 && WITHHELD.has(req),
 }));

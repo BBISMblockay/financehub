@@ -54,7 +54,14 @@ const MUTATIONS = {
   // A place in a list is taken for a row.
   placeisrow: ['/ask-about.mjs', 'keyed && !PLACE.test(String(row._key))', 'keyed'],
   // The other panels' rows go too.
-  allpanels: ['/ask-about.mjs', '(!p.panel || same(r[p.panel.field], p.panel.value))', 'true'],
+  allpanels: ['/ask-about.mjs', 'called(r[p.panel.field]) === called(p.panel.value)', 'true'],
+  // '01' and '1' are one panel.
+  loosepanel: ['/ask-about.mjs', 'called(r[p.panel.field]) === called(p.panel.value)', 'same(r[p.panel.field], p.panel.value)'],
+  // A typed value goes with the place, not the row.
+  typedbyplace: ['/ask-about.mjs', 'if (block.byPlace && PLACE.test(String(row._key))) continue;', ''],
+  mispaired: ['/silo-builds.mjs', 'if (pairedByPlace(now)) now.rows = saved;', ''],
+  // An app's saved rows are called current.
+  savedascurrent: ['/silo-builds.mjs', 'pairedByPlace(now) || fromApp(now)', 'false'],
   // What the screen shows is said to be read again.
   shownascurrent: ['/ask-about.mjs', 'as_shown: true', 'as_shown: false'],
   // The turn after one about a build no longer says it was private.
@@ -226,7 +233,7 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     R.eq(JSON.stringify([item.kind, item.id, item.version, item.rows.length]), JSON.stringify(['build', B1, 4, 1]), 'its own key and version');
     R.has(String(item.rows[0]._full), 'approve invoice INV-20418', 'the email goes with it');
     R.ok('beside the question, never in it', !/approve invoice|20418/.test(JSON.stringify(asked.history)));
-    R.eq(item.rows[0].Status, 'Done', 'as saved now');
+    R.eq(item.rows[0].Status, 'Done', 'as saved now'); R.eq(item.as_saved, true, 'and said to be saved, not read from Gmail again');
     R.has(await page1(b), 'Status is now Done, was New');
     R.eq(await b.locator('[data-silo-build]').isVisible(), true, 'the build stays');
     R.eq(await b.$eval('tr.is-asked [aria-label="Status"]', (e) => e.value), 'Done', 'and shows what the question was about, still picked');
@@ -265,6 +272,18 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     R.has(await beside(n), 'no longer there, so the question was not sent'); R.eq((await calls(n)).length, 1);
     await n.close();
 
+    R.test('a report with no id and a typed column: a typed value never goes with another row', async () => {});
+    const TYPED = { ...TRACKER(), spec: { kind: 'tracker', sources: [{ id: 'R1', kind: 'sql', sql: 'select LATE from purchase_orders_v' }], blocks: [{ type: 'grid', title: 'Vendors', source: 'R1', columns: [{ name: 'Vendor', type: 'text', field: 'vendor' }, { name: 'Units', type: 'number', field: 'units' }, { name: 'Status', type: 'text' }] }] },
+      // Saved in another order than the report gives now.
+      rows: [{ _key: '#0', _source: 'R1', Vendor: 'Harbor', Units: 12, Status: 'Paid' }, { _key: '#1', _source: 'R1', Vendor: 'North Mill', Units: 20, Status: 'Open' }] };
+    const ty = await suite.open(CANVAS, { ...TABLES(), silo_builds: [TYPED] }, opts());
+    await ask(ty, 'open vendor emails tracker'); await until(ty, () => document.querySelectorAll('[data-silo-build] [data-build-grid] tbody tr').length > 1);
+    R.eq(await ty.locator('input[data-ask-row]').count(), 0, 'no row can be ticked');
+    await ask(ty, 'who is paid?'); await answered(ty, 1);
+    const g = (await calls(ty))[0].canvas_about.blocks[0];
+    R.eq(JSON.stringify([g.as_saved, g.rows.map((x) => x.Vendor + ' ' + x.Status)]), JSON.stringify([true, ['Harbor Paid', 'North Mill Open']]), 'the whole of it goes as saved, each value with its own row');
+    await ty.close();
+
     R.test('a chat about a build, opened again elsewhere, is still private', async () => {});
     const RID = '55555555-5555-4555-8555-555555555551';
     const again = await suite.open(CANVAS, { ...TABLES(), beacon_chats: [{ id: '66666666-6666-4666-8666-666666666661', company_entity_id: CO.id, created_by: USER, title: 'What do they need', archived_at: null, updated_at: '2026-12-29T10:00:00Z', turns: [{ q: 'what do they need?', request_id: RID, at: '2026-12-29T10:00:00Z', private: true }] }],
@@ -293,6 +312,8 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     R.eq(await chip(sp), 'Dec, Retail · 3 units', 'the same month in the other panel is another point');
     await ask(sp, 'why so few?'); await answered(sp, 1);
     const pt = (await calls(sp))[0].canvas_about;
+    const codes = await sp.evaluate(() => { const A = window.SiloAskAbout, rows = [{ d: 'Dec', c: '01', n: 1 }, { d: 'Dec', c: '1', n: 2 }, { d: 'Dec', c: null, n: 3 }]; return ['01', '1', null].map((v) => A.at(rows, { field: 'd', value: 'Dec', panel: { field: 'c', value: v } }).map((r) => r.n).join()).join(' '); });
+    R.eq(codes, '1 2 3', 'codes that look like one number are their own panels');
     R.eq(JSON.stringify([pt.panel, pt.rows]), JSON.stringify([{ field: 'channel', value: 'Retail' }, [{ month: 'Dec', channel: 'Retail', units: 3 }]]));
     await sp.close();
 

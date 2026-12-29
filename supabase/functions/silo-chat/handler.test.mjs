@@ -211,6 +211,8 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     //   HANDLER_MUTATION=aboutfollowed   ...or the history of the next question
     aboutquoted: ['withheld ? withheldAudit(params) as typeof params : params', 'params'],
     aboutfollowed: ['holdsPrivate(history, body?.canvas_about)', 'holdsPrivate([], body?.canvas_about)'],
+    //   HANDLER_MUTATION=aboutunkept     a fast private answer is kept nowhere
+    aboutunkept: ['if (withheld) WITHHELD.add(req);', ''],
     //   HANDLER_MUTATION=aboutlost       the item never reaches the model
     abouteverywhere: ["?.ask_about !== 'on'", "?.ask_about === 'no'"],
     aboutlogged: ['about: aboutLog(about)', 'about'],
@@ -3810,13 +3812,23 @@ await test('a question about picked rows: the model reads them, the log only say
   const echo = async (body) => { const model = installModel([useTool('run_sql', { query: `select '${SECRET}' as x` }), say(`It says: ${SECRET}`)]); const got = await ask({ ...BASIC, surface: 'beacon', ...body }, { workspaceMeta: { ask_about: 'on' }, rpcResults: [{ x: 1 }] }); return { ...got, model }; };
   const quoted = await echo({ canvas_about: ABOUT });
   assert(quoted.json.answer.includes(SECRET), 'the person still gets the answer');
-  assert(!JSON.stringify(quoted.client.__state.inserts).includes(SECRET), 'the log quotes the email');
+  const logged = (r) => JSON.stringify(r.client.__state.inserts.filter((i) => i.table !== 'silo_chat_responses'));
+  assert(!logged(quoted).includes(SECRET), 'the log quotes the email');
+  // A fast answer is kept where only its asker reads, or no one could open it again.
+  const fast = await echo({ canvas_about: ABOUT, request_id: REQUEST_ID, async: true });
+  await new Promise((r) => setTimeout(r, 20));
+  const stored = wrote(fast.client, 'silo_chat_responses');
+  eq([fast.res.status, stored.length, stored[0]?.payload.request_id, stored[0]?.payload.response.answer.includes(SECRET)], [200, 1, REQUEST_ID, true], 'the kept answer');
+  assert(!logged(fast).includes(SECRET), 'and still not in the log');
+  const ordinary = await run({ surface: 'beacon', request_id: REQUEST_ID, async: true });
+  await new Promise((r) => setTimeout(r, 20));
+  eq(wrote(ordinary.client, 'silo_chat_responses').length, 0, 'an ordinary fast answer is stored as before');
   const kept = auditRow(quoted.client);
   eq([kept.answer, kept.history_snapshot, kept.queries_run, kept.question === quoted.question || typeof kept.question, kept.status], [null, null, [], 'string', 'ok'], 'the row that is left');
   const later = [{ role: 'user', content: 'what does it say?', private: true }, { role: 'assistant', content: `It says: ${SECRET}`, private: true }, { role: 'user', content: 'say it again' }];
   const follow = await echo({ history: later });
   assert(JSON.stringify(follow.model.sent[0].messages).includes(SECRET), 'the follow-up lost its history');
-  assert(!JSON.stringify(follow.client.__state.inserts).includes(SECRET), 'a follow-up put it in the log');
+  assert(!logged(follow).includes(SECRET), 'a follow-up put it in the log');
   // A board's question is kept as any other.
   const board = await run({ surface: 'beacon', canvas_about: { ...ABOUT, kind: 'board' } });
   eq(auditRow(board.client).answer, 'They need a signature.', 'a board question');

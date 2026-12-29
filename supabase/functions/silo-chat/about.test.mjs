@@ -50,6 +50,8 @@ test('what is on the screen, or saved from an app, is never called current', () 
   const shown = A.aboutMessage(A.cleanAbout({ kind: 'board', what: 'whole', title: 'Late', as_shown: true, blocks: [{ title: 'Orders', rows: [{ a: 1 }], as_of: '2026-12-29T10:00:00Z' }] }));
   assert.ok(/not read again/.test(shown) && !/are current/.test(shown) && shown.includes('2026-12-29T10:00:00Z'));
   assert.match(A.aboutMessage(A.cleanAbout({ kind: 'build', what: 'whole', title: 'T', blocks: [{ title: 'E', rows: [{ a: 1 }], as_saved: true }] })), /as last saved here/);
+  const saved = A.aboutMessage(A.cleanAbout({ ...ROWS, kind: 'build', as_saved: true }));
+  assert.ok(/as last saved here/.test(saved) && !/are current/.test(saved));
 });
 
 test('the panel of a split chart is part of the point', () => {

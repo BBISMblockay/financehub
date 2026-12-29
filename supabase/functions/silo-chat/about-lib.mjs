@@ -62,6 +62,8 @@ export function cleanAbout(raw) {
       ...(text(raw.measure, 120) ? { measure: text(raw.measure, 120) } : {}) } : {}),
     // Taken from the screen, not read again.
     as_shown: raw.as_shown === true,
+    // Rows an app gave this build when it was last read.
+    as_saved: raw.as_saved === true,
     total_rows: of(raw.total_rows),
     picked: of(raw.picked) ?? rows.length,
     sql: text(raw.sql, 6000),
@@ -76,12 +78,13 @@ export function aboutMessage(about) {
   const what = about.what === 'rows' ? `${about.picked} row${about.picked === 1 ? '' : 's'} they picked in "${about.block.title}" on "${about.title}"`
     : about.what === 'point' ? `the point ${about.field} = ${JSON.stringify(about.value)}${about.panel ? ` in the panel ${about.panel.field} = ${JSON.stringify(about.panel.value)}` : ''}${about.measure ? ` in the panel for ${about.measure}` : ''} they pressed in "${about.block.title}" on "${about.title}"`
       : `the whole ${about.kind === 'board' ? 'dashboard' : 'build'} "${about.title}" they have open`;
-  const { id: _id, version: _version, picked: _picked, kind: _kind, what: _what, as_shown: _shown, ...content } = about;
+  const { id: _id, version: _version, picked: _picked, kind: _kind, what: _what, as_shown: _shown, as_saved: _saved, ...content } = about;
   return `The question above is about ${JSON.stringify(what)}. "This", "these", "it", "they" and "why" mean that, never the Today page. `
     + (about.as_of ? 'Its report takes too long to read at once, so its figures are the last ones worked out, at `as_of`: say when that was if the answer rests on them. '
       : about.as_shown ? 'Its figures are the ones on this person\'s screen, not read again, so they can be older than now: never call them current, and read again with your tools where the answer turns on how things stand now. A tile with `as_of` was worked out then. '
-        : 'SILO read it again as this person just now, so its figures are current. ')
-    + (about.blocks.some((b) => b.as_saved) ? 'A block marked `as_saved` holds rows as last saved here, not as its app has them now. ' : '')
+        : about.as_saved ? 'Its rows came from a connected app and are as last saved here, not as the app has them now: never call them current. '
+          : 'SILO read it again as this person just now, so its figures are current. ')
+    + (about.blocks.some((b) => b.as_saved) ? 'A block marked `as_saved` holds rows as last saved here, not as they stand now. ' : '')
     + 'Answer from them where they hold the answer, and read more with your tools where they do not. '
     + (about.sql ? 'The statement in `sql` is what produced its rows; build on it to look further, keeping its filters and definitions. ' : '')
     + (about.total_rows !== null && about.total_rows > about.rows.length ? `It holds ${about.total_rows} rows and ${about.rows.length} are below, so never total the ones shown as if they were all. ` : '')
