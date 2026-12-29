@@ -18,10 +18,21 @@ if [ "${1:-}" = "--one" ]; then
   env_name=$2; limit=$3; suite=$4; name=$5
   log="$GUARD_LOGS/$name.log"
   began=$SECONDS
+  # A browser suite must say WHY it is red: a failed assertion, or a page that
+  # never did what the suite waited for. A browser that did not start, or died,
+  # exits 1 just the same and proves nothing.
+  browser=''; case "$suite" in *v2/tests/browser/*) browser=1;; esac
+  unproven() {
+    [ -n "$browser" ] && [ "$code" = 1 ] || return 1
+    grep -q ': stopped at the first failure$' "$log" && return 1
+    grep -qE 'browserType\.|browser\.new(Context|Page)|has been closed|(Page|Target) crashed|EADDRINUSE|EMFILE|EAGAIN' "$log" && return 0
+    ! grep -qE 'Timeout [0-9]+ ?ms exceeded|AssertionError|(page|frame|locator|elementHandle|keyboard|mouse)\.[A-Za-z$]+: ' "$log"
+  }
   for attempt in 1 2; do
     env "$env_name=$name" V2_TEST_STOP_AT_FIRST_FAILURE=1 timeout -k 10 "$limit" bash -c "$suite" >"$log" 2>&1
     code=$?
     case "$code" in 4|124|137) [ "$attempt" = 1 ] && { echo "mutation $name hung; one retry"; continue; };; esac
+    [ "$attempt" = 1 ] && unproven && { echo "mutation $name ended without a failed assertion; one retry"; continue; }
     break
   done
   why=''
@@ -41,6 +52,8 @@ if [ "${1:-}" = "--one" ]; then
        # crashed file into its own exit 1 and only says so in the log.
        elif [ "$code" != 1 ] || grep -qE "signal: '?SIG|exitCode: ([02-9]|1[0-9])" "$log"; then
          why="ended abnormally (exit $code) -- a crash is not the guard at work"
+       elif unproven; then
+         why='ended without a failed assertion -- the browser or the suite broke, so the guard is untested'
        fi;;
   esac
   if [ -n "$why" ]; then

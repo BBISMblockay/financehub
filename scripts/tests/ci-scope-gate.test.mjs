@@ -731,6 +731,9 @@ test('each-guard fails for an untested, stale, hung or unknown mutation, and for
     ...[139, 134, 125, 126, 127, 2, 13].map((code) => [`exit ${code}`,
       `${base} b) exit ${code};; *) exit 1;; esac`, new RegExp(`mutation b ended abnormally \\(exit ${code}\\)`)]),
     ['a file that crashed under node --test', `${base} b) node --test crash.test.mjs;; *) node --test red.test.mjs;; esac`, /mutation b ended abnormally \(exit 1\)/],
+    ...["browserType.launch: Failed to launch", 'page.goto: Target page, context or browser has been closed', 'Error: something else']
+      .map((said) => [`a browser suite: ${said}`, `: v2/tests/browser/x; ${base} b) echo "${said}"; exit 1;; *) echo "  x: stopped at the first failure"; exit 1;; esac`,
+        /mutation b ended without a failed assertion/]),
     ['hung', `${base} b) exit 4;; *) exit 1;; esac`, /mutation b hung twice/],
     ['red without any mutation', 'exit 1', /unmutated suite fails/],
   ]) {
@@ -802,5 +805,27 @@ test('at-once passes only when every kept step ran and passed, each in its own c
     ['none was kept', []],
   ]) assert.notEqual(go(steps).status, 0, why);
   assert.match(go([['echo the reason; exit 7']]).stdout, /the reason[\s\S]*failed with exit 7/);
+  // A step that could not be written down is red where it stands, leaves
+  // nothing half-written behind, and does not stop the others from running.
+  const dir = join(cwd, '.kept-broken');
+  const bin = join(cwd, 'bin');
+  mkdirSync(bin);
+  const env = { ...process.env, GITHUB_WORKSPACE: cwd, AT_ONCE_DIR: dir };
+  const keep = (extra = {}) => spawnSync('bash', [sh, 'keep', join(cwd, 'step.sh')], { cwd, encoding: 'utf8', env: { ...env, ...extra } }).status;
+  writeFileSync(join(cwd, 'step.sh'), 'true\ntrue\n');
+  assert.equal(keep(), 0);
+  for (const fake of ['exit 1', 'head -c 4 "${@: -2:1}" > "${@: -1}"; exit 0']) {
+    writeFileSync(join(bin, 'cp'), `#!/bin/bash\n${fake}\n`, { mode: 0o755 });
+    assert.notEqual(keep({ PATH: `${bin}:${process.env.PATH}` }), 0, `recording with cp: ${fake}`);
+  }
+  assert.equal(keep(), 0);
+  assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.sh')), ['000.sh', '001.sh']);
+  assert.match(spawnSync('bash', [sh, 'run', '2'], { cwd, encoding: 'utf8', env }).stdout, /2 of 2 steps passed/);
+  // And one whose copy of the checkout could not be made never runs.
+  writeFileSync(join(bin, 'tar'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
+  rmSync(join(bin, 'cp'));
+  const uncopied = spawnSync('bash', [sh, 'run', '2'], { cwd, encoding: 'utf8', env: { ...env, PATH: `${bin}:${process.env.PATH}` } });
+  assert.notEqual(uncopied.status, 0);
+  assert.match(uncopied.stdout, /never ran/);
   assert.notEqual(go([['true'], ['true']], (dir) => rmSync(join(dir, '001.env'))).status, 0, 'one that could not start');
 });
