@@ -80,11 +80,12 @@ export function look(page) {
       for (let n = e; n; n = n.parentElement) { const b = px(getComputedStyle(n).backgroundColor); if (b[3]) all.push(b); if (b[3] === 255) break; }
       return all.reverse().reduce((r, b) => over(b, r), [255, 255, 255, 255]);
     };
-    const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && e.checkVisibility({ visibilityProperty: true, opacityProperty: true }); };
+    // A control that fades in under the mouse is still there for the keyboard; its words are judged when they show.
+    const seen = (e, faded = false) => { const r = e.getBoundingClientRect(); return r.width > 1 && r.height > 1 && e.checkVisibility({ visibilityProperty: true, opacityProperty: !faded }); };
     const words = (s) => String(s || '').replace(/\s+/g, ' ').trim();
     const open = document.querySelector('dialog[open]');
     const root = open || document.querySelector('.tc-wrap') || document.body;
-    const controls = [...root.querySelectorAll('button, a[href], input, select, textarea, summary, [role="button"], [tabindex="0"], [contenteditable="true"]')].filter(seen).map((e) => {
+    const controls = [...root.querySelectorAll('button, a[href], input, select, textarea, summary, [role="button"], [tabindex="0"], [contenteditable="true"]')].filter((e) => seen(e, true)).map((e) => {
       const r = e.getBoundingClientRect();
       const name = words(e.getAttribute('aria-label') || e.textContent || e.getAttribute('placeholder') || e.title);
       return { what: e.tagName.toLowerCase(), name: name.replace(/\b\d{1,2}:\d\d ?(AM|PM)\b/gi, '<time>').slice(0, 120), off: !!e.disabled, w: Math.round(r.width), h: Math.round(r.height) };
@@ -156,6 +157,8 @@ export async function reach(name, visit, requests) {
   const page = await visit();
   let reached = true;
   try { await SCREENS[name](page); } catch { reached = false; }
+  // Where the last press left the mouse is not part of the screen.
+  await page.mouse.move(0, 0);
   await settle(page, { ms: 45_000 });
   return { reached, requests: [...new Set(requests)].sort(), ...(await look(page)) };
 }
