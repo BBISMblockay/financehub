@@ -14,7 +14,8 @@
 //
 // The same limits as the week (week-run.mjs): only a workspace that allows the
 // bank, only the asking and preparing server calls, only the page's own state
-// and records that are the test user's own. One more call is let through:
+// that is the test user's own. The page may save no business record, whatever
+// the week lets it save: a play's bills are made by seed, not by the page. One more call is let through:
 // silo-action-run mode "fill", which reads with that user's own connections
 // and returns values. What the user has is deleted at the end; records left
 // from before stop the run unless --reset. The console prints the names of the
@@ -23,9 +24,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { guard, must, publicAnonKey, roleUser, session } from './run.mjs';
+import { guard, must, publicAnonKey, session } from './run.mjs';
 import { PEOPLE } from './week.mjs';
-import { OWNED, allOurs, clear, mayCall, owned, settle, startClean, writeTargets } from './week-run.mjs';
+import { OWNED, OWN_STATE, READS, allOurs, clear, mayCall, owned, settle, startClean, writeTargets } from './week-run.mjs';
 import { VIEWS } from './look.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -51,6 +52,27 @@ export function mayCallLive(url, body) {
   return /\/functions\/v1\/silo-action-run(\?|$)/.test(String(url)) && !!body && typeof body === 'object' && body.mode === 'fill' && !body.action_id;
 }
 
+/** What the page may write in a live play: its reads, and the test user's own
+ *  page state. A bill or a review's save, which the week allows, is refused. */
+export function writeTargetsLive(method, url, body, self, prefer) {
+  if (method === 'GET' || method === 'HEAD') return true;
+  const [, rpc, table] = new URL(url).pathname.match(/\/rest\/v1\/(?:rpc\/(\w+)|(\w+))$/) || [];
+  return (rpc && READS.has(rpc)) || (table && OWN_STATE.has(table)) ? writeTargets(method, url, body, self, prefer) : false;
+}
+
+/** One of the bank's users as it stands. A live play changes nobody: a user
+ *  who is missing, belongs to another workspace as well or no longer has the
+ *  department played stops it. */
+export async function person(admin, company, who, emailDomain) {
+  const email = `bank-${who}@${emailDomain}`;
+  const [p] = await must(admin.from('profiles').select('id, department').eq('email', email).limit(1), `find ${who}`);
+  if (!p) throw new Error(`live: this workspace has no ${who} user; play the week once first`);
+  const of = await must(admin.from('entity_memberships').select('entity_id').eq('user_id', p.id).limit(5), `find the memberships of ${who}`);
+  if (of.length !== 1 || of[0].entity_id !== company) throw new Error(`live: the ${who} user must belong to this workspace and no other`);
+  if (p.department !== PEOPLE[who].department) throw new Error(`live: the ${who} user is no longer in ${PEOPLE[who].department}`);
+  return { email, id: p.id };
+}
+
 /** What a question cost, from its log row and every hold it took. `settled` is
  *  true only when each hold is there once and closed with its price known. */
 export async function receipt(admin, company, requestId, { tries = 20, wait = 3000 } = {}) {
@@ -68,8 +90,8 @@ export async function receipt(admin, company, requestId, { tries = 20, wait = 30
 }
 
 /** One view: a fresh sign-in, the guards, and the play. */
-async function view(browser, name, { args, admin, url, anon, person, other, script, checks }) {
-  const auth = await session(url, anon, admin, person.email, args.company);
+async function view(browser, name, { args, admin, url, anon, person: me, other, script, checks }) {
+  const auth = await session(url, anon, admin, me.email, args.company);
   const { dark: _dark, ...opts } = VIEWS[name];
   const ctx = await browser.newContext({ ...opts, deviceScaleFactor: 2, timezoneId: 'America/Los_Angeles', serviceWorkers: 'block' });
   const store = `sb-${new URL(url).hostname.split('.')[0]}-auth-token`;
@@ -79,8 +101,8 @@ async function view(browser, name, { args, admin, url, anon, person, other, scri
   await page.route('**/rest/v1/**', async (route) => {
     const r = route.request();
     if (r.method() === 'OPTIONS') return route.continue();
-    const targets = writeTargets(r.method(), r.url(), r.postData(), [args.company, person.id], r.headers().prefer);
-    const ok = Array.isArray(targets) ? await allOurs(admin, args.company, [person.id], targets).catch(() => false) : targets;
+    const targets = writeTargetsLive(r.method(), r.url(), r.postData(), [args.company, me.id], r.headers().prefer);
+    const ok = Array.isArray(targets) ? await allOurs(admin, args.company, [me.id], targets).catch(() => false) : targets;
     if (ok) return route.continue();
     seen.refused.push(new URL(r.url()).pathname); return route.abort();
   });
@@ -112,7 +134,7 @@ async function view(browser, name, { args, admin, url, anon, person, other, scri
     return page;
   };
   try {
-    await script.play({ page, visit, admin, company: args.company, userId: person.id, view: name, check, shot, other, asks: seen.asks, receipt: (id) => receipt(admin, args.company, id) });
+    await script.play({ page, visit, admin, company: args.company, userId: me.id, view: name, check, shot, other, asks: seen.asks, receipt: (id) => receipt(admin, args.company, id) });
   } catch (e) {
     await shot('stopped');
     check('played to the end', false, String(e.message).slice(0, 600));
@@ -120,6 +142,16 @@ async function view(browser, name, { args, admin, url, anon, person, other, scri
   check('no error on the page', !seen.errors.length, seen.errors);
   await ctx.close();
   return seen;
+}
+
+/** The player and a second person of the same workspace, to see what they can
+ *  read. Both are known to be right before anything is cleared. */
+export async function begin(admin, args, script) {
+  const me = await person(admin, args.company, script.who, args.emailDomain);
+  const second = await person(admin, args.company, Object.keys(PEOPLE).find((w) => w !== script.who), args.emailDomain);
+  const makes = script.makes || OWNED;
+  await startClean(admin, args.company, [me.id], args.reset, makes);
+  return { me, second, makes };
 }
 
 async function main() {
@@ -133,16 +165,7 @@ async function main() {
   const admin = createClient(url, key, { auth: { persistSession: false } });
   await guard(admin, args.company);
 
-  const find = async (who) => {
-    const email = await roleUser(admin, args.company, who, { provision: false, emailDomain: args.emailDomain }, PEOPLE[who]);
-    const [p] = await must(admin.from('profiles').select('id').eq('email', email).limit(1), `find ${who}`);
-    return { email, id: p.id };
-  };
-  const person = await find(script.who);
-  const makes = script.makes || OWNED;
-  await startClean(admin, args.company, [person.id], args.reset, makes);
-  // A second person of the same workspace, to see what they can read.
-  const second = await find(Object.keys(PEOPLE).find((w) => w !== script.who));
+  const { me, second, makes } = await begin(admin, args, script);
   const auth = await session(url, anon, admin, second.email, args.company);
   const other = createClient(url, anon, { auth: { persistSession: false, autoRefreshToken: false }, global: { headers: { Authorization: `Bearer ${auth.access_token}` } } });
 
@@ -150,12 +173,12 @@ async function main() {
   const checks = []; const views = {}; const since = new Date().toISOString();
   const browser = await chromium.launch();
   try {
-    await script.seed({ admin, company: args.company, userId: person.id });
-    for (const name of ['desktop', 'phone']) views[name] = await view(browser, name, { args, admin, url, anon, person, other, script, checks });
+    await script.seed({ admin, company: args.company, userId: me.id });
+    for (const name of ['desktop', 'phone']) views[name] = await view(browser, name, { args, admin, url, anon, person: me, other, script, checks });
   } finally {
     await browser.close();
-    const left = await clear(admin, args.company, [person.id], await owned(admin, args.company, [person.id], makes));
-    const { error } = await admin.from('beacon_chats').delete().eq('company_entity_id', args.company).eq('created_by', person.id).gte('created_at', since);
+    const left = await clear(admin, args.company, [me.id], await owned(admin, args.company, [me.id], makes));
+    const { error } = await admin.from('beacon_chats').delete().eq('company_entity_id', args.company).eq('created_by', me.id).gte('created_at', since);
     if (error) left.push(`beacon_chats: ${error.code || error.message}`);
     checks.push({ view: 'after', what: 'its records are gone', ok: !left.length, detail: left });
     writeFileSync(join(args.out, 'live.json'), JSON.stringify({ at: since, play: args.play, base: args.base, checks, views }, null, 2));
