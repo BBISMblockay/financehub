@@ -801,6 +801,8 @@ function wireContent() {
   $('ctLinkGo')?.addEventListener('click', async () => {
     const link = $('ctLink').value.trim();
     if (!/^https:\/\//.test(link)) { setStatus('Paste a link that starts with https://', 'neg'); return; }
+    // A story is gone in a day, usually before the brand looks (2026-12-28).
+    if (/^https:\/\/(www\.|m\.)?instagram\.com\/stories\/(?!highlights\/)/i.test(link)) { setStatus('Instagram removes a story after a day. Upload the photo or video instead.', 'neg'); return; }
     contentBusy(true);
     try { await call('content_start', { token, kind: 'link', link_url: link, caption: $('ctCaption').value }); await contentRefresh(`Shared. ${BRAND} will review it.`); }
     catch (e) { setStatus(e.message, 'neg'); contentBusy(false); }

@@ -40,6 +40,16 @@ const MUT = process.env.BOARD_ROWS_MUTATION || '';
 const W = '/board-work.mjs';
 const PAPER = '/bill-paper.mjs';
 const MUTATIONS = {
+  // A tile read again says nothing.
+  silenttile: ['/dashboard-page.js', "else if (came === 'loaded') setStatus(", "else if (came === 'never') setStatus("],
+  // A paid bill still counts the days past its date.
+  paidlate: [PAPER, 'const near = settled || ', 'const near = '],
+  // An order due on a day still ahead is drawn as late.
+  aheadlate: [PAPER, "node('em', late ? 'is-neg' : ''", "node('em', 'is-neg'"],
+  // The receipt's button runs out of its panel.
+  cutoff: ['/canvas-design.css', '{ flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 12px; color', '{ gap: 10px; padding: 12px; color'],
+  // No invoice still takes a whole panel.
+  tallempty: ['/canvas-design.css', '> * { min-height: 0; }\n.tc-bill > .tc-bill-paper:not', '> * { min-height: 272px; }\n.tc-bill > .tc-bill-paper:not'],
   // The proof of payment is shown as the invoice.
   proofshown: [PAPER, " && !text(f.file_path).includes('/confirmation/')", ''],
   // The invoice stays as first read when the bill is read again.
@@ -691,6 +701,22 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     R.has((await look()).says, 'Approved $80.00');
     await billed.close();
 
+    R.test('18. what is over reads as over, and its receipt fits', async () => {});
+    const done = { ...paper, payment_request_files: [], payment_requests: paper.payment_requests.map((r) => (r.id === B2 ? { ...r, due_date: '2026-12-10', workflow_status: 'paid', completed: true, internal_po_number: 'PO-7' } : r)) };
+    const paid = await suite.open(CANVAS + '&board=' + D1, done, opts({ rpc: { ...RPC, beacon_approve_payment_request: () => ({ saved: true }) } })); await ready(paid);
+    paid.on('pageerror', (e) => errors.push(String(e)));
+    await paid.click('.dw[data-widget-id="T1"] .tc-row-open[data-record-key="' + B2 + '"]');
+    await until(paid, () => !!document.querySelector('.tc-bill-order') && /No invoice/.test(document.querySelector('.tc-bill-paper').innerText));
+    R.eq(JSON.stringify(await paid.evaluate(() => [document.querySelector('.tc-bill-dl > div:nth-child(2) dd').innerText, document.querySelectorAll('.tc-bill .is-neg').length, document.querySelector('.tc-bill-ask > p').innerText])), '["Dec 10",0,"Paid"]', 'a paid bill is not late, nor is an order whose day is ahead');
+    R.ok('no invoice is a line, not a panel', await paid.$eval('.tc-bill', (e) => e.getBoundingClientRect().height) < 260, await paid.$eval('.tc-bill', (e) => e.getBoundingClientRect().height));
+    await paid.click('[data-board-needs] li:nth-child(1) .bcn-btn--primary');
+    await paid.locator('.tc-review-actions .bcn-btn--primary').click();
+    await paid.waitForSelector('[data-review-state="done"]');
+    const fit = await paid.evaluate(() => { const o = document.querySelector('.tc-bill-ask .tc-review-outcome'); if (!o.querySelector('button')) { const b = document.createElement('button'); b.className = 'bcn-btn'; b.textContent = 'Get the next ones ready for me'; o.append(b); }
+      const r = o.getBoundingClientRect(), b = o.querySelector('button').getBoundingClientRect(), w = o.querySelector('.tc-review-outcome-words').getBoundingClientRect(); return { inside: b.right <= r.right && b.top >= w.bottom, words: Math.round(w.width) }; });
+    R.ok('the receipt keeps its words and its button inside it', fit.inside && fit.words > 150, JSON.stringify(fit));
+    await paid.close();
+
     R.test('13. the last row went', async () => {});
     const Z = TABLES(); Z.dashboard_widgets_v = [Z.dashboard_widgets_v[0]];
     const last = await suite.open(CANVAS + '&board=' + D1, Z, opts());
@@ -713,6 +739,7 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await shot(last, 'last-row');
     await last.evaluate(() => { window.__EMPTY__ = false; });
     await last.click('.dw[data-widget-id="T1"] [data-act="reload"]');
+    await until(last, () => /^Read again at \d/.test((document.querySelector('.tc-board-host #status, #status') || {}).textContent || ''));
     await until(last, () => /is due Mar 3, 2027/.test((document.querySelector('.dw[data-widget-id="T1"] tr.tc-row-work') || {}).innerText || ''));
     R.ok('and goes back under its row when the row returns', true);
     await last.close();

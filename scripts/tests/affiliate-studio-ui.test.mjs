@@ -734,6 +734,16 @@ await t('posts from affiliates: numbers only where measured, sorted unmeasured-l
   assert.equal(C.postPlatform('https://youtu.be/a'), 'YouTube');
   assert.equal(C.postPlatform('https://www.tiktok.com/@a/video/1'), 'TikTok');
   assert.equal(C.postPlatform('https://evil.youtube.com.test/x'), null, 'a look-alike host is not YouTube');
+  const ig = (u) => C.postEmbed(u)?.tile ?? null;
+  assert.equal(ig('https://www.instagram.com/reel/DS-sF1bEmi4/?igsh=x'), 'https://www.instagram.com/reel/DS-sF1bEmi4/embed/');
+  assert.equal(ig('https://instagram.com/some.one/reels/DS-sF1bEmi4'), 'https://www.instagram.com/reel/DS-sF1bEmi4/embed/');
+  assert.equal(ig('https://www.instagram.com.evil.test/p/DhHRaloRJFb/'), null, 'a look-alike host is never embedded');
+  assert.equal(ig('https://www.instagram.com/some.one/'), null, 'a profile is not a post');
+  assert.deepEqual(C.postEmbed('https://www.instagram.com/stories/a/123'), { platform: 'Instagram', story: true });
+  assert.match(ig('https://www.tiktok.com/@a.b/video/7596064668641266957?x=1'), /^https:\/\/www\.tiktok\.com\/player\/v1\/7596064668641266957\?autoplay=0/);
+  assert.deepEqual(C.postEmbed('https://vm.tiktok.com/ZPFxUkqvX/'), { platform: 'TikTok', resolve: true });
+  assert.equal(C.postEmbed('https://www.tiktok.com/@somebody'), null);
+  assert.equal(C.tiktokEmbed('1/../x'), null, 'an id that is not a number is never put in an address');
   assert.deepEqual(C.postStats({ view_count: 1000, like_count: 50, comment_count: 2, duration_seconds: 72 }), { views: 1000, eng: 0.052, seconds: 72 });
   assert.equal(C.postStats({ view_count: 1000, comment_count: 2 }).eng, null, 'hidden likes: no engagement, never a guess');
   assert.equal(C.postStats({ view_count: 0, like_count: 0, comment_count: 0 }).eng, null, 'no views: no rate');

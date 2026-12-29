@@ -122,7 +122,8 @@ async function fixture({ session = null, reducedMotion = 'no-preference', unavai
     }
     const relative = url.pathname.slice(1);
     // pages/login.html loads the password rules beside MFA (20261204, #1505).
-    const allowed = [PAGE, 'pages/login.html', 'pages/mfa.js', 'pages/password-policy.js', 'v2/beacon.css', 'v2/silo-brand.css',
+    // It also loads v2/canvas-home.js, which says where a new company's owner lands (#1979).
+    const allowed = [PAGE, 'pages/login.html', 'pages/mfa.js', 'pages/password-policy.js', 'v2/canvas-home.js', 'v2/beacon.css', 'v2/silo-brand.css',
       'legal/privacy.html', 'assets/landing/early-access.js', P.css,
       'assets/landing/redo-welcome-motion.js', 'assets/analytics/gtm.js'];
     if (!allowed.includes(relative) && !/^assets\/landing\/silo-hero(?:-1080)?\.(webp|jpg)$/.test(relative)

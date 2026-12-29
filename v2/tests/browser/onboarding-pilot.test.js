@@ -184,7 +184,7 @@ const READY = () => {
         tables({ entities: [{ id: CO, title: 'Pilot Workspace', meta: {} }] }),
         { ready: READY, rpc: rpcs() });
       await test('with the flag off the conversation does not open', async () => {
-        eq(await page.$eval('#wrap', (n) => n.hidden), true);
+        eq(await page.evaluate(() => { const w = document.getElementById('wrap'); return !w || w.hidden; }), true);
         has(await text(page, '#gateBody'), 'not switched on');
       });
       await page.close();
@@ -194,7 +194,7 @@ const READY = () => {
         tables({ entity_memberships: [{ entity_id: CO, user_id: 'test-user', role: 'admin' }] }),
         { ready: READY, rpc: rpcs() });
       await test('an admin who is not the owner is not offered it', async () => {
-        eq(await page.$eval('#wrap', (n) => n.hidden), true);
+        eq(await page.evaluate(() => { const w = document.getElementById('wrap'); return !w || w.hidden; }), true);
         has(await text(page, '#gateBody'), 'workspace owner');
       });
       await page.close();
@@ -216,7 +216,7 @@ const READY = () => {
     {
       const page = await open('/v2/onboarding.html', tables(), { ready: READY, rpc: rpcs(), broken: ['entities'] });
       await test('an unreadable flag stays off and says SILO could not check', async () => {
-        eq(await page.$eval('#wrap', (n) => n.hidden), true);
+        eq(await page.evaluate(() => { const w = document.getElementById('wrap'); return !w || w.hidden; }), true);
         has(await text(page, '#gateBody'), 'could not check');
       });
       await page.close();
@@ -636,15 +636,26 @@ const READY = () => {
       await test('each one opens its own module in a NEW tab, not by navigating away', async () => {
         const opened = await page.evaluate(() => {
           window.__OPENED__ = [];
-          window.open = (url, target, feat) => { window.__OPENED__.push({ url, target, feat }); return {}; };
+          window.open = (url, target, feat) => { const w = { opener: window }; window.__OPENED__.push({ url, target, feat, w }); return w; };
           const b = [...document.querySelectorAll('#panel button')].find((x) => /^Open Integrations/.test(x.textContent));
           b.click();
-          return window.__OPENED__;
+          return window.__OPENED__.map((o) => ({ url: o.url, target: o.target, feat: o.feat || '', cut: o.w.opener === null, said: document.getElementById('status').textContent }));
         });
         eq(opened.length, 1);
         has(opened[0].url, '/v2/integrations.html');
         eq(opened[0].target, '_blank', 'a new tab, so the conversation is still there to come back to');
-        has(opened[0].feat, 'noopener');
+        // With 'noopener' in the features the real window.open returns null, and
+        // a tab that DID open was reported as blocked.
+        eq(opened[0].feat, '');
+        eq(opened[0].cut, true, 'the new tab cannot reach back');
+        has(opened[0].said, 'Opened Integrations in a new tab.');
+      });
+      await test('Check again says what it found, including nothing new', async () => {
+        await page.$$eval('#chips button', (ns) => ns.find((x) => x.textContent === 'Check again').click());
+        await page.waitForFunction(() => /Checked .*Nothing new\./.test(document.getElementById('status').textContent), null, { timeout: 8000 });
+        await page.evaluate(() => { window.__FIXTURE_TABLES__.company_notification_contacts = [{ id: 'n1', company_entity_id: 'test-company' }]; });
+        await page.$eval('#btnRefresh', (n) => n.click());
+        await page.waitForFunction(() => /Checked .*: done\./.test(document.getElementById('status').textContent), null, { timeout: 8000 });
       });
       await test('pressing Open ticks nothing — the records decide', async () => {
         const body = await text(page, '#panel');
@@ -1068,7 +1079,7 @@ const READY = () => {
         broken: ['onboarding_sessions'],
       });
       await test('unreadable setup storage does not open the conversation, and says so', async () => {
-        eq(await page.$eval('#wrap', (n) => n.hidden), true);
+        eq(await page.evaluate(() => { const w = document.getElementById('wrap'); return !w || w.hidden; }), true);
         const said = (await text(page, '#status')) + (await text(page, '#gateBody'));
         truthy(/could not|not installed/i.test(said), said);
       });

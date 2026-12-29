@@ -1106,6 +1106,22 @@
     .af-studio .af-offer-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); }
     .af-studio .af-offer-box .af-row { align-items: flex-end; flex-wrap: wrap; }
     .af-studio .af-copen-media .af-ctile-media { width: 100%; max-width: 420px; aspect-ratio: 16 / 9; }
+    /* A post drawn by its own platform. The frame is laid out at 320px and
+       scaled to whatever the tile is, so a phone-width card fits a 44px row.
+       Instagram's card has a 54px name bar above the picture; TikTok's 9:16
+       player is centred in the 4:5 tile. */
+    .af-studio .af-ctile-media--embed { container-type: inline-size; }
+    .af-studio .af-ctile-media--embed > iframe {
+      --embed-top: 0px;
+      position: absolute; top: 0; left: 0; width: 320px; height: 620px; border: 0; pointer-events: none;
+      transform-origin: 0 0; transform: scale(tan(atan2(100cqw, 320px))) translateY(var(--embed-top));
+    }
+    .af-studio .af-ctile-media--instagram > iframe { --embed-top: -54px; }
+    .af-studio .af-ctile-media--tiktok > iframe { height: 569px; --embed-top: -84px; }
+    .af-studio .af-ctile-open { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer; }
+    .af-copen-media:has(> iframe) { flex: none; }
+    .af-copen-media > iframe { display: block; border: 0; width: 100%; max-width: 400px; height: min(56vh, 560px); }
+    .af-copen-media--tiktok > iframe { max-width: min(36vh, 360px); }
     /* Ask SILO bar (20261125230000). */
     .af-studio .af-ask { margin: 6px 18px 4px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
     .af-studio .af-ask-form { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }

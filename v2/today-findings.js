@@ -481,10 +481,16 @@
     /** What stands at the start of a line: its picture, or the photo, or its area. */
     function markOf(f) {
       var hold = el('span', 'sf-pic'), c = photoOf(f), pic = P().of(f.source, { short: PHONE.matches });
-      hold.append(pic || (c ? photo(c, 'sf-thumb') : glyph(o.short(f.area_key))));
+      hold.append(pic || (c ? photo(c, 'sf-thumb') : glyph(f.area_key, o.short(f.area_key))));
       return hold;
     }
-    function glyph(words) { var g = el('span', 'sf-glyph', String(words || '').slice(0, 1).toUpperCase()); g.setAttribute('aria-hidden', 'true'); return g; }
+    /** Its area's own icon, the one the ring uses; a letter where it has none. */
+    function glyph(key, words) {
+      var d = o.icon && o.icon(key), g = el('span', 'sf-glyph', d ? null : String(words || '').slice(0, 1).toUpperCase());
+      if (d) { var s = svg('svg', { viewBox: '0 0 24 24' }); s.append(svg('path', { d: d })); g.append(s); }
+      g.setAttribute('aria-hidden', 'true');
+      return g;
+    }
     function finding(f) {
       var item = el('article', 'sf-item'), on = openId === f.id || (review && review.id === f.id), w = wordsOf(f), s = stakeOf(f);
       item.dataset.finding = f.id;
@@ -668,7 +674,7 @@
       var d = el('details'); d.dataset.section = key; d.open = !!shown[key];
       var h = el('summary', null, title + ' '); h.append(el('i', 'bcn-num', rows.length));
       d.addEventListener('toggle', function () { shown[key] = d.open; });
-      d.append(h); rows.forEach(function (r) { d.append(r); });
+      var hold = el('div', 'sf-card sf-rest'); rows.forEach(function (r) { hold.append(r); }); d.append(h, hold);
       return d;
     }
 
@@ -751,7 +757,7 @@
     }
     /** A check the page runs itself, or a run that did not finish. */
     function plainRow(r) {
-      var mark = el('span', 'sf-pic'); mark.append(glyph(r.area));
+      var mark = el('span', 'sf-pic'); mark.append(glyph(r.icon, r.area));
       var b = row(r.headline, [r.area + (r.label ? ' · ' + r.label : '')], '', mark);
       b.dataset.beaconQueueCheck = r.key;
       b.addEventListener('click', r.open);

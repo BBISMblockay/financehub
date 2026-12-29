@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="silo-brand.css" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="../pages/config.js"></script>
+  <script src="canvas-home.js"></script>
   <style>
     /* Chrome-less on purpose, like company-picker.html: there is no company
        yet, so there is no sidebar to render and nothing for SiloChrome to
@@ -171,9 +172,11 @@
     // not be two copies of this.
     /* Where a founder lands on their first screen.
      *
-     * The guided setup CONVERSATION when this workspace has it, and the Setup
-     * checklist when it does not. The flag is the workspace's own data
-     * (entities.meta.onboarding_chat, stamped at creation by 20261204010000),
+     * The canvas, which opens the guided setup conversation by itself, when
+     * this workspace starts there; the conversation's own page when it has the
+     * conversation but not the canvas; and the Setup checklist when it has
+     * neither. Both flags are the workspace's own data (entities.meta
+     * canvas_home and onboarding_chat, stamped at creation),
      * read back from the row rather than assumed here: a workspace created
      * while the default is off, or a database where that migration has not
      * applied yet, still lands somewhere that works. A failed read means the
@@ -184,6 +187,9 @@
       try {
         const { data, error } = await db.from('entities').select('meta').eq('id', entityId).single();
         if (error || !data) return CHECKLIST;
+        if (window.SiloCanvasHome && window.SiloCanvasHome.on(data.meta)) {
+          return data.meta.onboarding_chat === true ? window.SiloCanvasHome.SETUP : window.SiloCanvasHome.HOME;
+        }
         return data.meta && data.meta.onboarding_chat === true
           ? '/v2/onboarding.html?welcome=1' : CHECKLIST;
       } catch (_) {
