@@ -3455,8 +3455,9 @@
   /** What they were on: this page's unfinished work, then the newest of their own. */
   async function loadPickups() {
     if (!S.preview || !window.SiloPickup || !S.userId || !S.company || !S.company.id) return;
-    var co = S.company.id, got = await window.SiloPickup.load(S.db, co, S.userId);
-    if (!S.company || S.company.id !== co) return;
+    var co = S.company.id, turn = S.pickupTurn = (S.pickupTurn || 0) + 1, got = await window.SiloPickup.load(S.db, co, S.userId);
+    // Only the last asked for: an older read may still hold what has since gone.
+    if (S.pickupTurn !== turn || !S.company || S.company.id !== co) return;
     var changed = JSON.stringify(got) !== JSON.stringify(S.pickups || []);
     S.pickups = got;
     if (changed && beaconLanding()) render();
@@ -4131,6 +4132,8 @@
       onSaved: function (b) {
         state.build = b;
         if (S.siloBuild && S.siloBuild !== state && buildOf(S.siloBuild).id === b.id && !S.siloBuild.buildCtl.dirty) S.siloBuild = null;
+        // Saved after they went home: it is what they left off now.
+        if (beaconLanding()) { render(); void loadPickups().catch(function () {}); }
       }, onDeleted: buildGone, heldBuild: function (id) { return unsavedBuilds().some(function (s) { return s !== state && buildOf(s).id === id; }); } };
   }
   function buildOf(s) { return (s && ((s.buildCtl && s.buildCtl.build) || s.build)) || {}; }
@@ -4142,7 +4145,10 @@
     var open = (S.mode === 'silo-build' && isIt(S.siloBuild)) || (S.mode === 'ask' && isIt(S.ask));
     if (isIt(S.siloBuild)) S.siloBuild = null;
     if (isIt(S.ask)) S.ask = null;
+    S.pickupTurn = (S.pickupTurn || 0) + 1;
+    S.pickups = (S.pickups || []).filter(function (x) { return x.id !== id; });
     if (open) go('story', null);
+    else if (beaconLanding()) { render(); void loadPickups().catch(function () {}); }
   }
   function mountBuild(holder, state) {
     if (!state.buildCtl) state.buildCtl = window.SiloBuilds.mount(holder, state.build, buildOptions(state));

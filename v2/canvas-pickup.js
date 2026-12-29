@@ -4,6 +4,8 @@
  * WORKED on: a chat by its last question, a dashboard by its last change, and
  * a build by the last version they made themselves. silo_builds.updated_at is
  * not used for the date: a scheduled run moves it, and a run is not the person.
+ * Past fifty changed runs since, that version is gone and the build is as old
+ * as the day it was made.
  *
  *   load(db, companyId, userId) -> [{ kind, id, title, at }], newest first
  *   merge(open, chats, saved)   -> the three to show: what is not saved, then the newest
@@ -23,8 +25,9 @@
   async function load(db, companyId, userId) {
     var mine = function (table, cols) { return db.from(table).select(cols).eq('company_entity_id', companyId).eq('created_by', userId); };
     var got = await Promise.all([
-      mine('silo_builds', 'id, title, created_at').order('updated_at', { ascending: false }).limit(100),
-      // A version made by a scheduled run carries nobody's name.
+      mine('silo_builds', 'id, created_at').order('created_at', { ascending: false }).limit(SHOWN),
+      // A version made by a scheduled run carries nobody's name. A build keeps
+      // fifty, so these name at least the three they changed last.
       mine('silo_build_versions', 'build_id, created_at').order('created_at', { ascending: false }).limit(200),
       mine('dashboards_v', 'id, name, updated_at').order('updated_at', { ascending: false }).limit(SHOWN),
     ]);
@@ -33,12 +36,15 @@
     if (bad) throw bad.error;
     var last = {};
     (got[1].data || []).forEach(function (v) { if (!last[v.build_id] || iso(v.created_at) > last[v.build_id]) last[v.build_id] = iso(v.created_at); });
-    var builds = (got[0].data || []).map(function (b) { return { kind: 'board', id: b.id, title: b.title, at: last[b.id] || iso(b.created_at), build: true }; }).sort(newest).slice(0, SHOWN);
-    if (builds.length) {
-      var kinds = await mine('silo_builds', 'id, spec').in('id', builds.map(function (b) { return b.id; }));
-      (kinds.data || []).forEach(function (k) {
-        if (!((k.spec && k.spec.blocks) || []).some(function (x) { return x && x.type === 'grid'; })) return;
-        builds.forEach(function (b) { if (b.id === k.id) b.kind = 'tracker'; });
+    // Changed last or made last: chosen by that, never by updated_at.
+    (got[0].data || []).forEach(function (b) { if (!last[b.id]) last[b.id] = iso(b.created_at); });
+    var top = Object.keys(last).map(function (id) { return { id: id, at: last[id] }; }).sort(newest).slice(0, SHOWN), builds = [];
+    if (top.length) {
+      var full = await mine('silo_builds', 'id, title, spec').in('id', top.map(function (b) { return b.id; }));
+      if (full.error) throw full.error;
+      builds = (full.data || []).map(function (b) {
+        var grid = ((b.spec && b.spec.blocks) || []).some(function (x) { return x && x.type === 'grid'; });
+        return { kind: grid ? 'tracker' : 'board', id: b.id, title: b.title, at: last[b.id], build: true };
       });
     }
     return builds.concat((got[2].data || []).map(function (d) { return { kind: 'board', id: d.id, title: d.name, at: iso(d.updated_at) }; })).sort(newest);

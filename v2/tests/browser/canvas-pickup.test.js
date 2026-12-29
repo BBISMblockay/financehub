@@ -19,7 +19,12 @@ const MUT = process.env.CANVAS_PICKUP_MUTATION || '';
 const JS = '/canvas-pickup.js', PAGE = '/today-canvas.js';
 const MUTATIONS = {
   // A scheduled run brings its build to the top.
-  runiswork: [JS, 'last[b.id] || iso(b.created_at)', 'iso(b.updated_at)'],
+  runiswork: [JS, "mine('silo_build_versions', 'build_id, created_at').order('created_at'", "mine('silo_builds', 'id, updated_at').order('updated_at'"],
+  // Chosen among what ran last, not what they changed last.
+  crowdedout: [JS, 'var top = Object.keys(last).map(', "var ran = (await mine('silo_builds', 'id').order('updated_at', { ascending: false }).limit(100)).data.map(function (b) { return b.id; }); var top = Object.keys(last).filter(function (id) { return ran.indexOf(id) >= 0; }).map("],
+  stillthere: [PAGE, 'S.pickups = (S.pickups || []).filter(function (x) { return x.id !== id; });', ''],
+  latesave: [PAGE, "if (beaconLanding()) { render(); void loadPickups().catch(function () {}); }\n      }, onDeleted", '}, onDeleted'],
+  olderwins: [PAGE, 'S.pickupTurn !== turn || ', ''],
   everyones: [JS, ".eq('created_by', userId)", ''],
   endless: [JS, 'open.concat(rest).slice(0, SHOWN)', 'open.concat(rest)'],
   oldestfirst: [JS, 'return String(b.at) > String(a.at) ? 1', 'return String(b.at) > String(a.at) ? -1'],
@@ -109,6 +114,40 @@ const FOUND = { ...RPC, silo_findings_state: () => ({ on: true, live: true, read
     await items.click('[data-pickup="chat:c-1"]');
     R.ok('a chat opens', await items.waitForFunction(() => /Which orders land first/.test(document.querySelector('[data-head]').textContent) && !document.querySelector('.tc-pickup'), null, { timeout: 6000 }).then(() => true, () => false));
     await items.close();
+
+    R.test('It keeps up with what they do', async () => {});
+    const crowd = Array.from({ length: 120 }, (_, i) => build('b-r' + i, 'Runner ' + i, at('01'), at('28')));
+    const many = TABLES(); many.silo_builds = [...crowd, ...many.silo_builds];
+    const busy = await open(many);
+    await rows(busy, 3);
+    R.eq((await seen(busy))[0], THREE[0], 'a hundred trackers that ran since do not crowd out the one they changed');
+    await busy.close();
+
+    const gone = await open(TABLES());
+    await rows(gone, 3);
+    await gone.evaluate(() => { window.SiloPickup = { ...window.SiloPickup, load: () => new Promise(() => {}) }; });
+    await gone.click('.tc-workflows-open');
+    await gone.locator('.tc-workflow-nav button', { hasText: /^Boards$/ }).click();
+    const row = gone.locator('tr', { hasText: 'Bills to clear' });
+    await row.locator('[data-build-delete]').click(); await row.locator('[data-build-delete-yes]').click();
+    await gone.waitForFunction(() => /Deleted “Bills to clear”/.test(document.getElementById('status').textContent), null, { timeout: 5000 });
+    await gone.waitForTimeout(200);
+    R.eq(await gone.locator('[data-pickup="tracker:b-1"]').count(), 0, 'one deleted from the library leaves the home behind it');
+    await gone.close();
+
+    const late = await open(TABLES());
+    await rows(late, 3);
+    await late.click('[data-pickup="tracker:b-1"]');
+    const note = late.locator('[data-build-grid] tbody tr input[aria-label="Notes"]').first();
+    await note.waitFor({ timeout: 6000 });
+    await late.evaluate(() => { window.__LOADS__ = []; window.SiloPickup = { ...window.SiloPickup, load: () => new Promise((done) => window.__LOADS__.push(done)) }; });
+    await note.fill('Called them'); await home(late);
+    await late.waitForFunction(() => window.__LOADS__.length >= 2, null, { timeout: 8000 }).catch(() => {});
+    R.ok('a save that lands after they went home is read again', await late.evaluate(() => window.__LOADS__.length >= 2));
+    await late.evaluate(() => { const item = (title) => [{ kind: 'tracker', id: title, title, at: '2026-12-29T18:00:00Z', build: true }]; const l = window.__LOADS__; l[l.length - 1](item('Newer')); setTimeout(() => l[0](item('Older')), 50); });
+    await late.waitForTimeout(400);
+    R.eq((await seen(late))[0].split(' | ')[0], 'Newer', 'and an older read that answers last changes nothing');
+    await late.close();
 
     R.test('3. on a phone', async () => {});
     const ph = await open(TABLES(), FOUND);
