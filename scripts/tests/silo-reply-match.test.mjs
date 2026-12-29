@@ -158,3 +158,20 @@ test('two saves of one row: whichever looked last is kept, and what a person did
   const typed = row('PO-7', { 'Vendor said': 'I rang' });
   assert.deepEqual(of(typed, row('PO-7'), typed)[0], '');
 });
+
+test('the sender\'s own signature is left out of what they said; anything else they wrote stays', async () => {
+  const of = async (snippet, sender = 'mia.stone@harbor.example', over = {}) => {
+    const got = await R.lookForReplies({ rows: [row('PO-7', { 'Sent to': 'mia.stone@harbor.example' })], replies: CFG, read: async () => ({ structured: { threads: [mail(snippet, { sender, ...over })] } }) });
+    return got.found.get('PO-7');
+  };
+  const said = 'Got it. PO-7 will arrive January 19, 2027';
+  const sign = ' Mia Stone mia.stone@harbor.example';
+  assert.deepEqual([(await of(said + sign + ' 555 010 9499 (cell) On Tue, Dec 22, 2026 at 9:50 AM A B <a@acme.example> wrote: Hi')).words, (await of(said + sign)).date], [said, '2027-01-19']);
+  assert.equal((await of(said + ' Thanks, Mia Stone | mia.stone@harbor.example www.harbor.example')).words, said);
+  // Named by the source, when the address does not spell the name.
+  assert.equal(R.withoutSignature(said + ' Mia Stone ms@harbor.example', 'ms@harbor.example', 'Mia Stone'), said);
+  assert.equal((await of(said + ' Mia S. mia.stone@harbor.example', undefined, { addressDisplayNames: [{ displayName: 'Mia S.', emailAddress: 'mia.stone@harbor.example' }] })).words, said);
+  assert.equal((await of(said + ' Mia S. mia.stone@harbor.example', 'Mia S. <mia.stone@harbor.example>')).words, said);
+  for (const kept of ['PO-7: send the label to Mia Stone mia.stone@harbor.example', 'PO-7 label goes here: Mia Stone mia.stone@harbor.example', said + ' Mia Stone mia.stone@harbor.example needs the label first',
+    said + ' Sam Reed sam.reed@harbor.example', said + ' write mia.stone@harbor.example', 'Mia Stone mia.stone@harbor.example PO-7 lands Jan 19']) assert.equal((await of(kept)).words, kept);
+});

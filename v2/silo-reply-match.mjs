@@ -48,6 +48,27 @@ export function namesAnother(words, own, known = []) {
 /** One mailbox, written one way: Gmail ignores dots, and may hand the address back without them. */
 const address = (s) => { const [who, at] = String(s).trim().toLowerCase().split('@'); return at === 'gmail.com' || at === 'googlemail.com' ? who.replace(/\./g, '') + '@gmail.com' : who + '@' + at; };
 
+/** The words without the sender's own name and address after them (the search
+ *  hands a message over as one line, so a signature runs straight on). Only when
+ *  nothing but contact details follows, and nothing leads into it. */
+export function withoutSignature(words, sender, called = '') {
+  const own = address(sender), spelt = String(sender).split('@')[0].split(/[._-]+/).filter(Boolean);
+  for (const m of words.matchAll(/[^\s<>()"',;]+@[^\s<>()"',;]+/g)) {
+    if (address(m[0].replace(/[.:]+$/, '')) !== own) continue;
+    const after = words.slice(m.index + m[0].length).replace(/[^\s<>()"',;]+@[^\s<>()"',;]+|(?:https?:\/\/|www\.)\S+|\+?\(?\d[\d\s().-]{6,}\d/gi, ' ').replace(/\b(?:cell|mobile|phone|office|direct|tel|fax|ext|e?mail|[cdfmoptw])\b/gi, ' ');
+    if (/[\p{L}\p{N}]/u.test(after)) continue;
+    const before = words.slice(0, m.index).replace(/(?:\be?mail:?|[<|\s·-])*$/i, '');
+    for (const name of [String(called).trim().split(/\s+/).filter(Boolean), spelt.length > 1 ? spelt : []]) {
+      if (!name.length) continue;
+      const at = before.search(new RegExp('(?:^|\\s)' + name.map(safe).join('\\s+') + '$', 'i'));
+      if (at < 1) continue;
+      const said = before.slice(0, at).replace(/(?:^|\s)(?:best|thanks|thank you|many thanks|regards|(?:kind|best|warm) regards|sincerely|cheers)[,.!]*\s*$/i, '').trim();
+      if (said && !/(?:[:,]|\b(?:to|at|for|with|by|from|is|am|and|or|contact|call|e?mail|ask|reach|via|attn|cc|see|write|tell))$/i.test(said)) return said;
+    }
+  }
+  return words;
+}
+
 /** The newest answer among what the mailbox gave back, or null. */
 export function matchReply(threads, w, others = []) {
   const from = new Set((w.from || []).map(address)), since = Date.parse(w.since);
@@ -56,13 +77,15 @@ export function matchReply(threads, w, others = []) {
     const sender = (String(m.sender || '').match(/[^\s<>"',;]+@[^\s<>"',;]+/) || [''])[0], at = Date.parse(m.date);
     const said = String(m.subject || '') + '\n' + String(m.snippet || '');
     if (!from.has(address(sender)) || !(at > since) || !(w.names || []).some((n) => names(said, n))) continue;
-    if (!best || at > best.at) best = { at, m };
+    if (!best || at > best.at) best = { at, m, sender };
   }
   if (!best) return null;
   const words = decode(best.m.snippet).split(/\bOn .{5,80} wrote:|\bFrom: /)[0].trim(), url = String(best.m.viewUrl || '');
   // Another order named in the same words: the date could be that one's.
   const both = namesAnother(words, w.names || [], others);
-  return { words: words.length > 160 ? words.slice(0, 157).trimEnd() + '…' : words, date: both ? null : arrivalIn(words, best.m.date), url: /^https:\/\/mail\.google\.com\//.test(url) ? url : '' };
+  const called = ((best.m.addressDisplayNames || []).find((n) => n && address(n.emailAddress || '') === address(best.sender)) || {}).displayName || (String(best.m.sender).match(/^\s*"?([^"<>@]+?)"?\s*</) || [])[1];
+  const said = withoutSignature(words, best.sender, called);
+  return { words: said.length > 160 ? said.slice(0, 157).trimEnd() + '…' : said, date: both ? null : arrivalIn(words, best.m.date), url: /^https:\/\/mail\.google\.com\//.test(url) ? url : '' };
 }
 const decode = (s) => String(s || '').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ');
 
