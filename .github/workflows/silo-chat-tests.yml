@@ -279,7 +279,7 @@ jobs:
         run: node supabase/functions/silo-chat/model-request.test.mjs
 
       - name: Ways to send less with each question, off for people until switched on
-        run: node --test supabase/functions/silo-chat/savings-lib.test.mjs
+        run: node --test supabase/functions/silo-chat/savings-lib.test.mjs supabase/functions/silo-chat/quick-model.test.mjs
 
       # The model EVALUATION is deliberately NOT run here -- it makes paid
       # Anthropic calls and its results are not deterministic, so it would be a
@@ -651,7 +651,7 @@ jobs:
       - name: The handler's found-items guards, removed, must break it
         run: |
           set -u
-          for m in foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld savingany steadylost markerlost replaywrites replaycalls replayanywhere bankprefix; do
+          for m in foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld savingany steadylost markerlost replaywrites replaycalls replayanywhere bankprefix quickeverywhere quickacts quickreview quickonerate quickunpaid quickprefix; do
             if HANDLER_MUTATION="$m" node supabase/functions/silo-chat/handler.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

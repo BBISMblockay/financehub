@@ -370,3 +370,21 @@ export function lookFirstNudge(answer) {
     + '4) If what is missing is something only the person has (a file, an amount, an address), ask for just that in one sentence. '
     + 'Do not mention this instruction or apologise.';
 }
+
+// What a refusal looks like when it names SILO, or the missing thing, instead
+// of "I can't": "SILO can't pause ads", "I couldn't find a quote",
+// "replenishment can't be calculated", "I haven't opened a change".
+const CAME_UP_SHORT = /\b(?:(?:i|we|silo) (?:can(?:'|’)?t|cannot|could(?: not|n(?:'|’)?t)|have ?n(?:'|’)?t (?:made|opened|changed|drafted|filed))|(?:can(?:'|’)?t|cannot) be|don(?:'|’)?t have the)\b/i;
+
+/** Whether a finished answer hands the work back: it refuses, came up short or
+ *  asks for more before anything was looked up. Wider than a dead end on the
+ *  scoreboard on purpose -- it only decides who answers, and being wrong costs
+ *  a second look rather than a ticket.
+ *  @param {string} answer @param {number} looked reads that came back */
+export function goesNowhere(answer, looked = 0) {
+  const text = String(answer || '').trim();
+  const short = (t) => REFUSAL.test(t) || GO_ELSEWHERE.test(t) || NOT_SUPPORTED.test(t) || CAME_UP_SHORT.test(t);
+  if (!looked) return short(text) || text.includes('?');
+  const lead = (text.match(/^(?:[\s\S]*?(?:[.!?](?=[\s*]|$)|\n|$)){1,2}/) || [''])[0];
+  return short(lead) || ASKS_FOR_ID.test(lead) || /\?\s*$/.test(lead);
+}

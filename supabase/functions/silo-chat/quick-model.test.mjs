@@ -1,0 +1,70 @@
+// Which questions the small model answers, and when it hands one over.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as Q from './quick-model-lib.mjs';
+import { goesNowhere } from './next-step-lib.mjs';
+
+const start = (question, o = {}) => Q.startsQuick({ on: true, question, ...o });
+
+test('look-ups start on the small model', () => {
+  for (const q of ['What were my top 5 products last week?', 'sales last year', 'open requests', 'show me the invoice', 'okay and the week before last?',
+    'is INV-1 paid', 'did anyone enter the invoice from Vendor A?', 'can this get approved', 'give me sales by month', 'r we good to close last month',
+    'whats holding up money going out this wk', 'pull up PO 104', 'Which POs are due to ship now?']) assert.equal(start(q).quick, true, q);
+});
+
+test('changes, builds, go-aheads and what-ifs do not', () => {
+  for (const [q, reason] of [['Push 003 po a week more', 'does_something'], ['can you make a po tracker with dates', 'does_something'], ['can youmake a tracker', 'does_something'],
+    ['dashboard of open POs', 'does_something'], ['do a po w Vendor A for 24', 'does_something'], ['terms changed to FOB', 'does_something'], ['ETA is friday now', 'does_something'],
+    ['wrong, should be 140', 'does_something'], ['undo that', 'does_something'], ['invoice them for the two units', 'does_something'], ['give Sam view-only', 'does_something'],
+    ['yes', 'go_ahead'], ['go ahead please', 'go_ahead'], ['2', 'go_ahead'], ['what if freight goes up', 'what_if'], ['', 'length'], ['x'.repeat(601), 'length']]) {
+    assert.deepEqual(start(q), { quick: false, reason }, q);
+  }
+  assert.equal(start('sales last week', { needsFull: true }).reason, 'needs_full');
+  assert.equal(start('sales last week', { on: false }).reason, 'off');
+});
+
+test('a question for a connected app starts on the full model, by the workspace own labels', () => {
+  const connectionLabels = ['Linear', 'monday.com'];
+  for (const q of ['what is open in linear?', 'which items are late on Monday.com', 'any new emails from the factory?']) assert.equal(start(q, { connectionLabels }).reason, 'connected_app', q);
+  assert.equal(start('what is open in linear?').quick, true, 'nothing is connected, so there is nothing to read');
+});
+
+test('on by the workspace, or by a bank ask that says so', () => {
+  const on = { ask_silo_quick_model: 'on' };
+  assert.equal(Q.quickModelOn(undefined, on, false), true);
+  assert.equal(Q.quickModelOn('claude-sonnet-5-6', on, true), false, 'a named model is that model');
+  assert.equal(Q.quickModelOn('claude-sonnet-5-6', on, false), true, 'a caller elsewhere cannot choose');
+  assert.equal(Q.quickModelOn(Q.BANK_QUICK, {}, true), true);
+  for (const meta of [null, undefined, 'on', {}, { ask_silo_quick_model: true }]) assert.equal(Q.quickModelOn(Q.BANK_QUICK, meta, false), false);
+});
+
+test('what makes it hand over', () => {
+  const why = (o) => Q.handOverReason(o);
+  assert.equal(why({ tools: ['run_sql', 'describe_relations'] }), null);
+  assert.equal(why({ tools: ['run_sql', 'a_tool_added_later'] }), 'needs_tool', 'an unnamed tool belongs to the full model');
+  assert.equal(why({ tools: ['hand_over', 'save_note'] }), 'asked');
+  assert.equal(why({ tools: ['run_sql'], round: Q.QUICK_MAX_ROUNDS - 1 }), 'long');
+  assert.equal(why({ tools: ['run_sql'], failed: Q.QUICK_MAX_FAILED }), 'failing');
+  assert.equal(why({ text: 'Net sales were $10.', looked: 1 }), null);
+  assert.equal(why({ text: "I can't tell which bill you mean.", looked: 1 }), 'dead_end');
+  assert.equal(why({ text: '', stopReason: 'end_turn' }), 'empty');
+  assert.equal(why({ stopReason: 'refusal' }), 'declined');
+  for (const stopReason of ['pause_turn', 'max_tokens']) assert.equal(why({ text: "I can't", stopReason }), null, 'an unfinished turn is not an answer');
+});
+
+test('an answer that hands the work back, and one that only finds nothing', () => {
+  for (const t of ["SILO can't transfer stock between locations.", "I couldn't find a quote to copy from.", "**Replenishment can't be calculated** because nothing sold.",
+    "I haven't made the change yet.", 'Two factories are on file. Which one should change?']) assert.equal(goesNowhere(t, 2), true, t);
+  for (const t of ['No purchase orders are overdue.', 'There are no sales for that store in November.', 'No, INV-1 is not paid. It is in review.',
+    "Net sales were $10. That is up 4%. I can't see refunds after Friday."]) assert.equal(goesNowhere(t, 2), false, t);
+  assert.equal(goesNowhere('Which one do you mean?', 0), true);
+  assert.equal(goesNowhere('You are welcome.', 0), false);
+});
+
+test('one total for a request that used two models', () => {
+  const c = (n) => ({ status: 'charged', charged_micros: n });
+  assert.deepEqual(Q.mergeCredit([c(1), c(2)]), c(3));
+  assert.deepEqual(Q.mergeCredit([c(1), { status: 'pending' }]), { status: 'pending' });
+  assert.deepEqual(Q.mergeCredit([c(1)]), c(1));
+  assert.deepEqual(Q.mergeCredit([]), { status: 'not_metered' });
+});

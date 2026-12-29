@@ -386,8 +386,16 @@ await test('a replay reads only this workspace, and publishes no words', async (
   assert.deepEqual(filters, [['company_entity_id', co]]);
   await assert.rejects(R.pastQuestions(db([]), co, [id]), /not a question asked in this workspace/);
   const out = R.replayRow(id, { requestId: 'r', seconds: 3, response: { answer: 'SECRET' } }, { tool_rounds: 2, model: 'm', diagnostics: { context: { savings: ['steady'], replay_refused: [], q: 'SECRET' } } }, { provider_cost_micros: 25000 });
-  assert.deepEqual(out, { id, request_id: 'r', ok: true, seconds: 3, rounds: 2, model: 'm', comparable: true, savings_used: ['steady'], provider_cents: 2.5 });
+  assert.deepEqual(out, { id, request_id: 'r', ok: true, seconds: 3, rounds: 2, model: 'm', comparable: true, savings_used: ['steady'], quick: null, provider_cents: 2.5 });
   assert.match(readFileSync(join(BANK, 'run.mjs'), 'utf8'), /replay \? \{ bank_replay: true \}/);
+});
+await test('a question that used two models costs both holds, and an unpriced one is unknown', async () => {
+  const held = { a: 1000, b: 20000, c: null };
+  const admin = { from: () => ({ select: () => ({ in: async (_c, ids) => ({ data: ids.filter((i) => i in held).map((i) => ({ provider_cost_micros: held[i] })) }) }) }) };
+  const both = (ids) => ({ diagnostics: { context: { credit_requests: ids } } });
+  assert.deepEqual(await R.reservationOf(admin, 'a', both(['a', 'b'])), { provider_cost_micros: 21000 });
+  assert.deepEqual(await R.reservationOf(admin, 'a', null), { provider_cost_micros: 1000 });
+  for (const ids of [['a', 'c'], ['a', 'missing']]) assert.equal(await R.reservationOf(admin, 'a', both(ids)), null);
 });
 await test('nothing is replayed on a function that does not know replays, or compared when a read was refused', async () => {
   const sent = [];
