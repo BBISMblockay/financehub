@@ -31,18 +31,22 @@
     if(word!==word.toUpperCase())return word;
     return word.toLowerCase().replace(/(^|[-'’])(mc(?=\p{L}{3}))?(\p{L})/gu,(_,gap,mc,letter)=>gap+(mc?'Mc':'')+letter.toUpperCase());
   }
+  const NUMERAL=/^(?:I{2,3}|IV|VI{0,3})[.,]?$/, SUFFIX=/^(?:[JS]r|I{2,3}|IV|VI{0,3})\.?$/i;
+  // The given name comes first, or after the comma when the surname is stored
+  // first. A comma before only a suffix does not move it.
+  function nameParts(name) {
+    const words=String(name).trim().replace(/,\s*/g,', ').trim().split(/\s+/);
+    const after=words.findIndex(word=>word.endsWith(','))+1;
+    return {words,given:after && words.slice(after).some(word=>!SUFFIX.test(word))?after:0};
+  }
   function firstName(name) {
-    const parts=String(name).trim().split(','), given=(parts[1]||'').trim() || parts[0];
-    const first=given.trim().split(/\s+/)[0];
+    const {words,given}=nameParts(name), first=words[given].replace(/,$/,'');
     // Initials such as JJ stay as they are.
     return first.length>2?nameCase(first):first;
   }
   function fullName(name) {
-    const words=String(name).trim().replace(/,\s*/g,', ').trim().split(/\s+/);
-    // The given name follows the comma when the surname is stored first.
-    const given=words.findIndex(word=>word.endsWith(','))+1;
-    return words.map((word,i)=>
-      (i===given && word.length<=2) || /^(?:I{2,3}|IV|VI{0,3})[.,]?$/.test(word)?word:nameCase(word)).join(' ');
+    const {words,given}=nameParts(name);
+    return words.map((word,i)=>(i===given && word.replace(/,$/,'').length<=2) || NUMERAL.test(word)?word:nameCase(word)).join(' ');
   }
   function eligible(review, p) {
     return review?.can_export === true && typeof p?.name === 'string' && !!p.name.trim() &&
