@@ -155,6 +155,10 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
   //   HANDLER_MUTATION=savingany      any workspace chooses how it is answered
   //   HANDLER_MUTATION=steadylost     moved instructions never reach the model
   //   HANDLER_MUTATION=markerlost     the transcript is never cached
+  //   HANDLER_MUTATION=stopignored    Stop does not reach the model calls
+  //   HANDLER_MUTATION=stoptools      a tool starts after Stop
+  //   HANDLER_MUTATION=stopdelivers   an answer finished after Stop is delivered and charged
+  //   HANDLER_MUTATION=stopcharges    a stopped question is settled as a failure, not a stop
   //   HANDLER_MUTATION=quickeverywhere the small model answers where it is off
   //   HANDLER_MUTATION=quickacts      the small model runs a tool that writes
   //   HANDLER_MUTATION=canvasprefix   a canvas prefix is offered to the keep-alive
@@ -175,6 +179,10 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     bankprefix: ['...(bankAsk && bankAllowed(workspaceMeta)', '...(false'],
     savingany: ['requestSavings(body?.bank_savings, workspaceMeta)', "requestSavings(body?.bank_savings, { scenario_bank: 'allowed' })"],
     steadylost: ['const steadySection = keepSteady ? [', 'const steadySection = !keepSteady ? ['],
+    stopignored: ['if (stopped) throw new StoppedError();', ''],
+    stoptools: ['await endIfStopped();\n      const toolResults', 'const toolResults'],
+    stopdelivers: ['await endIfStopped();\n      // The next-step block', '// The next-step block'],
+    stopcharges: ["creditFailOutcome = 'cancelled';", ''],
     quickeverywhere: ['quickModelOn(body?.bank_model, workspaceMeta, bankAllowed(workspaceMeta))', 'true'],
     quickacts: ['if (onQuick && !QUICK_READS.has(use.name)) {', 'if (false) {'],
     canvasprefix: [': steadySection\n', ': false\n'],
@@ -263,6 +271,9 @@ function makeClient({
   // Make the duplicate-card lookup fail, to prove a card is never proposed on
   // a read that errored -- which is not a read that found nothing.
   duplicateReadError = null,
+  // Stop, pressed on this request: { id, when(state) }.
+  stopped = null,
+  stopReadError = false,
   // What the row's status reads as after that race.
   cancelRaceStatus = 'approved',
   // Insert errors that clear after the first attempt, so the "column is not
@@ -361,6 +372,11 @@ function makeClient({
     }
     if (b._table === 'entities') {
       return { data: b._eq.some(([c, v]) => c === 'id' && v === lastCompany) && workspaceMeta ? { meta: workspaceMeta } : null, error: null };
+    }
+    if (b._table === 'silo_chat_progress' && b._op === 'select') {
+      if (stopReadError) throw new Error('unreachable');
+      const at = b._eq.some(([c, v]) => c === 'request_id' && v === stopped?.id) && stopped.when(state) ? new Date().toISOString() : null;
+      return { data: { stopped_at: at }, error: null };
     }
     if (b._table === 'silo_action_capabilities') return { data: capabilities, error: null };
     if (b._table === 'silo_mcp_results') return { data: toolLists, error: null };
@@ -3792,6 +3808,50 @@ await test('a replayed question changes nothing, whoever asks and whatever it sa
   const none = installModel([say('ok')]);
   await ask(REPLAY, { workspaceMeta: {} });
   eq(none.sent.length, 0, 'a replay without its guard was answered');
+});
+
+const RUNNING = { ...BASIC, request_id: REQUEST_ID, async: true };
+
+await test('Stop ends the question at its next step: nothing more is asked or run, and what was spent is kept', async () => {
+  let model;
+  const stopAfter = (sent) => ({ stopped: { id: REQUEST_ID, when: () => model.sent.length >= sent }, rpcResults: [{ a: 1 }] });
+  // While the first look-up was being chosen: it is not run.
+  const credit = creditDb();
+  model = installModel([{ ...useTool('save_note', { note: 'x' }), usage: { input_tokens: 700, output_tokens: 30 } }, say('Never written.')]);
+  const early = await askMetered(RUNNING, credit, stopAfter(1));
+  eq(model.sent.length, 1, 'model calls after Stop');
+  eq(wrote(early.client, 'silo_chat_notes').length, 0, 'a write began after Stop');
+  assert(early.json.stopped === true && !early.json.answer, 'it answered anyway');
+  const settled = creditCalls(credit, 'ai_credit_settle').map((c) => c.args);
+  eq(settled.map((s) => s.p_outcome), ['cancelled'], 'outcome');
+  eq([settled[0].p_usage.input, settled[0].p_usage.output], [700, 30], 'what it spent');
+  eq([auditRow(early.client).status, auditRow(early.client).error_message], ['error', 'stopped by the person'], 'the log');
+  // Pressed before anything was sent: no model call at all.
+  model = installModel([say('Never written.')]);
+  await ask(RUNNING, stopAfter(0));
+  eq(model.sent.length, 0, 'asked after Stop');
+  // During the answer itself: it is not delivered, so it is not charged.
+  const late = creditDb();
+  model = installModel([toolRound(1), say('Too late.')]);
+  const last = await askMetered(RUNNING, late, stopAfter(2));
+  assert(last.json.stopped === true, 'an answer nobody waits for was delivered');
+  eq(creditCalls(late, 'ai_credit_settle').map((c) => c.args.p_outcome), ['cancelled'], 'charged for it');
+});
+
+await test('a change that has started when Stop is pressed finishes', async () => {
+  const model = installModel([useTool('save_note', { note: 'x' }), say('Saved.')]);
+  const { client, json } = await ask(RUNNING, { stopped: { id: REQUEST_ID, when: (s) => s.inserts.some((i) => i.table === 'silo_chat_notes') } });
+  eq(wrote(client, 'silo_chat_notes').length, 1, 'the write');
+  eq(model.sent.length, 1, 'and nothing after it');
+  assert(json.stopped === true, 'it went on');
+});
+
+await test('nobody pressed Stop, or it cannot be read: the question is answered', async () => {
+  for (const [body, opts] of [[RUNNING, {}], [RUNNING, { stopReadError: true }], [RUNNING, { stopped: { id: 'someone-elses', when: () => true } }],
+    [BASIC, { stopped: { id: REQUEST_ID, when: () => true } }]]) {
+    installModel([say('Sales were $10.')]);
+    eq((await ask(body, opts)).json.answer, 'Sales were $10.', JSON.stringify(Object.keys(opts)));
+  }
 });
 
 const QUICK = { workspaceMeta: { ask_silo_quick_model: 'on' }, rpcResults: [{ a: 1 }] };

@@ -31,6 +31,8 @@ const MUTATIONS = {
   watchline: ['/today-canvas.css', '.tc-preview-beacon.tc-at-work :is(.tc-now, [data-rest]) { display: none; }', ''],
   // The list shut again by the next redraw.
   shuts: ['/today-canvas.js', 'work.open = !!a.sourcesOpen;', ''],
+  // Stop only leaves the question.
+  onlyhides: ['/today-canvas.js', 'if (!a.requestId) return status(', 'if (true) return status('],
   // Enter no longer saves.
   noenter: ['/today-canvas.js', "if (!acts.length) saveB.setAttribute('data-primary', '');", ''],
 };
@@ -180,6 +182,18 @@ const ANSWER = { answer: 'Two bills are due this week: **$1,296** in total.', qu
     await wait(none, () => !!document.querySelector('[data-ask="done"]'));
     R.eq(await none.locator('.tc-ask-work').count(), 0, 'claims none');
     await none.close();
+
+    R.test('Stop ends it, and says so', async () => {});
+    const stopped = await open({ status: 202, body: { pending: true } });
+    await ask(stopped, 'what bills are due?');
+    await stopped.waitForFunction(() => window.__EDGE_CALLS__.some((c) => c.name === 'silo-chat'));
+    await stopped.locator('[data-ask="reading"]').getByRole('button', { name: 'Stop' }).click();
+    await wait(stopped, () => /Stopped/.test(document.querySelector('#status')?.textContent || ''));
+    const mark = await stopped.evaluate(() => ({ id: window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').pop().body.request_id,
+      rows: window.__QUERIES__.filter((q) => q.table === 'silo_chat_progress' && q._op === 'upsert').map((q) => q.rows) }));
+    R.ok('its own question, in this company, once', mark.rows.length === 1 && mark.rows[0].request_id === mark.id && mark.rows[0].company_entity_id === CO.id && !!mark.rows[0].stopped_at && !('sources' in mark.rows[0]), JSON.stringify(mark));
+    R.eq(await stopped.locator('[data-ask]').count(), 0, 'and it leaves the page');
+    await stopped.close();
   } catch (error) { R.ok('no error stopped the suite', false, String((error && error.stack) || error)); }
   finally { await suite.close(); }
   const { fail } = R.summary();

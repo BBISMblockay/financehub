@@ -407,6 +407,14 @@ function creditClient() {
 const CREDIT_MAX_OUTPUT = 8192;     // matches max_tokens on every call
 const CREDIT_MAX_WEB_SEARCHES = 5;  // matches web_search max_uses
 
+/** The person pressed Stop. Thrown between steps only, never inside one. */
+class StoppedError extends Error {
+  constructor() {
+    super('stopped by the person');
+    this.name = 'StoppedError';
+  }
+}
+
 class ModelCallDeadlineError extends Error {
   constructor(timeoutMs: number) {
     super(`Anthropic call exceeded its ${timeoutMs}ms deadline`);
@@ -1126,11 +1134,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
   // What a model that handed this request over had used, held on its own rate
   // and settled with the rest: free unless an answer is delivered.
   let handedOverCredit: { meter: ReturnType<typeof createCreditMeter>; usage: ReturnType<typeof usageFromResponse>[] } | null = null;
-  const settleCredit = async (outcome: 'succeeded' | 'failed' | 'timed_out', error: string | null = null) => {
+  const settleCredit = async (outcome: 'succeeded' | 'failed' | 'timed_out' | 'cancelled', error: string | null = null) => {
     const parts = [handedOverCredit, creditMeter ? { meter: creditMeter, usage: creditUsage } : null].filter((x) => x !== null);
     return mergeCredit(await Promise.all(parts.map((x) => x.meter.settle({ usage: addUsage(x.usage), outcome, error }))));
   };
-  let creditFailOutcome: 'failed' | 'timed_out' = 'failed';
+  let creditFailOutcome: 'failed' | 'timed_out' | 'cancelled' = 'failed';
   let history: { role: string; content: string; action_id?: string; imageUrls?: string[]; conceptId?: string }[] = [];
   let queriesRun: string[] = [];
   // Ends the live list of sources (silo_chat_progress), whatever the exit.
@@ -2457,7 +2465,20 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }, { onConflict: 'request_id' })
         : null,
     });
-    if (showsProgress) {
+    // Stop, pressed on the page, is a mark on this question's own progress row.
+    // Read before each model call and before a group of tools starts, so a step
+    // that has begun always finishes. A read that fails means nobody stopped it.
+    const stoppable = body?.async === true && Boolean(requestId && progressCompany);
+    const endIfStopped = async () => {
+      if (!stoppable) return;
+      let stopped = false;
+      try {
+        const { data } = await progressClient.from('silo_chat_progress').select('stopped_at').eq('request_id', requestId).maybeSingle();
+        stopped = Boolean((data as { stopped_at?: string | null } | null)?.stopped_at);
+      } catch { /* carry on */ }
+      if (stopped) throw new StoppedError();
+    };
+    if (stoppable) {
       endProgress = async () => {
         await ledger.close();
         await progressClient.from('silo_chat_progress').delete().eq('request_id', requestId);
@@ -2660,6 +2681,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       opts: { toolRounds: number; errorMessage?: string | null; partial?: string | null;
         nativeSkill?: ReturnType<typeof readBeaconSkillChoice> },
     ) => {
+      await endIfStopped();
       // The next-step block comes OUT of the words before anything reads
       // them: the log, the claim check and the page all see the answer, and
       // the steps travel beside it. Stripped even where the buttons are off,
@@ -2961,6 +2983,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const modelCalls: string[] = [];
     const creditIds: string[] = [requestId!];
     const timedCallAnthropic = async (...args: Parameters<typeof callAnthropic>) => {
+      await endIfStopped();
       const opts = args[3] || {};
       // The first call is covered by the hold taken at open. Every later one
       // grows the hold first; a forced final answer goes ahead on whatever is
@@ -3416,6 +3439,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // paused, so it must not be glued to the front of the eventual answer.
       answerSoFar = '';
 
+      await endIfStopped();
       const toolResults = [];
       for (const use of toolUses) {
         if (containsSkill && skillRetry && nativeSkillEligibleForTurn) {
@@ -4559,7 +4583,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
     } catch (err) {
       // A busy provider is not "couldn't land on an answer": the question is
       // fine and asking again shortly will work. Let the outer handler say so.
-      if (err instanceof ProviderBusyError || err instanceof ProviderSpendLimitError) throw err;
+      if (err instanceof ProviderBusyError || err instanceof ProviderSpendLimitError || err instanceof StoppedError) throw err;
       console.error('[silo-chat] forced final answer failed', err);
       // A deadline closing on the forced final is a NEW way to reach here, and
       // it must not throw away prose the model had already written. answerSoFar
@@ -4608,6 +4632,23 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
     const soFar = (() => {
       try { return auditSoFar?.() ?? { toolRounds: 0, diagnostics: null }; } catch { return { toolRounds: 0, diagnostics: null }; }
     })();
+    if (err instanceof StoppedError) {
+      creditFailOutcome = 'cancelled';
+      if (callerClient && question) {
+        await logAudit(callerClient, {
+          requestId,
+          question,
+          historySnapshot: history,
+          answer: null,
+          queriesRun,
+          toolRounds: soFar.toolRounds,
+          status: 'error',
+          errorMessage: err.message,
+          diagnostics: soFar.diagnostics,
+        });
+      }
+      return reply({ error: 'Stopped.', stopped: true, retryable: false }, 409);
+    }
     if (err instanceof ProviderSpendLimitError) {
       // Not busy and not the question's fault: the AI account's spend cap is
       // reached. Retrying will fail the same way until an admin raises it, so
