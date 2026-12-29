@@ -34,6 +34,8 @@ const MUTATIONS = {
   othernotice: [I, ".eq('notification_id', notice)", ''],
   // The person's choice is not what is shown.
   wrongrule: [I, 'cols.find((x) => notify && x.name === notify.column) || ', ''],
+  // An answer is not what it tells about.
+  replyrule: [I, ' || (g.replies && x.name === g.replies.words)', ''],
   // A save that changed nothing reads as saved.
   falsesaved: [I, 'if (r.error || !(r.data || []).length) { put();', 'if (false) { put();'],
   // Someone else's tracker asks when to tell them.
@@ -298,6 +300,8 @@ const says = (page, words) => until(page, (w) => document.querySelector('#status
     const words = await runs.evaluate((b) => { const M = window.SiloItems, t = window.SiloBuilds.runTrouble; return b.map((x) => M.runWords(x, t(x))); }, TABLES().silo_builds);
     R.has(words[0].line, '2 rows added · next tomorrow'); R.eq(words[0].word, 'Completed');
     R.eq(words[1].word, 'Stuck'); R.has(words[1].line, 'Did not finish '); R.has(words[1].why, 'Gmail needs signing in again. Last good run: '); R.has(words[1].why, '1 row added.');
+    R.eq(await runs.evaluate(() => { const g = (replies) => ({ blocks: [{ type: 'grid', source: 'R1', columns: [{ name: 'PO' }, { name: 'Reply' }], ...(replies ? { replies } : {}) }] }), M = window.SiloItems; return JSON.stringify([M.noticeRule(g({ words: 'Reply' }), null), M.noticeRule(g(), null)]); }),
+      JSON.stringify([{ when: 'value', column: 'Reply' }, { when: 'any' }]), 'a tracker that looks for answers tells about those');
     await runs.getByRole('button', { name: 'What SILO watches and does' }).click();
     {
       await runs.click('.tc-control-tabs button:has-text("My responsibilities")');
