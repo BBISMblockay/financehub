@@ -128,7 +128,7 @@ export async function lookAtFinding({ db, f, apiKey, model, effort, callModel, d
     steps: options.map((o) => ({ key: o.key, step: o.label, about: o.record?.label || o.record?.key, tradeoff: o.tradeoff })),
   };
   const messages = [{ role: 'user', content: JSON.stringify(given) }];
-  const credit = createCreditMeter({ db, requestId, companyId: f.company_entity_id, userId: f.user_id, feature: 'ask_silo', model, sourceRef: f.id });
+  const credit = createCreditMeter({ db, requestId, companyId: f.company_entity_id, userId: f.user_id, feature: 'silo_proactive', model, sourceRef: f.id });
   const opened = await credit.open({ estInput: estimateInputTokens({ system, messages, tools }), maxOutput: FINDING_OUTPUT, calls: FINDING_TURNS });
   if (!opened.ok) { await release(); return opened.reason === 'insufficient_credit' ? 'credit_exhausted' : 'credit_unavailable'; }
   const usage = [];

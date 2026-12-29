@@ -915,7 +915,7 @@ test('Affiliate Studio guidance comes from where it was asked, never from wordin
   has(sys, 'never invent, shorten or guess one');
   has(sys, 'must never say you did');
   lacks(buildSystemPrompt({ guidance: [] }), 'AFFILIATE STUDIO', 'only when asked from Studio');
-  has(SRC, "feature: activeWorkflow === 'affiliate_studio' ? 'affiliate_research' : 'ask_silo',", 'index.ts bills it on the Studio line');
+  has(SRC, "feature: activeWorkflow === 'affiliate_studio' ? 'affiliate_research' : askedOnCanvas ? 'silo_canvas' : 'ask_silo',", 'index.ts bills it on the Studio line');
 });
 
 console.log('\n-- concept mode keeps its controls --');

@@ -67,6 +67,9 @@
     .bil-usage-bar { grid-column: 2 / 4; height: 4px; border-radius: 2px; background: var(--bcn-sunken); overflow: hidden; }
     .bil-usage-bar > span { display: block; height: 100%; background: var(--bcn-accent); }
     .bil-usage-total { display: flex; justify-content: space-between; padding-top: 12px; border-top: 1px solid var(--bcn-border); font-size: 12px; color: var(--bcn-ink-2); }
+    .bil-usage-past > summary { cursor: pointer; }
+    .bil-usage-past > div.bil-usage-total { border-top: 0; }
+    .bil-usage-past { padding-bottom: 12px; }
     .bil-usage-total strong { font-family: var(--bcn-mono); color: var(--bcn-ink); font-weight: 500; }
     .bil-callout { background: var(--bcn-sunken); border-radius: 6px; padding: 10px 12px; font-size: 12px; color: var(--bcn-ink-2); line-height: 1.5; }
     /* Affiliate Studio: one usage line, the company's own limits. */
@@ -606,9 +609,10 @@
 
   const FEATURES = {
     ask_silo: { name: 'Ask SILO', unit: (n) => `${n} answer${n === 1 ? '' : 's'}`, kind: 'Interactive questions', icon: 'search' },
-    // Retired 2026-12-28. Named here only so a billing period that includes its
-    // last drafts still accounts for them; renderUsage hides it otherwise.
-    on_deck: { name: 'On Deck', unit: (n) => `${n} background run${n === 1 ? '' : 's'}`, kind: 'Background preparation', icon: 'clock' },
+    // Shown once used, or where SILO investigates by itself (renderUsage).
+    silo_canvas: { name: 'SILO canvas', unit: (n) => `${n} answer${n === 1 ? '' : 's'}`, kind: 'Questions on the canvas', icon: 'search' },
+    silo_proactive: { name: 'SILO while you are away', unit: (n) => `${n} investigation${n === 1 ? '' : 's'}`,
+      get kind() { return _away ? `Limit ${_away.per_person == null ? '' : `${Number(_away.per_person)} a person, `}${Number(_away.per_company)} a day` : 'Background investigations'; }, icon: 'clock' },
     card_coding: { name: 'Card coding', unit: (n) => `${n} suggestion batch${n === 1 ? '' : 'es'}`, kind: 'Coding suggestions', icon: 'card' },
     payment_request_extract: { name: 'Invoice reading', unit: (n) => `${n} document${n === 1 ? '' : 's'} read`, kind: 'Payment request fill', icon: 'invoice' },
     // ONE line for everything Affiliate Studio does -- Find creators among
@@ -616,6 +620,10 @@
     // 2026-11-25: "one 'studio' bill"). Never split by type.
     affiliate_research: { name: 'Affiliate Studio', unit: () => 'Find creators, Discovery and Ask SILO in Studio', kind: 'Creator search', icon: 'search' },
   };
+  // What no longer runs. Never a line among the features (Blake 2026-12-28): a
+  // period that still holds its charges lists them, closed, under Past charges,
+  // so the total adds up.
+  const RETIRED = { on_deck: 'On Deck' };
 
   function renderCredit() {
     const host = el('credit');
@@ -703,9 +711,17 @@
         <div class="bil-usage-bar"><span style="width:${share}%"></span></div>
       </div>`;
     };
-    el('usage').innerHTML = line('ask_silo') + (byKey.on_deck ? line('on_deck') : '') + line('card_coding') + line('payment_request_extract') + line('affiliate_research') + mcpLine() + `
+    el('usage').innerHTML = line('ask_silo') + ['silo_canvas', 'silo_proactive'].map((k) => (byKey[k] || _away ? line(k) : '')).join('') + line('card_coding') + line('payment_request_extract') + line('affiliate_research') + mcpLine() + pastLine(byKey) + `
       <div class="bil-usage-total"><span>Total AI credit ${preview ? 'priced (not deducted)' : 'used'}</span><strong>${AI.fmtMicros(total, { exact: true })}</strong></div>
       ${(_credit.purchases || []).length ? `<div class="bil-note" style="margin-top:12px">Recent top-ups: ${_credit.purchases.slice(0, 3).map((x) => `${esc(dateText(x.at))} ${AI.fmtMicros(x.credit_micros, { exact: true })}`).join(' · ')}</div>` : ''}`;
+  }
+
+  function pastLine(byKey) {
+    const past = Object.keys(RETIRED).filter((k) => byKey[k]);
+    if (!past.length) return '';
+    const amt = (n) => AI.fmtMicros(n, { exact: true });
+    return `<details class="bil-usage-past" id="usagePast"><summary class="bil-usage-total"><span>Past charges</span><span>${amt(past.reduce((a, k) => a + Number(byKey[k].charged_micros || 0), 0))}</span></summary>
+      ${past.map((k) => `<div class="bil-usage-total"><span>${esc(RETIRED[k])} · retired</span><span>${amt(byKey[k].charged_micros)}</span></div>`).join('')}</details>`;
   }
 
   /* Connected AI apps (Claude, ChatGPT, Cursor... through SILO's MCP server).

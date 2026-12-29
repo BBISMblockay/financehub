@@ -65,10 +65,18 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
     await check('usage by feature reconciles to the total, failures marked free', async () => {
       const usage = await page.locator('#usage').textContent();
       assert.match(usage, /Ask SILO.*84 answers.*3 failed, not charged.*\$12\.60/s);
-      assert.match(usage, /On Deck.*12 background runs.*1 in progress.*\$2\.60/s);
+      assert.deepEqual(await page.locator('#usage .bil-usage-name').allTextContents(), ['Ask SILO', 'Card coding', 'Invoice reading', 'Affiliate Studio', 'Connected AI apps'], 'only what runs today');
       assert.match(usage, /Card coding.*0 suggestion batches.*\$0\.00/s);
       assert.match(usage, /Invoice reading.*0 documents read.*\$0\.00/s);
       assert.match(usage, /Total AI credit used\s*\$15\.20/);
+    });
+    await check('On Deck is no feature: its old charges are closed under past charges, and the total still holds them', async () => {
+      const past = page.locator('#usagePast');
+      assert.match(await past.locator('summary').innerText(), /Past charges\s*\$2\.60/);
+      assert.equal(await page.getByText('On Deck', { exact: false }).first().isVisible(), false);
+      await past.locator('summary').click();
+      assert.match(await past.innerText(), /On Deck · retired\s*\$2\.60/);
+      await past.locator('summary').click();
     });
     await check('connected AI apps: a count for the period, never a charge', async () => {
       const row = (await page.locator('[data-usage="mcp"]').textContent()).replace(/\s+/g, ' ');
@@ -125,8 +133,8 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
     await page.close();
 
     page = await open({ ...active, available_micros: null, included_micros: null, purchased_micros: null, account_exists: false, used_this_period_micros: 0, usage_by_feature: [], purchases: [] });
-    await check('the retired On Deck line shows only for a period that has its charges', async () => {
-      assert.doesNotMatch(await page.locator('#usage').textContent(), /On Deck/);
+    await check('a period without retired charges says nothing about them, nor about a canvas nobody used', async () => {
+      assert.doesNotMatch(await page.locator('#usage').textContent(), /On Deck|Past charges|canvas|while you are away/i);
     });
     await check('never granted is not $0.00', async () => {
       const text = await page.locator('#credit').textContent();
@@ -323,7 +331,7 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
 
     const away = { on: true, per_company: 150, per_person: 15, left: 141, minimum: 250, today: '2026-12-24', rows: [
       { day: '2026-12-24', who: '<b>Ana</b>', looks: 6, charge_micros: 60000, cost_micros: null }, { day: '2026-12-24', who: 'Ben', looks: 3, charge_micros: 30000, cost_micros: null }, { day: '2026-12-23', who: 'Ben', looks: 11, charge_micros: 120000, cost_micros: null }] };
-    const openAway = (sum) => suite.open('/v2/billing.html', withCredit(active), { rpc: { ...rpcFor(active), silo_background_usage: Function('return () => (window.__awayMin ? { ...' + JSON.stringify(sum) + ', minimum: window.__awayMin } : ' + JSON.stringify(sum) + ')')(),
+    const openAway = (sum, credit = active) => suite.open('/v2/billing.html', withCredit(credit), { rpc: { ...rpcFor(credit), silo_background_usage: Function('return () => (window.__awayMin ? { ...' + JSON.stringify(sum) + ', minimum: window.__awayMin } : ' + JSON.stringify(sum) + ')')(),
       silo_today_minimum_set: (a) => { if (a.p_usd > 1000) return { __error: { message: 'Only a workspace admin can change this.' } }; window.__awayMin = a.p_usd; return null; } }, ready: () => !document.querySelector('#credit .bil-empty') });
     page = await openAway(away);
     await check('work done while people are away: who, which day, how many and what it cost', async () => {
@@ -337,6 +345,28 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
       await page.locator('#awMin').fill('5000'); await page.locator('#awSave').click();
       await page.waitForFunction(() => /Only a workspace admin/.test(document.getElementById('status').textContent));
     });
+    await page.close();
+    const canvasUse = { ...active, usage_by_feature: [...active.usage_by_feature,
+      { feature: 'silo_canvas', charged_micros: 1500000, succeeded: 21, free_failures: 2, pending: 0, unpriced: 0 },
+      { feature: 'silo_proactive', charged_micros: 210000, succeeded: 20, free_failures: 1, pending: 0, unpriced: 0 }] };
+    page = await openAway(away, canvasUse);
+    await check('canvas questions and investigations: their own lines, their own use, the daily limits', async () => {
+      const rows = (await page.locator('#usage .bil-usage-row').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+      assert.match(rows[0], /^Ask SILO 84 answers · 3 failed, not charged \$12\.60/);
+      assert.equal(rows[1], 'SILO canvas 21 answers · 2 failed, not charged $1.50 Questions on the canvas');
+      assert.equal(rows[2], 'SILO while you are away 20 investigations · 1 failed, not charged $0.21 Limit 15 a person, 150 a day');
+      assert.match(await page.locator('#usage').innerText(), /Total AI credit used\s*\$16\.91/);
+      assert.doesNotMatch(await page.locator('body').innerText(), /beacon/i, 'the internal name is never shown');
+    });
+    await page.locator('#usageCard').screenshot({ path: path.join(dir, 'billing-canvas-usage.png') });
+    await page.close();
+    page = await openAway({ ...away, per_person: null });
+    await check('no limit for each person: only the company\'s is named', async () => {
+      const t = (await page.locator('#usage').innerText()).replace(/\s+/g, ' ');
+      assert.match(t, /SILO canvas 0 answers \$0\.00/); assert.match(t, /Limit 150 a day/);
+    });
+    await page.close();
+    page = await openAway(away);
     await page.locator('#awayCard').screenshot({ path: path.join(dir, 'billing-away.png') });
     for (const sum of [{ ...away, on: false }, { __error: { message: 'Only a workspace admin can see this.' } }]) {
       page = await openAway(sum);
