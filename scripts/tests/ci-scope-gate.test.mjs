@@ -686,9 +686,14 @@ test('everything still runs once a day', () => {
 /* ---- the sweep runner --------------------------------------------------- */
 
 test('each-guard fails for an untested, stale, hung or unknown mutation, and for a suite that is not green', (t) => {
-  const cwd = tree(t, {});
+  const cwd = tree(t, {
+    'crash.test.mjs': "process.kill(process.pid, 'SIGSEGV'); await new Promise((r) => setTimeout(r, 2000));",
+    'red.test.mjs': "import test from 'node:test'; test('x', () => { throw new Error('red'); });",
+  });
+  // Or `node --test` inside this one reports to it instead of printing.
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
   const run = (body, names = ['a', 'b', 'c'], limit = '3') => spawnSync('bash', [
-    fileURLToPath(new URL('scripts/lib/each-guard.sh', root)), 'M', '2', limit, body, '--', ...names], { cwd, encoding: 'utf8' });
+    fileURLToPath(new URL('scripts/lib/each-guard.sh', root)), 'M', '2', limit, body, '--', ...names], { cwd, encoding: 'utf8', env });
   const base = 'case "${M:-}" in "") exit 0;; ';
   const good = run(`${base} *) exit 1;; esac`);
   assert.equal(good.status, 0, good.stdout + good.stderr);
@@ -702,6 +707,10 @@ test('each-guard fails for an untested, stale, hung or unknown mutation, and for
       'the b mutation matched nothing: it would prove nothing', 'mutation b did not apply', 'could not find its target',
     ].map((said) => [said, `${base} b) echo "${said}"; exit 1;; *) exit 1;; esac`, /mutation b no longer matches/]),
     ['broken run', `${base} b) echo "Error: Cannot find module x"; exit 1;; *) exit 1;; esac`, /mutation b never ran/],
+    // A crash, or a command that never started, is not a failed assertion.
+    ...[139, 134, 125, 126, 127, 2, 13].map((code) => [`exit ${code}`,
+      `${base} b) exit ${code};; *) exit 1;; esac`, new RegExp(`mutation b ended abnormally \\(exit ${code}\\)`)]),
+    ['a file that crashed under node --test', `${base} b) node --test crash.test.mjs;; *) node --test red.test.mjs;; esac`, /mutation b ended abnormally \(exit 1\)/],
     ['hung', `${base} b) exit 4;; *) exit 1;; esac`, /mutation b hung twice/],
     ['red without any mutation', 'exit 1', /unmutated suite fails/],
   ]) {

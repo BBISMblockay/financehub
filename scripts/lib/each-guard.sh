@@ -36,6 +36,11 @@ if [ "${1:-}" = "--one" ]; then
          why='no longer matches the source -- update its pattern, do not leave it dead'
        elif grep -qE 'ERR_MODULE_NOT_FOUND|Cannot find (module|package)|ENOSPC|out of memory|Executable doesn.t exist' "$log"; then
          why='never ran -- the run itself broke'
+       # A failed assertion exits 1 in every suite swept here. Anything else is
+       # a crash or a command that could not start, and `node --test` folds a
+       # crashed file into its own exit 1 and only says so in the log.
+       elif [ "$code" != 1 ] || grep -qE "signal: '?SIG|exitCode: ([02-9]|1[0-9])" "$log"; then
+         why="ended abnormally (exit $code) -- a crash is not the guard at work"
        fi;;
   esac
   if [ -n "$why" ]; then
