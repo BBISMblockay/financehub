@@ -16,7 +16,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { guard, publicAnonKey, roleUser, session } from './run.mjs';
+import { guard, must, publicAnonKey, session } from './run.mjs';
 import { PEOPLE } from './week.mjs';
 import { settle, writeTargets } from './week-run.mjs';
 
@@ -42,12 +42,61 @@ export function parseArgs(argv) {
 }
 
 /** A stylesheet that can fetch something could send what the page shows, so
- *  one that names any address, or hides one in an escape, is refused. */
+ *  one that names any address, or hides one in an escape, is refused. Its
+ *  comments are read too: telling a comment from a quoted one is a parser's
+ *  job, and a wrong guess would let an address through. */
 export function safeSheet(css) {
   if (!css.trim()) throw new Error('look: the stylesheet is empty');
-  const bare = css.replace(/\/\*[\s\S]*?\*\//g, '');
-  if (/\\|@import|url\s*\(|image-set|src\s*\(|:\/\//i.test(bare)) throw new Error('look: the stylesheet may not load anything');
+  if (/\\|@import|url\s*\(|image-set|src\s*\(|:\/\//i.test(css)) throw new Error('look: the stylesheet may not load anything');
   return css;
+}
+
+/** The bank's finance user as it stands. A look changes nobody: one that is
+ *  missing, or no longer in finance, stops it instead of being put right. */
+export async function reader(admin, company, emailDomain) {
+  const email = `bank-finance@${emailDomain}`;
+  const who = await must(admin.from('profiles').select('id, department').eq('email', email).limit(1), 'find the finance user');
+  if (!who.length) throw new Error('look: this workspace has no bank finance user; play the week once first');
+  const member = await must(admin.from('entity_memberships').select('role').eq('entity_id', company).eq('user_id', who[0].id).limit(1), 'find its membership');
+  if (!member.length) throw new Error('look: the bank finance user is not a member of this workspace');
+  if (who[0].department !== PEOPLE.finance.department) throw new Error('look: the bank finance user is no longer in finance');
+  return email;
+}
+
+/** May the previewed page reach this address? Only where the page itself goes
+ *  without the stylesheet, whatever the stylesheet says. */
+export const sameReach = (url, origins) => /^(data|blob|about):/.test(url) || origins.has(new URL(url).origin);
+
+/** A tracker and a board to look at when the bank has none, given to the page in
+ *  the browser and written nowhere. Their figures are read live, as the reader. */
+export function samples(company, user) {
+  const own = { company_entity_id: company, created_by: user, updated_at: '2026-12-29T12:00:00Z' };
+  const board = '00000000-0000-4000-8000-00000000b0a2'; const mine = `company_entity_id = '${company}'`;
+  const columns = [['Vendor', 'text', 'vendor_name'], ['Invoice', 'text', 'invoice_number'], ['Amount', 'money', 'amount_due'], ['Due', 'date', 'due_date'], ['Status', 'choice'], ['Notes', 'text']]
+    .map(([name, type, field]) => ({ name, type, ...(field ? { field } : {}), ...(type === 'choice' ? { options: ['Open', 'Done'] } : {}) }));
+  const widget = (id, title, visual_type, visual_config, layout, query_sql, i) => ({ id: `${board.slice(0, -1)}${id}`, dashboard_id: board, company_entity_id: company, title, visual_type, visual_config, layout, sort_order: i,
+    report_id: `${board.slice(0, -1)}${id}`, report_title: title, query_sql, query_index: 0, report_query_count: 1, report_source: 'user', report_visibility: 'company', report_columns_metadata: null, report_parameters: null });
+  const bills = `select id as bill_id, vendor_name, invoice_number, amount_due, due_date from payment_requests where ${mine} order by due_date desc nulls last limit 6`;
+  return {
+    silo_builds: [{ id: '00000000-0000-4000-8000-00000000b0a1', ...own, title: 'Sample bills', version: 1, shared: false, schedule: { cadence: 'daily', at: '07:00', mode: 'append' }, next_run_at: null, rows: [],
+      spec: { sources: [{ id: 'S1', kind: 'sql', sql: bills }], blocks: [{ type: 'grid', title: 'Bills', source: 'S1', key: 'bill_id', columns }] } }],
+    dashboards_v: [{ id: board, ...own, name: 'Sample board', description: null, visibility: 'private', source: 'user', created_by_name: 'Sample', filter_state: {}, widget_count: 2 }],
+    dashboard_widgets_v: [widget('3', 'Bills', 'kpi', { y_field: 'bills', aggregate: 'sum' }, { x: 0, y: 0, w: 4, h: 2 }, `select count(*) as bills from payment_requests where ${mine}`, 0),
+      widget('4', 'Bills by status', 'table', {}, { x: 0, y: 2, w: 12, h: 5 }, `select workflow_status::text as status, count(*) as bills from payment_requests where ${mine} group by 1`, 1)],
+  };
+}
+
+/** What a read that came back empty is given instead: the samples its own
+ *  filters ask for, or null when there are none for it. */
+export function filled(url, got, all) {
+  const u = new URL(url); const rows = all[u.pathname.replace('/rest/v1/', '')];
+  if (!rows || !Array.isArray(got) || got.length) return null;
+  const fits = rows.filter((r) => [...u.searchParams].every(([k, v]) => {
+    if (!(k in r)) return true;
+    const eq = v.match(/^eq\.(.*)$/); const one = v.match(/^in\.\((.*)\)$/);
+    return eq ? String(r[k]) === eq[1] : one ? one[1].split(',').map((x) => x.replace(/"/g, '')).includes(String(r[k])) : true;
+  }));
+  return fits.length ? fits : null;
 }
 
 /** May this request leave the browser? Reads only. */
@@ -88,7 +137,7 @@ export function look(page) {
     const controls = [...root.querySelectorAll('button, a[href], input, select, textarea, summary, [role="button"], [tabindex="0"], [contenteditable="true"]')].filter((e) => seen(e, true)).map((e) => {
       const r = e.getBoundingClientRect();
       const name = words(e.getAttribute('aria-label') || e.textContent || e.getAttribute('placeholder') || e.title);
-      return { what: e.tagName.toLowerCase(), name: name.replace(/\b\d{1,2}:\d\d ?(AM|PM)\b/gi, '<time>').slice(0, 120), off: !!e.disabled, w: Math.round(r.width), h: Math.round(r.height) };
+      return { what: e.tagName.toLowerCase(), name: name.replace(/\b\d{1,2}:\d\d ?(AM|PM)\b/gi, '<time>').slice(0, 120), off: !!e.disabled, deaf: getComputedStyle(e).pointerEvents === 'none', w: Math.round(r.width), h: Math.round(r.height) };
     });
     const faint = [];
     const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -103,17 +152,23 @@ export function look(page) {
   });
 }
 
+/** Was this screen really seen, both times? '' = yes. A screen this workspace
+ *  has nothing for is named, never counted as a match. */
+export const unseen = (was, now) => (was.absent && now.absent ? 'nothing here to open' : '');
+
 /** What the stylesheet changed that a stylesheet may not. [] = nothing. */
 export function differences(was, now, { phone = false } = {}) {
   const out = [];
   if (was.reached !== now.reached) return [now.reached ? 'opened only with the stylesheet' : 'no longer opens'];
-  const say = (c) => `${c.what} "${c.name}"${c.off ? ' (off)' : ''}`;
+  if (!was.reached) return was.absent && now.absent ? [] : ['did not open'];
+  if (!was.settled || !now.settled) return ['never stopped changing, so nothing was compared'];
+  const say = (c) => `${c.what} "${c.name}"${c.off ? ' (off)' : ''}${c.deaf ? ' (cannot be pressed)' : ''}`;
   const a = was.controls.map(say); const b = now.controls.map(say);
   if (a.join('\n') !== b.join('\n')) {
     const at = a.findIndex((x, i) => x !== b[i]);
     out.push(`controls differ from number ${(at < 0 ? a.length : at) + 1}: ${a[at] || 'none'} is now ${b[at < 0 ? a.length : at] || 'none'}`);
   } else if (phone) {
-    now.controls.forEach((c, i) => { const p = was.controls[i]; if (c.h < 44 && c.h < p.h) out.push(`smaller press: ${say(c)} ${p.h} to ${c.h}`); });
+    now.controls.forEach((c, i) => { const p = was.controls[i]; if ((c.h < 44 && c.h < p.h) || (c.w < 44 && c.w < p.w)) out.push(`smaller press: ${say(c)} ${p.w}x${p.h} to ${c.w}x${c.h}`); });
   }
   const asked = new Set(was.requests); const asks = new Set(now.requests);
   for (const r of asks) if (!asked.has(r)) out.push(`new request: ${r}`);
@@ -131,36 +186,48 @@ async function header(page, sel, name) {
   await shown(page, '[data-pal-open]').first().click();
   await shown(page, 'dialog[open] button').filter({ hasText: name }).first().click();
 }
-const library = async (page, tab) => {
+const library = async (page) => {
   await header(page, '.tc-workflows-open', /^Library/);
-  await shown(page, '.tc-workflow-nav button').filter({ hasText: new RegExp(`^${tab}$`) }).click();
+  await shown(page, '.tc-workflow-nav button').filter({ hasText: /^Boards$/ }).click();
+  await shown(page, '[data-build-list]').first().waitFor({ timeout: 15_000 });
 };
-const first = async (page, sel) => { const one = shown(page, sel).first(); await one.waitFor({ timeout: 15_000 }); await one.click(); };
+/** Open the first of these, or say that this workspace has none. */
+const first = async (page, sel) => {
+  const one = shown(page, sel).first();
+  try { await one.waitFor({ timeout: 15_000 }); } catch { throw Object.assign(new Error('none'), { absent: true }); }
+  await one.click();
+};
+const chats = (page) => header(page, '[data-chats-toggle]', /^Chats/);
+const tracker = async (page) => { await library(page); await first(page, '[data-build-row] .sb-open'); };
 
-/** The screens, each reached from a fresh visit so one cannot change the next. */
+/** The screens, each reached from a fresh visit so one cannot change the next:
+ *  how to get there, and what is on the page once there. */
 export const SCREENS = {
-  home: async () => {},
-  item: (page) => first(page, '.sf-row, .sf-lead button, .tc-beacon-queue-row'),
-  map: (page) => page.click('[data-canvas-map]'),
-  chats: (page) => header(page, '[data-chats-toggle]', /^Chats/),
-  chat: async (page) => { await header(page, '[data-chats-toggle]', /^Chats/); await first(page, '[data-chat]'); },
-  library: (page) => library(page, 'Boards'),
-  board: async (page) => { await library(page, 'Boards'); await first(page, '[data-board-row] .sb-open'); },
-  tracker: async (page) => { await library(page, 'Boards'); await first(page, '[data-build-row] .sb-open'); },
-  row: async (page) => { await library(page, 'Boards'); await first(page, '[data-build-row] .sb-open'); await first(page, '.tc-row-open'); },
+  home: { go: async () => {}, at: '.tc-beacon-landing, .sf-home' },
+  item: { go: (page) => first(page, '.sf-row, .sf-lead [data-details], .tc-beacon-queue-row'), at: '.sf-in, .tc-focus-story, .tc-sheet' },
+  map: { go: (page) => page.click('[data-canvas-map]'), at: 'dialog[open]' },
+  chats: { go: chats, at: '[data-chats]' },
+  chat: { go: async (page) => { await chats(page); await first(page, '[data-chat]'); }, at: '.tc-focus-ask' },
+  library: { go: library, at: '[data-build-list]' },
+  board: { go: async (page) => { await library(page); await first(page, '[data-board-row] .sb-open'); }, at: '#grid .dw' },
+  tracker: { go: tracker, at: '[data-build-title]' },
+  row: { go: async (page) => { await tracker(page); await first(page, '[data-build-grid] .tc-row-open'); }, at: '.tc-row-detail' },
 };
 
 /** One screen, reached and measured. `visit` opens the canvas and returns its
  *  page; `requests` is filled by whoever listens. */
-export async function reach(name, visit, requests) {
+export async function reach(name, visit, requests, { ms = 45_000 } = {}) {
   requests.length = 0;
   const page = await visit();
-  let reached = true;
-  try { await SCREENS[name](page); } catch { reached = false; }
+  let reached = true; let absent = false;
+  try {
+    await SCREENS[name].go(page);
+    await shown(page, SCREENS[name].at).first().waitFor({ timeout: 20_000 });
+  } catch (e) { reached = false; absent = !!e.absent; }
   // Where the last press left the mouse is not part of the screen.
   await page.mouse.move(0, 0);
-  await settle(page, { ms: 45_000 });
-  return { reached, requests: [...new Set(requests)].sort(), ...(await look(page)) };
+  const settled = await settle(page, { ms });
+  return { reached, absent, settled, requests: [...new Set(requests)].sort(), ...(await look(page)) };
 }
 
 async function main() {
@@ -172,25 +239,45 @@ async function main() {
   if (!url || !key) throw new Error('look: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required');
   const admin = createClient(url, key, { auth: { persistSession: false } });
   await guard(admin, args.company);
-  const email = await roleUser(admin, args.company, 'finance', { provision: false, emailDomain: args.emailDomain }, PEOPLE.finance);
+  const email = await reader(admin, args.company, args.emailDomain);
   const store = `sb-${new URL(url).hostname.split('.')[0]}-auth-token`;
   mkdirSync(args.out, { recursive: true });
   const browser = await chromium.launch();
-  const report = { at: new Date().toISOString(), base: args.base, views: {} };
-  let problems = 0;
+  const report = { at: new Date().toISOString(), base: args.base, samples: new Set(), views: {} };
+  let problems = 0; const notChecked = [];
   try {
     for (const [view, { dark, ...opts }] of Object.entries(VIEWS)) {
       const auth = await session(url, anon, admin, email, args.company);
+      const sample = samples(args.company, auth.user.id);
+      const origins = new Set([new URL(args.base).origin, new URL(url).origin]);
       const open = async (previewed) => {
         const ctx = await browser.newContext({ ...opts, deviceScaleFactor: 2, colorScheme: dark ? 'dark' : 'light', reducedMotion: 'reduce', timezoneId: 'America/Los_Angeles', serviceWorkers: 'block' });
         await ctx.addInitScript(([k, v]) => { if (!localStorage.getItem(k)) localStorage.setItem(k, v); }, [store, JSON.stringify(auth)]);
-        const page = await ctx.newPage(); const requests = []; let laid = 0;
+        const page = await ctx.newPage(); const requests = []; const strays = []; let laid = 0;
+        // Playwright asks the newest route first, so what is not the server's comes here.
+        await page.route('**/*', (route) => {
+          const to = route.request().url();
+          if (!previewed) { if (/^https?:/.test(to)) origins.add(new URL(to).origin); return route.continue(); }
+          if (sameReach(to, origins)) return route.continue();
+          strays.push(new URL(to).origin); return route.abort();
+        });
         await page.route(`${url}/**`, (route) => {
           const r = route.request();
           if (r.method() === 'OPTIONS') return route.continue();
           requests.push(requestKey(r.method(), r.url(), r.postData()));
           return mayRead(r.method(), r.url(), r.postData()) ? route.continue() : route.abort();
         });
+        for (const table of Object.keys(sample)) {
+          await page.route((to) => to.pathname === `/rest/v1/${table}`, async (route) => {
+            const r = route.request();
+            if (r.method() !== 'GET') return route.fallback();
+            requests.push(requestKey('GET', r.url()));
+            const response = await route.fetch(); const got = await response.json().catch(() => null);
+            const more = response.ok() ? filled(r.url(), got, sample) : null;
+            if (more) report.samples.add(table);
+            return route.fulfill(more ? { response, json: more } : { response });
+          });
+        }
         if (previewed) {
           await page.route(LAST, async (route) => {
             const got = await route.fetch(); laid += 1;
@@ -205,7 +292,7 @@ async function main() {
           if (previewed && !laid) throw new Error('look: the page did not load the stylesheet the preview is laid over');
           return page;
         };
-        return { page, requests, visit, close: () => ctx.close() };
+        return { page, requests, strays, visit, close: () => ctx.close() };
       };
       const was = await open(false); const now = await open(true);
       report.views[view] = {};
@@ -213,17 +300,20 @@ async function main() {
         const a = await reach(name, was.visit, was.requests); await was.page.screenshot({ path: join(args.out, `${view}-${name}-was.png`) });
         const b = await reach(name, now.visit, now.requests); await now.page.screenshot({ path: join(args.out, `${view}-${name}-now.png`) });
         const found = differences(a, b, { phone: view === 'phone' });
-        report.views[view][name] = { was: a, now: b, found }; problems += found.length;
-        console.log(`${view.padEnd(8)} ${name.padEnd(8)} ${a.reached ? `${a.controls.length} controls, ${a.requests.length} requests` : 'not in this workspace'}, ${found.length} differences`);
+        for (const to of new Set(now.strays.splice(0))) found.push(`tried to reach ${to}`);
+        const gap = unseen(a, b); if (gap) notChecked.push(`${view} ${name}`);
+        report.views[view][name] = { was: a, now: b, found, gap }; problems += found.length;
+        console.log(`${view.padEnd(8)} ${name.padEnd(8)} ${gap ? `NOT CHECKED: ${gap}` : `${a.controls.length} controls, ${a.requests.length} requests, ${found.length} differences`}`);
       }
       await was.close(); await now.close();
     }
   } finally {
     await browser.close();
-    writeFileSync(join(args.out, 'look.json'), JSON.stringify(report, null, 2));
+    writeFileSync(join(args.out, 'look.json'), JSON.stringify({ ...report, samples: [...report.samples] }, null, 2));
   }
-  console.log(JSON.stringify({ problems }));
-  if (problems) process.exitCode = 1;
+  console.log(JSON.stringify({ problems, not_checked: notChecked, samples: [...report.samples] }));
+  // A screen nobody saw is not a pass.
+  if (problems || notChecked.length) process.exitCode = 1;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main().catch((e) => { console.error(e.message || e); process.exit(2); });

@@ -43,9 +43,19 @@ const MUTATIONS = {
   lookwrites: ["writeTargets(method, url, body) === true", 'true', 'look.mjs'],
   lookcalls: ["  if (path.startsWith('/functions/v1/')) return false;\n", '', 'look.mjs'],
   lookuploads: ["(method === 'POST' && path.startsWith('/storage/v1/object/sign/'))", "method === 'POST'", 'look.mjs'],
-  lookloads: ['|:\\/\\//i.test(bare)', '/i.test("")', 'look.mjs'],
+  lookloads: ['|:\\/\\//i.test(css)', '/i.test("")', 'look.mjs'],
+  lookcomments: ['i.test(css)) throw', "i.test(css.replace(/\\/\\*[\\s\\S]*?\\*\\//g, ''))) throw", 'look.mjs'],
+  lookanywhere: ["|| origins.has(new URL(url).origin)", '|| true', 'look.mjs'],
+  lookdepartment: ['if (who[0].department !== PEOPLE.finance.department) throw', 'if (false) throw', 'look.mjs'],
+  lookoutsider: ['if (!member.length) throw', 'if (false) throw', 'look.mjs'],
+  lookneveropened: ["was.absent && now.absent ? [] : ['did not open']", '[]', 'look.mjs'],
+  lookunsettled: ['if (!was.settled || !now.settled)', 'if (false)', 'look.mjs'],
+  lookcovers: ['|| got.length) return null', ') return null', 'look.mjs'],
+  lookgap: ['if (problems || notChecked.length)', 'if (problems)', 'look.mjs'],
+  lookdeaf: ["${c.deaf ? ' (cannot be pressed)' : ''}", '', 'look.mjs'],
+  looknarrow: [' || (c.w < 44 && c.w < p.w)', '', 'look.mjs'],
   looklost: ["if (a.join('\\n') !== b.join('\\n'))", 'if (false)', 'look.mjs'],
-  looksmaller: ['c.h < 44 && c.h < p.h', 'false', 'look.mjs'],
+  looksmaller: ['(c.h < 44 && c.h < p.h)', 'false', 'look.mjs'],
   lookasks: ['if (!asked.has(r)) out', 'if (false) out', 'look.mjs'],
   lookfaint: ['<= f.ratio)) out', '<= f.ratio) && false) out', 'look.mjs'],
   lookunguarded: ['  await guard(admin, args.company);\n', '', 'look.mjs'],
@@ -275,23 +285,25 @@ test('a look reads and nothing else', () => {
     ['POST', '/rest/v1/payment_requests'], ['POST', '/rest/v1/rpc/beacon_save_record'], ['POST', '/rest/v1/rpc/silo_today_read_claim'], ['DELETE', '/rest/v1/silo_builds'], ['POST', '/storage/v1/object/a/b.pdf']])
     assert.equal(L.mayRead(m, at(p), '{}'), false, `${m} ${p}`);
   const src = readFileSync(join(dir, 'look.mjs'), 'utf8');
-  assert.ok(src.indexOf('await guard(admin, args.company)') > 0 && src.indexOf('await guard(admin, args.company)') < src.indexOf("await roleUser("), 'the workspace has to allow it first');
+  assert.ok(src.indexOf('await guard(admin, args.company)') > 0 && src.indexOf('await guard(admin, args.company)') < src.indexOf("await reader("), 'the workspace has to allow it first');
 });
 
 test('a stylesheet that could fetch anything is refused', () => {
-  assert.equal(L.safeSheet('/* see https://a.test */ .a { color: var(--b); }'), '/* see https://a.test */ .a { color: var(--b); }');
-  for (const css of ['', '  ', '.a{background:url(//x)}', '.a{background:URL ("x")}', '@import "x";', '.a{background:image-set("https://x" 1x)}', '.a{background:\\75rl(x)}', '.a::after{content:"https://x"}'])
+  assert.equal(L.safeSheet('/* a */ .a { color: var(--b); }'), '/* a */ .a { color: var(--b); }');
+  for (const css of ['', '  ', '.a{background:url(//x)}', '.a{background:URL ("x")}', '@import "x";', '.a{background:image-set("https://x" 1x)}', '.a{background:\\75rl(x)}', '.a::after{content:"https://x"}',
+    '.a::before{content:"/*"} .b{background:url(//x)} .c::after{content:"*/"}'])
     assert.throws(() => L.safeSheet(css), /look:/, css);
 });
 
 test('a look says when a control is lost, renamed, moved or shrunk, and when the page asks for more', () => {
-  const c = (name, h = 40, off = false) => ({ what: 'button', name, off, w: 80, h });
-  const s = (x = {}) => ({ reached: true, controls: [c('Save'), c('Share')], requests: ['GET /a'], faint: [{ on: 'x', text: 'old', ratio: 4 }], sideways: false, ...x });
+  const c = (name, h = 40, off = false, w = 80, deaf = false) => ({ what: 'button', name, off, deaf, w, h });
+  const s = (x = {}) => ({ reached: true, absent: false, settled: true, controls: [c('Save'), c('Share')], requests: ['GET /a'], faint: [{ on: 'x', text: 'old', ratio: 4 }], sideways: false, ...x });
   const phone = { phone: true };
   assert.deepEqual(L.differences(s(), s({ controls: [c('Save', 44), c('Share')] }), phone), []);
   assert.deepEqual(L.differences(s(), s({ controls: [c('Save', 32), c('Share')] })), [], 'a mouse needs no finger-sized press');
   for (const [now, says] of [[{ controls: [c('Save')] }, /number 2.*Share.*none/], [{ controls: [c('Share'), c('Save')] }, /number 1/], [{ controls: [c('Save', 40, true), c('Share')] }, /\(off\)/],
-    [{ controls: [c('Save'), c('Share'), c('New')] }, /number 3: none is now.*New/], [{ controls: [c('Save', 32), c('Share')] }, /smaller press/], [{ requests: ['GET /a', 'GET /b'] }, /new request: GET \/b/],
+    [{ controls: [c('Save'), c('Share'), c('New')] }, /number 3: none is now.*New/], [{ controls: [c('Save', 32), c('Share')] }, /smaller press/], [{ controls: [c('Save', 40, false, 8), c('Share')] }, /smaller press.*8x40/],
+    [{ controls: [c('Save', 40, false, 80, true), c('Share')] }, /cannot be pressed/], [{ settled: false }, /never stopped/], [{ requests: ['GET /a', 'GET /b'] }, /new request: GET \/b/],
     [{ requests: [] }, /request gone/], [{ faint: [{ on: 'x', text: 'old', ratio: 3 }] }, /too faint/], [{ faint: [{ on: 'y', text: 'new', ratio: 4.4 }] }, /too faint/], [{ sideways: true }, /sideways/], [{ reached: false }, /no longer opens/]])
     assert.match(L.differences(s(), s(now), phone).join('; '), says);
   assert.deepEqual(L.differences(s(), s({ faint: [] }), phone), [], 'easier to read is not a fault');
@@ -310,4 +322,42 @@ test('the preview takes one stylesheet by its full commit, and never plays the w
   for (const bad of ['main:v2/a.css', `${'a'.repeat(40)}:v2/../x.css`, `${'a'.repeat(40)}:v2/a.js`, `${'a'.repeat(40)}:v2/a.css; ls`]) assert.ok(!shape.test(bad), bad);
   assert.match(wf, /if: inputs\.look != ''/); assert.match(wf, /name: Play the week\n\s+if: inputs\.look == ''/);
   assert.ok(wf.indexOf('openssl x509') < wf.indexOf('look.mjs --'), 'an unreadable certificate stops it first');
+});
+
+test('a screen nobody saw is not a match', async () => {
+  const s = (x) => ({ reached: false, absent: false, settled: true, controls: [], requests: [], faint: [], sideways: false, ...x });
+  assert.deepEqual(L.differences(s(), s()), ['did not open'], 'a screen that should be there and is not, twice, is a fault');
+  assert.deepEqual([L.differences(s({ absent: true }), s({ absent: true })), L.unseen(s({ absent: true }), s({ absent: true }))], [[], 'nothing here to open']);
+  assert.deepEqual([L.unseen(s({ reached: true }), s({ reached: true })), L.unseen(s(), s())], ['', '']);
+  const src = readFileSync(join(dir, 'look.mjs'), 'utf8');
+  assert.match(src, /if \(problems \|\| notChecked\.length\) process\.exitCode = 1;/, 'and the run says so');
+});
+
+test('a look finds its reader and changes nobody', async () => {
+  const admin = (tables) => ({ from: (t) => {
+    const q = { select: () => q, eq: () => q, limit: async () => ({ data: tables[t] || [], error: null }) };
+    for (const w of ['update', 'insert', 'upsert', 'delete']) q[w] = () => { throw new Error(`wrote ${t}`); };
+    return q;
+  } });
+  const me = { profiles: [{ id: 'u', department: PEOPLE.finance.department }], entity_memberships: [{ role: 'admin' }] };
+  assert.equal(await L.reader(admin(me), 'c', 'example.com'), 'bank-finance@example.com');
+  await assert.rejects(L.reader(admin({ ...me, profiles: [] }), 'c', 'e.com'), /no bank finance user/);
+  await assert.rejects(L.reader(admin({ ...me, entity_memberships: [] }), 'c', 'e.com'), /not a member/);
+  await assert.rejects(L.reader(admin({ ...me, profiles: [{ id: 'u', department: 'Marketing' }] }), 'c', 'e.com'), /no longer in finance/);
+});
+
+test('the previewed page reaches only where the page goes without it', () => {
+  const own = new Set(['https://get-silo.com', 'https://cdn.example.com']);
+  for (const u of ['https://get-silo.com/v2/a.css', 'https://cdn.example.com/x.png', 'data:image/png;base64,AA']) assert.equal(L.sameReach(u, own), true, u);
+  for (const u of ['https://x.test/a.png', 'http://get-silo.com/a', 'https://get-silo.com.x.test/a']) assert.equal(L.sameReach(u, own), false, u);
+});
+
+test('a sample stands in only for a list that came back empty, and only where it was asked for', () => {
+  const all = L.samples('co', 'me'); const at = (p) => `https://x.supabase.co/rest/v1/${p}`;
+  const id = all.silo_builds[0].id; const board = all.dashboards_v[0].id;
+  assert.equal(L.filled(at(`silo_builds?select=*&created_by=eq.me&company_entity_id=eq.co`), [], all).length, 1);
+  assert.equal(L.filled(at(`silo_builds?id=eq.${id}`), [], all)[0].id, id);
+  assert.equal(L.filled(at(`dashboard_widgets_v?dashboard_id=eq.${board}&order=sort_order.asc`), [], all).length, 2);
+  for (const [p, got] of [['silo_builds?created_by=eq.me', [{ id: 1 }]], ['silo_builds?created_by=eq.you', []], ['silo_builds?id=eq.other', []], ['payment_requests?select=*', []], ['silo_builds?id=in.(other)', []], ['silo_builds', null]])
+    assert.equal(L.filled(at(p), got, all), null, p);
 });
