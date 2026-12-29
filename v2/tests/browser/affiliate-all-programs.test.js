@@ -294,10 +294,17 @@ const ready = () => { const el = document.getElementById('homeBody'); return !!e
     await race.click('#tabs [data-tab="people"]');
     await race.waitForFunction(() => window.__HELD__ > 0, null, { timeout: 5000 });
     await race.click('#tabs [data-tab="program"]');
-    await race.waitForTimeout(500);
+    // Settings has finished when its grey rows are gone, not after a while.
+    await race.waitForFunction(() => { const b = document.getElementById('programBody'); return !document.querySelector('[data-panel="program"]').hidden && b.children.length > 0 && !b.querySelector('.af-skel-wrap'); }, null, { timeout: 10000 });
     R.eq(await waiting(), '1', 'Settings shows its own program while the People read is still out');
-    await race.evaluate(() => { window.__HOLD_READ__ = null; window.__RELEASE__(); });
-    await race.waitForTimeout(700);
+    // The late press redraws the open tab when its load ends, whether or not
+    // the load was kept, so that redraw is the moment to look.
+    await race.evaluate(() => {
+      window.__REDRAWN__ = false;
+      new MutationObserver(() => { window.__REDRAWN__ = true; }).observe(document.getElementById('programBody'), { childList: true });
+      window.__HOLD_READ__ = null; window.__RELEASE__();
+    });
+    await race.waitForFunction(() => window.__REDRAWN__, null, { timeout: 10000 });
     R.eq(await waiting(), '1', 'and the slower People read never lands on it');
     await race.close();
 
