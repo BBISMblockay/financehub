@@ -32,6 +32,7 @@
 //   SHOPIFY_INSTALL_DB_MUTATION=failed-counts  (an import that failed passes for one that landed)
 //   SHOPIFY_INSTALL_DB_MUTATION=reuse-attempts (an old worker can write over the new run)
 //   SHOPIFY_INSTALL_DB_MUTATION=no-first-days  (a new store shows nothing until a worker is free)
+//   SHOPIFY_INSTALL_DB_MUTATION=resume-old-plan (an import cut short stops at its old last day)
 //   SHOPIFY_INSTALL_DB_MUTATION=old-import-counts (an import from before the store closed covers the gap)
 //   SHOPIFY_INSTALL_DB_MUTATION=keep-cooldown  (a reconnect still waits out the last failure)
 //   SHOPIFY_INSTALL_DB_MUTATION=queue-fails-claim (a refused queue write undoes the connection)
@@ -45,7 +46,7 @@ import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/co
 const mutation = process.env.SHOPIFY_INSTALL_DB_MUTATION || '';
 assert.ok(['', 'grant-back', 'exec-granted', 'overwrite', 'multi-park', 'no-actor',
   'drop-refresh', 'no-start', 'no-reopen-start', 'ignore-pause', 'ignore-history', 'snapshot-counts',
-  'failed-counts', 'spent-job', 'reuse-attempts', 'no-first-days', 'old-import-counts', 'keep-cooldown', 'queue-fails-claim', 'start-granted'].includes(mutation), `Unknown mutation ${mutation}`);
+  'failed-counts', 'spent-job', 'reuse-attempts', 'no-first-days', 'resume-old-plan', 'old-import-counts', 'keep-cooldown', 'queue-fails-claim', 'start-granted'].includes(mutation), `Unknown mutation ${mutation}`);
 
 const db = new PGlite({ extensions: { pgcrypto } });
 const root = new URL('../../', import.meta.url);
@@ -176,6 +177,7 @@ if (mutation === 'failed-counts') cutStart(" and s.status = 'success'");
 if (mutation === 'spent-job') cutStart("case when j.status = 'pending' then j.attempts else j.deferrals end", 'j.deferrals');
 if (mutation === 'old-import-counts') cutStart("\n       and s.created_at > coalesce(v_c.reopened_at, '-infinity'::timestamptz)");
 if (mutation === 'keep-cooldown') cutStart("    lease_until = case when j.status = 'pending' then null else j.lease_until end,\n");
+if (mutation === 'resume-old-plan') cutStart("    new.meta := new.meta - 'history_backfill';\n", '    null;\n');
 if (mutation === 'no-first-days') cutStart('(values (0, 3), (1, 2), (-1, 1))', '(select 0 as a, 0 as b where false)');
 if (mutation === 'reuse-attempts') cutStart("    deferrals = case when j.status = 'pending' then j.attempts else j.deferrals end,", '    attempts = 0, deferrals = 0,');
 if (mutation === 'queue-fails-claim') cutStart("exception when others then\n  raise warning 'first import not queued for connection %: %', p_connection, sqlerrm;\n  return null;\n");
@@ -297,8 +299,9 @@ await test('a store connected another way is never overwritten, and the claim st
 });
 
 await test('a closed connection of another kind is reopened as the public app, its old secret removed, and imported again', async () => {
-  const [{ id }] = await q(`insert into public.shopify_connections (company_entity_id, shop_domain, access_token, auth_method, is_active, sync_enabled)
-    values ($1, 'closed.myshopify.com', null, 'client_credentials', false, true) returning id`, [coA]);
+  const [{ id }] = await q(`insert into public.shopify_connections (company_entity_id, shop_domain, access_token, auth_method, is_active, sync_enabled, meta)
+    values ($1, 'closed.myshopify.com', null, 'client_credentials', false, true,
+      '{"history_backfill":{"status":"running","range_end":"2026-01-01"},"keep":1}') returning id`, [coA]);
   await q(`insert into public.shopify_client_credentials (connection_id, company_entity_id, client_id, client_secret)
     values ($1, $2, 'cid', 'SECRET')`, [id, coA]);
   await q("insert into public.sync_jobs (connection_id, job_type, status) values ($1, 'history_import', 'success')", [id]);
@@ -306,6 +309,8 @@ await test('a closed connection of another kind is reopened as the public app, i
   assert.equal((await claim('t4', coA)).outcome, 'connected');
   const c = await conn(coA, 'closed.myshopify.com');
   assert.equal(c.id, id, 'the same row is reused');
+  assert.equal(c.meta.history_backfill, undefined, 'an import cut short is planned again, up to today');
+  assert.equal(c.meta.keep, 1);
   assert.equal(c.oauth_app, 'public');
   assert.equal(c.is_active, true);
   assert.equal(c.sync_enabled, true);

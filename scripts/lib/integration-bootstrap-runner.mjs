@@ -147,12 +147,17 @@ export function createRunner({
     if (!src) return { found: false, row: null };
     const key = src.by === 'id' ? job.connection_id : job.company_entity_id;
     if (!key) return { found: false, row: null };
-    let q = db.from(src.table).select(src.select).eq(src.by, key);
-    // The company filter, always, even when the id alone would find the row:
-    // see CONNECTION_SOURCES. A job naming another tenant's connection reads
-    // as not found and is cancelled.
-    if (src.by !== 'company_entity_id') q = q.eq('company_entity_id', job.company_entity_id);
-    const { data, error } = await q.maybeSingle();
+    const read = (columns) => {
+      let q = db.from(src.table).select(columns).eq(src.by, key);
+      // The company filter, always, even when the id alone would find the row:
+      // see CONNECTION_SOURCES. A job naming another tenant's connection reads
+      // as not found and is cancelled.
+      if (src.by !== 'company_entity_id') q = q.eq('company_entity_id', job.company_entity_id);
+      return q.maybeSingle();
+    };
+    let { data, error } = await read(src.select);
+    // 42703: this worker went live before 20261229230000 added the column.
+    if (error?.code === '42703') ({ data, error } = await read(src.select.replace(', reopened_at', '')));
     if (error) throw new Error(`Could not read ${src.table}: ${error.message}`);
     return { found: !!data, row: data || null, src };
   }
@@ -225,7 +230,15 @@ export function createRunner({
     try {
       conn = await loadConnection(job);
     } catch (err) {
-      await patchJob(job, { last_error: err.message, lease_until: null });
+      // Handed back with the usual cooldown. Leaving it `running` with no lease
+      // let the same drain claim it again at once and spend every attempt.
+      const spent = job.attempts - (job.deferrals || 0) >= maxAttempts;
+      await patchJob(job, {
+        status: spent ? 'error' : 'pending',
+        last_error: err.message,
+        lease_until: spent ? null : new Date(Date.now() + 15 * 60_000).toISOString(),
+        ...(spent ? { finished_at: new Date().toISOString() } : {}),
+      });
       log.error(`[bootstrap] ${label}: ${err.message}`);
       return { job, status: 'error' };
     }

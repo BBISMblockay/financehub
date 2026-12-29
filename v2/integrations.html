@@ -1282,9 +1282,12 @@
     async function wakeWaitingImports() {
       const waiting = _bootstrapJobs.filter((j) => j.integration === 'shopify'
         && j.status === 'pending' && (j.attempts || 0) <= (j.deferrals || 0));
-      for (const job of waiting) {
-        await wakeBootstrap(job, job.integration);
-        // The worker can take a while to start; stock does not have to wait for it.
+      const started = [];
+      for (const job of waiting) if (await wakeBootstrap(job, job.integration)) started.push(job);
+      // The worker can take a while to start; stock does not have to wait for it.
+      // Only for an import the server agreed to start: a paused store, or one
+      // asked for a moment ago, is left alone.
+      for (const job of started) {
         try { await syncRun({ action: 'inventory_snapshot', connection_id: job.connection_id }); } catch (_) { /* the queued import brings it */ }
       }
     }
@@ -1392,6 +1395,7 @@
      * connect from reporting success.
      */
     async function wakeBootstrap(job, integration) {
+      let requested = false;
       const name = SiloBootstrap.LABEL[integration] || 'This integration';
       try {
         const res = await fetch(`${FUNCTIONS_URL}/integration-bootstrap-wake`, {
@@ -1401,11 +1405,13 @@
         });
         const out = await res.json();
         if (!res.ok) throw new Error(out.error || 'Worker dispatch unavailable');
+        requested = out.requested === true;
         setStatus(SiloBootstrap.wakeMessage(out, integration), 'info', 15000);
       } catch (err) {
         setStatus(`${name} connected, but its first import could not start immediately. It remains queued and runs automatically. ` + err.message, 'info', 15000);
       }
       await refreshBootstrapJobs();
+      return requested;
     }
 
     // The `kick` for the company-scoped pillars (Klaviyo, Redo marketing).
@@ -1961,7 +1967,7 @@
       let data = {};
       try { data = await res.json(); } catch { /* non-JSON (e.g. 546) */ }
       if (!res.ok || data.ok === false) {
-        if (res.status === 546) {
+        if (res.status === 546 && body.action !== 'inventory_snapshot') {
           setStatus('Import paused (edge limit) — click Resume to continue', 'info', 0);
           throw new Error(
             'Chunk hit the edge CPU limit (546). Progress is saved — click Resume to continue.',

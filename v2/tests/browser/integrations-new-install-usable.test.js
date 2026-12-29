@@ -50,6 +50,7 @@ const MUTATIONS = {
   'toggle-queues-nothing': [['        await importIfNeverImported(connectionId);', "        setStatus('on');"]],
   'toggle-reimports': [['      if (imported) {', '      if (false) {']],
   'stock-waits': [["try { await syncRun({ action: 'inventory_snapshot', connection_id: job.connection_id }); } catch (_) { /* the queued import brings it */ }", '']],
+  'stock-for-paused': [['if (await wakeBootstrap(job, job.integration)) started.push(job);', '{ await wakeBootstrap(job, job.integration); started.push(job); }']],
   'spent-tries-not-woken': [["(j.attempts || 0) <= (j.deferrals || 0)", '!j.attempts']],
   'remedy-nobody-can-do': [['        ? !remedy.text\n', '        ? false\n']],
   'toggle-guesses': [['      if (imported === null) {', '      if (false) {']],
@@ -223,6 +224,18 @@ const updates = () => (window.__QUERIES__ || [])
     R.eq(JSON.stringify(stock), JSON.stringify([`inventory_snapshot ${CONN}`]),
       'and its stock comes in without waiting for the worker');
     await opened.close();
+
+    // ── A store the server will not start (paused, or asked a moment ago).
+    const refusedPage = await suite.open('/v2/integrations.html', {
+      shopify_connections: [{ ...live, sync_enabled: false }], integration_bootstrap_jobs: [waitingJob],
+    }, { ready, rpc: { is_admin_user: true }, edge: {
+      'integration-bootstrap-wake': { status: 200, body: { requested: false, status: 'already_requested_or_inactive', integration: 'shopify' } },
+      'shopify-sync-run': { status: 200, body: { ok: true, result: {} } } } });
+    await refusedPage.waitForTimeout(2500);
+    R.eq(JSON.stringify(await refusedPage.evaluate(wakes)), '["job-waiting"]', 'the server is asked about a paused store');
+    R.eq(await refusedPage.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.name === 'shopify-sync-run').length), 0,
+      'and no stock is pulled for a store it will not start');
+    await refusedPage.close();
 
     // ── Switching Sync on imports a store that never was, and only that one.
     const queued = () => (window.__QUERIES__ || [])

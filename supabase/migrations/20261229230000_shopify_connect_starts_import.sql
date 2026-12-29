@@ -24,6 +24,11 @@ returns trigger language plpgsql set search_path to 'public'
 as $function$
 begin
   new.reopened_at := now();
+  -- An import cut short when the store closed stops at the day it was planned
+  -- for. Resuming it would leave the days since out, so it is planned afresh.
+  if new.meta->'history_backfill'->>'status' = 'running' then
+    new.meta := new.meta - 'history_backfill';
+  end if;
   return new;
 end;
 $function$;

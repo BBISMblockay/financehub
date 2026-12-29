@@ -40,7 +40,7 @@ async function test(name, fn) {
  * filters it carried -- the guard that keeps a cancelled job cancelled is a
  * filter, so it can only be asserted by looking at them.
  */
-function fakeDb({ connection = { id: 'conn-1', is_active: true, sync_enabled: true, company_entity_id: 'co-1' }, priorSyncJobs = [], jobRow = null, lostLease = false } = {}) {
+function fakeDb({ connection = { id: 'conn-1', is_active: true, sync_enabled: true, company_entity_id: 'co-1' }, priorSyncJobs = [], jobRow = null, lostLease = false, readError = null } = {}) {
   const writes = [];
   const reads = [];
   const builder = (table, op, payload) => {
@@ -64,7 +64,8 @@ function fakeDb({ connection = { id: 'conn-1', is_active: true, sync_enabled: tr
           reads.push({ table, filters });
           if (table === 'sync_jobs') return { data: priorSyncJobs, error: null };
           if (table === 'integration_bootstrap_jobs') return { data: jobRow, error: null };
-          return { data: connection, error: null };
+          const err = readError?.(payload[0]);
+          return err ? { data: null, error: err } : { data: connection, error: null };
         })();
         return Promise.resolve(out).then(resolve, reject);
       },
@@ -134,6 +135,25 @@ await test('a store that was closed and connected again is imported, history or 
   assert.deepEqual(ran, ['sales_history', 'storefront']);
   assert.equal(db.reads.find((r) => r.table === 'sync_jobs').filters['gt.created_at'], reopened,
     'only an import since the store was reopened may cancel this one');
+});
+
+await test('a worker live before the reopened_at column still imports', async () => {
+  const db = fakeDb({ readError: (cols) => (cols.includes('reopened_at') ? { code: '42703', message: 'column does not exist' } : null) });
+  const ran = [];
+  const { runJob } = createRunner({ db, runStage: async (s) => { ran.push(s.stage); return { ok: true }; }, log: silent });
+  assert.equal((await runJob(job())).status, 'done');
+  assert.deepEqual(ran, ['sales_history', 'storefront']);
+});
+
+await test('a connection that cannot be read waits out a cooldown, and settles once its tries are spent', async () => {
+  const readError = () => ({ code: '57014', message: 'timeout' });
+  const db = fakeDb({ readError });
+  const { runJob } = createRunner({ db, runStage: async () => ({ ok: true }), log: silent });
+  await runJob(job());
+  assert.equal(db.writes.at(-1).patch.status, 'pending');
+  assert.ok(Date.parse(db.writes.at(-1).patch.lease_until) > Date.now() + 60_000, 'the same drain must not claim it again at once');
+  await runJob(job({ attempts: 5 }));
+  assert.equal(db.writes.at(-1).patch.status, 'error');
 });
 
 await test('redo has no connection_id, so the history check is skipped rather than matching every row', async () => {
