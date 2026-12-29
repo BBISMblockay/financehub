@@ -50,6 +50,7 @@ const MUTATIONS = {
   lookoutsider: ['if (!member.length) throw', 'if (false) throw', 'look.mjs'],
   lookneveropened: ["was.absent && now.absent ? [] : ['did not open']", '[]', 'look.mjs'],
   lookunsettled: ['if (!was.settled || !now.settled)', 'if (false)', 'look.mjs'],
+  lookanyfilter: ['includes(String(r[k])) : false', 'includes(String(r[k])) : true', 'look.mjs'],
   lookcovers: ['|| got.length) return null', ') return null', 'look.mjs'],
   lookgap: ['if (problems || notChecked.length)', 'if (problems)', 'look.mjs'],
   lookdeaf: ["${c.deaf ? ' (cannot be pressed)' : ''}", '', 'look.mjs'],
@@ -358,6 +359,6 @@ test('a sample stands in only for a list that came back empty, and only where it
   assert.equal(L.filled(at(`silo_builds?select=*&created_by=eq.me&company_entity_id=eq.co`), [], all).length, 1);
   assert.equal(L.filled(at(`silo_builds?id=eq.${id}`), [], all)[0].id, id);
   assert.equal(L.filled(at(`dashboard_widgets_v?dashboard_id=eq.${board}&order=sort_order.asc`), [], all).length, 2);
-  for (const [p, got] of [['silo_builds?created_by=eq.me', [{ id: 1 }]], ['silo_builds?created_by=eq.you', []], ['silo_builds?id=eq.other', []], ['payment_requests?select=*', []], ['silo_builds?id=in.(other)', []], ['silo_builds', null]])
+  for (const [p, got] of [['silo_builds?created_by=eq.me', [{ id: 1 }]], ['silo_builds?created_by=eq.you', []], ['silo_builds?id=eq.other', []], ['payment_requests?select=*', []], ['silo_builds?id=in.(other)', []], ['silo_builds?select=*&company_entity_id=eq.co&spec=cs.{"asks":["r1"]}&limit=1', []], ['silo_builds?schedule=not.is.null', []], ['silo_builds?or=(id.eq.x)', []], ['silo_builds', null]])
     assert.equal(L.filled(at(p), got, all), null, p);
 });

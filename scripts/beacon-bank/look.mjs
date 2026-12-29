@@ -87,14 +87,15 @@ export function samples(company, user) {
 }
 
 /** What a read that came back empty is given instead: the samples its own
- *  filters ask for, or null when there are none for it. */
+ *  filters ask for, or null when there are none for it. A filter it cannot
+ *  read matches nothing: a sample must never answer for a real record. */
 export function filled(url, got, all) {
   const u = new URL(url); const rows = all[u.pathname.replace('/rest/v1/', '')];
   if (!rows || !Array.isArray(got) || got.length) return null;
   const fits = rows.filter((r) => [...u.searchParams].every(([k, v]) => {
-    if (!(k in r)) return true;
+    if (['select', 'order', 'limit', 'offset'].includes(k)) return true;
     const eq = v.match(/^eq\.(.*)$/); const one = v.match(/^in\.\((.*)\)$/);
-    return eq ? String(r[k]) === eq[1] : one ? one[1].split(',').map((x) => x.replace(/"/g, '')).includes(String(r[k])) : true;
+    return eq ? String(r[k]) === eq[1] : one ? one[1].split(',').map((x) => x.replace(/"/g, '')).includes(String(r[k])) : false;
   }));
   return fits.length ? fits : null;
 }
