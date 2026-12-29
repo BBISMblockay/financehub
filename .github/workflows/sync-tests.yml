@@ -450,6 +450,9 @@ on:
       - 'supabase/migrations/20261221230000_report_cache_tick_budget.sql'
       - 'scripts/tests/silo-daily-rollups-database.test.mjs'
       - 'supabase/migrations/20261222001500_incremental_silo_rollups.sql'
+      - 'scripts/tests/shopify-refund-retag-database.test.mjs'
+      - 'supabase/migrations/20261229170000_refund_rows_once_per_location.sql'
+      - 'supabase/verify_v2_schema.d/refund_rows_once_per_location.sql'
       - 'supabase/migrations/20261222013000_rollup_rebuild_lock_order.sql'
       - 'supabase/migrations/20261229160000_sales_rollup_rebuilds_whole_days.sql'
       - 'supabase/verify_v2_schema.d/sales_rollup_whole_days.sql'
@@ -5188,6 +5191,19 @@ jobs:
       # approving person's against the GRANT's company.
       - name: PO step via MCP database (real PostgreSQL)
         run: node scripts/tests/po-status-mcp-database.test.mjs
+      # A refund is subtracted once, whichever location it is filed under
+      # (20261229170000): both sync cores' own rows against the real migration.
+      - name: Refund rows once per location (real PostgreSQL)
+        run: |
+          node scripts/tests/shopify-refund-retag-database.test.mjs
+          for m in nokeep anykeep anyorder otherloc anylabel mappedlabel mappedlegacy openday anyamount nowatermark norebuildcall nohistorycall noedgecall swallow; do
+            out="$(REFUND_RETAG_MUTATION="$m" node scripts/tests/shopify-refund-retag-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ] || printf '%s' "$out" | grep -qE 'matched nothing|unknown REFUND'; then
+              echo "::error::mutation $m did not fail the suite for its own reason"
+              exit 1
+            fi
+            echo "mutation $m caught"
+          done
       # The three daily rollups the long-range SILO reports read
       # (20261204214500 / 20261204215000). Proves the rollups equal their base
       # tables at their own grain, that the rewritten reports return exactly
