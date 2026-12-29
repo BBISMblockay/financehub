@@ -144,6 +144,16 @@ async function view(browser, name, { args, admin, url, anon, person: me, other, 
   return seen;
 }
 
+/** The player and a second person of the same workspace, to see what they can
+ *  read. Both are known to be right before anything is cleared. */
+export async function begin(admin, args, script) {
+  const me = await person(admin, args.company, script.who, args.emailDomain);
+  const second = await person(admin, args.company, Object.keys(PEOPLE).find((w) => w !== script.who), args.emailDomain);
+  const makes = script.makes || OWNED;
+  await startClean(admin, args.company, [me.id], args.reset, makes);
+  return { me, second, makes };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const script = await import(pathToFileURL(join(here, 'live', `${args.play}.mjs`)).href);
@@ -155,11 +165,7 @@ async function main() {
   const admin = createClient(url, key, { auth: { persistSession: false } });
   await guard(admin, args.company);
 
-  const me = await person(admin, args.company, script.who, args.emailDomain);
-  const makes = script.makes || OWNED;
-  await startClean(admin, args.company, [me.id], args.reset, makes);
-  // A second person of the same workspace, to see what they can read.
-  const second = await person(admin, args.company, Object.keys(PEOPLE).find((w) => w !== script.who), args.emailDomain);
+  const { me, second, makes } = await begin(admin, args, script);
   const auth = await session(url, anon, admin, second.email, args.company);
   const other = createClient(url, anon, { auth: { persistSession: false, autoRefreshToken: false }, global: { headers: { Authorization: `Bearer ${auth.access_token}` } } });
 

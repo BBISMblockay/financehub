@@ -47,6 +47,8 @@ export const bothSay = (answers, kept, shown) => { const there = answers(shown);
 const sum = (rows) => Math.round(rows.reduce((n, r) => n + Number(r.amount_due), 0) * 100) / 100;
 
 export async function play({ page, visit, admin, company, userId, view, check, shot, other, asks, receipt }) {
+  // An older chat of the same person is no part of this.
+  const began = new Date().toISOString();
   const bills = () => must(admin.from('payment_requests').select('id, invoice_number, vendor_name, amount_due').eq('company_entity_id', company).eq('created_by', userId).order('invoice_number'), 'read the bills');
   const [saved] = await must(admin.from('silo_builds').select('id').eq('company_entity_id', company).eq('created_by', userId).eq('title', TITLE), 'read the build');
   await visit();
@@ -144,7 +146,7 @@ export async function play({ page, visit, admin, company, userId, view, check, s
   // After a refresh the build is as it was: asking changed nothing.
   const [after] = await must(admin.from('silo_builds').select('spec').eq('id', saved.id), 'read the build again');
   check('asking left the build as it was', after.spec.blocks.length === 2 && after.spec.sources.length === 2);
-  const chats = await must(admin.from('beacon_chats').select('turns').eq('company_entity_id', company).eq('created_by', userId), 'read the chats');
+  const chats = await must(admin.from('beacon_chats').select('turns').eq('company_entity_id', company).eq('created_by', userId).gte('created_at', began), 'read the chats');
   check('the chats kept are marked private and hold no row', chats.length > 0 && chats.every((c) => c.turns.every((t) => t.private === true)) && !JSON.stringify(chats).includes(MARK), chats);
   await visit();
   check('the page opens again after a refresh', await page.locator('.tc-cmd input').first().isVisible());

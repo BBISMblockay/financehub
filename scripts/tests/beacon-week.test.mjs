@@ -69,6 +69,7 @@ const MUTATIONS = {
   liveweek: ['const targets = writeTargetsLive(', 'const targets = writeTargets(', 'live.mjs'],
   liveelsewhere: ['of.length !== 1 || ', '', 'live.mjs'],
   liveresets: ["await person(admin, args.company, script.who", "await roleUser(admin, args.company, script.who", 'live.mjs'],
+  livelate: ["  const second = await person(", "  await startClean(admin, args.company, [me.id], args.reset, script.makes || OWNED);\n  const second = await person(", 'live.mjs'],
   livekeptonly: ['right && there[i][1]', 'right', 'live/ask-about.mjs'],
   livefailedread: ['!theirs.error && Array.isArray(theirs.data) && theirs.data.length === 0', '!(theirs.data || []).length', 'live/tracker-views.mjs'],
   livewide: ['OWNED.filter((x) => tables.includes(x))', 'OWNED'],
@@ -466,4 +467,15 @@ test('an answer that was kept right and drawn wrong is wrong', async () => {
   assert.deepEqual(bothSay(answers, said, 'They are $1,250.40 over two bills.').map((x) => x[1]), [false, true]);
   assert.deepEqual(bothSay(answers, said, '').map((x) => x[1]), [false, false], 'an answer that never came');
   assert.deepEqual(bothSay(answers, '', said).map((x) => x[1]), [false, false]);
+});
+
+test('nothing is cleared until both people of a live play are known to be right', async () => {
+  const world = (bad) => { const cleared = []; const users = { 'bank-brand@e.com': { id: 'b', department: PEOPLE.brand.department } };
+    const other = Object.keys(PEOPLE).find((w) => w !== 'brand'); users[`bank-${other}@e.com`] = { id: 'o', department: PEOPLE[other].department };
+    if (bad) users[bad === 'me' ? 'bank-brand@e.com' : `bank-${other}@e.com`].department = 'elsewhere';
+    return { cleared, from: (t) => { const f = {}; const q = { select: () => q, eq: (k, v) => { f[k] = v; return q; }, in: () => q, or: () => q, order: () => q, delete: () => { cleared.push(t); return q; },
+      limit: () => q, then: (a, b) => Promise.resolve({ data: t === 'profiles' ? [users[f.email]].filter(Boolean) : t === 'entity_memberships' ? [{ entity_id: 'co' }] : cleared.includes(t) ? [] : [{ id: 'old', created_by: 'b' }], error: null }).then(a, b) }; return q; } }; };
+  const args = { company: 'co', emailDomain: 'e.com', reset: true }, script = { who: 'brand', makes: ['silo_builds'] };
+  for (const bad of ['me', 'second']) { const w = world(bad); await assert.rejects(V.begin(w, args, script), /no longer in/); assert.deepEqual(w.cleared, [], bad); }
+  const w = world(); await V.begin(w, args, script); assert.deepEqual([...new Set(w.cleared)], ['silo_builds']);
 });
