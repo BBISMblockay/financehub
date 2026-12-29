@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Run one suite once per mutation, several at a time, and require every one of
+# them to fail it.
+#
+#   each-guard.sh <ENV_NAME> <how many at once> <seconds per run> <suite command> -- <mutation>...
+#
+# A sweep is a list of independent runs that mostly wait, so running them one
+# after another leaves a four-core runner idle. What each run must prove is
+# unchanged: exit 0 is an untested guard, 3 (or a "pattern missing" line) a
+# stale one, 4/124/137 a run that never finished (retried once, then named).
+#
+# The unmutated suite runs FIRST AS A CONTROL, beside itself, at the same
+# parallelism, and must pass: a runner too loaded to pass the real page would
+# otherwise "catch" every mutation by timing out.
+set -uo pipefail
+
+if [ "${1:-}" = "--one" ]; then
+  env_name=$2; limit=$3; suite=$4; name=$5
+  log="$GUARD_LOGS/$name.log"
+  began=$SECONDS
+  for attempt in 1 2; do
+    env "$env_name=$name" V2_TEST_STOP_AT_FIRST_FAILURE=1 timeout -k 10 "$limit" bash -c "$suite" >"$log" 2>&1
+    code=$?
+    case "$code" in 4|124|137) [ "$attempt" = 1 ] && { echo "mutation $name hung; one retry"; continue; };; esac
+    break
+  done
+  why=''
+  case "$code" in
+    0) why='did not fail the suite -- the guard it removes is untested';;
+    3) why='is stale -- its pattern is no longer in the source';;
+    4|124|137) why='hung twice -- the suite never finished, so the guard is untested';;
+    *) grep -qiE 'pattern missing|could not find its target|matched nothing|unknown mutation' "$log" \
+         && why='no longer matches the source -- update its pattern, do not leave it dead';;
+  esac
+  if [ -n "$why" ]; then
+    echo "::error::mutation $name $why"; tail -20 "$log"
+    exit 1
+  fi
+  echo "guard $name $((SECONDS - began))s"
+  exit 0
+fi
+
+env_name=${1:?env name}; jobs=${2:?how many at once}; limit=${3:?seconds}; suite=${4:?suite command}
+[ "${5:-}" = "--" ] || { echo "::error::each-guard.sh wants -- before the mutation names"; exit 2; }
+shift 5
+[ "$#" -gt 0 ] || { echo "::error::no mutations were given"; exit 2; }
+[ "$(printf '%s\n' "$@" | sort | uniq -d)" = '' ] || { echo "::error::a mutation is listed twice"; exit 2; }
+GUARD_LOGS=$(mktemp -d); export GUARD_LOGS
+trap 'rm -rf -- "$GUARD_LOGS"' EXIT
+
+pids=()
+for ((i = 1; i <= jobs; i++)); do
+  timeout -k 10 "$limit" bash -c "$suite" >"$GUARD_LOGS/control-$i.log" 2>&1 & pids+=($!)
+done
+bad=0
+for i in "${!pids[@]}"; do
+  wait "${pids[$i]}" || { bad=1; echo "::error::the unmutated suite fails with $jobs at once"; tail -20 "$GUARD_LOGS/control-$((i + 1)).log"; }
+done
+[ "$bad" = 0 ] || exit 1
+
+printf '%s\0' "$@" | xargs -0 -P "$jobs" -I{} bash "$0" --one "$env_name" "$limit" "$suite" {} || exit 1
+done_count=$(find "$GUARD_LOGS" -name '*.log' ! -name 'control-*' | wc -l)
+[ "$done_count" = "$#" ] || { echo "::error::ran $done_count of $# mutations"; exit 1; }
+echo "All $# guards hold."

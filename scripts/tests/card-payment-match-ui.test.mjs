@@ -28,8 +28,8 @@ assert.ok(script.includes(BOOT), 'the inline script must keep its boot marker fo
 const body = script.slice(0, script.indexOf(BOOT));
 assert.ok(page.includes('id="codePaydowns"'), 'the offers strip must exist in the page for this harness');
 
-const siblings = await Promise.all(['transaction-filters', 'transaction-dates', 'card-splits']
-  .map((name) => readFile(new URL(`../../v2/${name}.js`, import.meta.url), 'utf8')));
+const siblings = await Promise.all(['../../v2/transaction-filters.js', '../../v2/transaction-dates.js', '../../v2/card-splits.js']
+  .map((path) => readFile(new URL(path, import.meta.url), 'utf8')));
 
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
 

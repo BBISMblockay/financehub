@@ -33,6 +33,12 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # A newer commit on the same pull request supersedes its older run. Main's
+  # runs are never cancelled.
+  group: public-landing-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   public-landing:
     # Pinned: ubuntu-latest is 26.04, which the pinned Playwright (1.58.2)
