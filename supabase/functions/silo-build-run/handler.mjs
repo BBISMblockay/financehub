@@ -12,13 +12,20 @@
 //     only, the same check a person's own read gets;
 //   * the rows are merged (refresh keeps the person's own columns; append
 //     adds only rows never seen) and stored only if the build is still the
-//     version that was read, so an edit saved meanwhile always wins.
+//     version that was read, so an edit saved meanwhile always wins;
+//   * rows new to a grid with something to fill are then read in full and
+//     filled (silo-build-fill.mjs), at most FILL_LIMIT a run, only in blank
+//     cells. That never holds the rows back: without it they are stored as
+//     they came and wait for the next run.
 // Nothing here writes a business record or sends anything.
-import { mergeRows, rowsFromSource, appResultRows, requireRowArray } from '../_shared/silo-build-core.mjs';
+import { mergeRows, rowsFromSource, appResultRows, requireRowArray, needsFill, applyFill } from '../_shared/silo-build-core.mjs';
+import { fillRows, fillWords } from '../_shared/silo-build-fill.mjs';
 import { readVisibleConnection, Refusal } from '../silo-action-run/handler.mjs';
 
 export const RUN_BUDGET_MS = 100000;
 export const ROOM_MS = 30000;
+// How long one build may take to read and fill its new rows.
+export const FILL_MS = 45000;
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -58,12 +65,26 @@ function sameRead(spec, schedule, spec2, schedule2, grid) {
   const g2 = (spec2?.blocks || []).find((b) => b?.type === 'grid' && b.source);
   if (!g2 || g2.source !== grid.source) return false;
   const src = (x) => JSON.stringify((x?.sources || []).find((s) => s?.id === grid.source) || null);
-  const shape = (g) => JSON.stringify({ columns: g.columns || [], key: g.key || null, rows_path: g.rows_path || null });
+  const shape = (g) => JSON.stringify({ columns: g.columns || [], key: g.key || null, rows_path: g.rows_path || null, detail: g.detail || null });
   const mode = (sc) => (sc?.mode === 'append' ? 'append' : 'refresh');
   return src(spec) === src(spec2) && shape(grid) === shape(g2) && mode(schedule) === mode(schedule2);
 }
 
-export async function runBuild({ db, build, fetchImpl, now, read }) {
+/** The second read and the filled columns, for the rows waiting for them. */
+async function fillFor({ db, build, grid, source, rows, fetchImpl, now, actionsOn, read = readVisibleConnection, ai, deadline, clock }) {
+  const detail = source.kind === 'app' && actionsOn ? grid.detail || null : null;
+  let visible = null;
+  return await fillRows({
+    rows, columns: grid.columns, detail, deadline, clock,
+    read: async (toolName, args) => {
+      visible ||= Promise.resolve(db.rpc('silo_build_owner_connections', { p_build: build.id })).then(check);
+      return read({ rows: (await visible) || [], label: source.connection, toolName, args, admin: db, fetchImpl, now, userId: build.created_by });
+    },
+    ai: { ...ai, db, fetchImpl, companyId: build.company_entity_id, userId: build.created_by, sourceRef: build.id },
+  });
+}
+
+export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadline = Infinity, clock = Date.now }) {
   const store = (rows, outcome, note, added, version = build.version) =>
     db.rpc('silo_build_store_run_v2', { p_build: build.id, p_version: version, p_rows: rows, p_outcome: outcome, p_note: note, p_added: added });
   if (!build.owner_live) {
@@ -93,9 +114,18 @@ export async function runBuild({ db, build, fetchImpl, now, read }) {
   }
   const mode = build.schedule?.mode === 'append' ? 'append' : 'refresh';
   let current = { rows: build.rows, version: build.version };
+  // Found once and laid over whatever the rows are when they are stored.
+  let fill = null;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const merged = mergeRows(current.rows, fresh, grid.columns, mode);
-    const note = mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`;
+    const merged = mergeRows(current.rows, fresh, grid.columns, mode, grid.detail || null);
+    let words = '';
+    if (needsFill(grid.columns, grid.detail)) {
+      try { fill ||= await fillFor({ db, build, grid, source, rows: merged.rows, fetchImpl, now, actionsOn, read, ai, deadline: Math.min(deadline - ROOM_MS / 2, clock() + FILL_MS), clock }); }
+      catch { fill = { patches: {}, stopped: 'off' }; }
+      merged.rows = applyFill(merged.rows, grid.columns, fill.patches).rows;
+      words = fillWords(fill, merged.rows.filter((r) => r._due).length);
+    }
+    const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, words].filter(Boolean).join(' ');
     const stored = check(await store(merged.rows, 'ok', note, merged.added, current.version));
     if (stored === true) return 'ok';
     // The owner saved meanwhile: read the build again and merge into that.
@@ -114,7 +144,7 @@ export async function runBuild({ db, build, fetchImpl, now, read }) {
   return 'partial';
 }
 
-export function createBuildRunHandler({ env, createDb, fetchImpl = fetch, now = () => new Date(), clock = Date.now }) {
+export function createBuildRunHandler({ env, createDb, fetchImpl = fetch, now = () => new Date(), clock = Date.now, newId = () => crypto.randomUUID() }) {
   return async (req) => {
     if (req.method !== 'POST') return json({ error_code: 'method_not_allowed' }, 405);
     const secret = env('SILO_CRON_KEY');
@@ -122,13 +152,14 @@ export function createBuildRunHandler({ env, createDb, fetchImpl = fetch, now = 
     if (!sameSecret(req.headers.get('x-silo-cron-key'), secret)) return json({ error_code: 'scheduler_key_rejected' }, 401);
     const db = createDb();
     const deadline = clock() + RUN_BUDGET_MS;
+    const ai = { apiKey: env('ANTHROPIC_API_KEY'), model: env('BUILD_FILL_MODEL'), newId };
     const outcomes = [];
     try {
       while (deadline - clock() > ROOM_MS && outcomes.length < 20) {
         const due = check(await db.rpc('silo_build_claim_v2', { p_limit: 3 })) || [];
         if (!due.length) break;
         for (const build of due) {
-          try { outcomes.push(await runBuild({ db, build, fetchImpl, now })); }
+          try { outcomes.push(await runBuild({ db, build, fetchImpl, now, ai, deadline, clock })); }
           catch { outcomes.push('failed'); }
         }
       }

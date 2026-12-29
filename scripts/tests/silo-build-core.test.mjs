@@ -174,3 +174,104 @@ test('which typed lines are about the open build', async () => {
   for (const q of ['add the description or notes containing the actual email content', 'change this to weekly', 'make a tracker of open POs', 'show me a table of late shipments', 'add another tracker for Jenny']) assert.equal(changeOf(q, b), 'maybe', q);
   for (const q of ['add a task for Jenny to call the factory', 'what is overdue in the tracker?', 'which rows are late', 'create a purchase order']) assert.equal(changeOf(q, b), '', q);
 });
+
+// ── Trackers that fill themselves ─────────────────────────────────────────
+const ACT = { name: 'Action', type: 'text', fill: 'What to do' }, STAT = { name: 'Status', type: 'choice', options: ['New', 'Done'], start: 'New' };
+const COLS = [{ name: 'Subject', type: 'text', field: 'subject' }, ACT, STAT, { name: 'Notes', type: 'text' }];
+
+test('a new row starts with its columns\' values and waits for SILO; a row already here is left as it is', () => {
+  const was = [{ _key: 'a', Subject: 'A', Action: '', Status: '', Notes: 'x' }];
+  const inc = [{ _key: 'b', _source: 'C1', Subject: 'B' }, { _key: 'a', _source: 'C1', Subject: 'A2' }];
+  for (const mode of ['append', 'refresh']) {
+    const rows = C.mergeRows(was, inc, COLS, mode).rows, b = rows.find((r) => r._key === 'b'), a = rows.find((r) => r._key === 'a');
+    assert.deepEqual([b.Status, b._due], ['New', { n: 0 }], mode);
+    assert.deepEqual([a.Status, a._due, a.Notes], ['', undefined, 'x'], mode);
+  }
+  const later = C.mergeRows([{ _key: 'b', Subject: 'B', Action: 'Pay', _ai: { Action: 'Pay' }, _full: 'words', Status: 'New' }], inc, COLS, 'refresh').rows[0];
+  assert.deepEqual([later._ai, later._full, later._due], [{ Action: 'Pay' }, 'words', undefined], 'a refresh keeps what was filled and asks nothing again');
+  assert.equal(C.newRow({ _key: '#3' }, COLS)._due, undefined, 'a row with no key of its own cannot be found again');
+  assert.equal(C.newRow({ _key: 'm1', _manual: true }, COLS)._due, undefined);
+});
+
+test('SILO writes only in a blank cell, only what the column holds, and it is remembered as its own', () => {
+  const cols = [ACT, { name: 'Due', type: 'date', fill: 'd' }, { name: 'Kind', type: 'choice', options: ['Bill', 'PO'], fill: 'k' }, { name: 'Link', type: 'link', fill: 'l' }];
+  const rows = [{ _key: 'a', _due: { n: 0 }, Action: 'mine' }, { _key: 'b', _due: { n: 0, cols: ['Due'] } }, { _key: 'c' }];
+  const cells = { Action: 'Ship it', Due: '2027-02-30', Kind: 'bill', Link: 'javascript:alert(1)' };
+  const out = C.applyFill(rows, cols, { a: { cells }, b: { cells: { ...cells, Due: '2027-02-01' } }, c: { cells } });
+  assert.deepEqual(out.rows[0], { _key: 'a', Action: 'mine', Kind: 'Bill', _ai: { Kind: 'Bill' } });
+  assert.deepEqual(out.rows[1], { _key: 'b', Due: '2027-02-01', _ai: { Due: '2027-02-01' } }, 'only the columns it was asked for');
+  assert.deepEqual([out.rows[2], out.filled], [{ _key: 'c' }, 2], 'a row nobody asked about is not touched');
+  assert.equal(C.siloWrote(out.rows[0], 'Kind'), true);
+  assert.equal(C.siloWrote({ ...out.rows[0], Kind: 'PO' }, 'Kind'), false, 'edited, it is the person\'s');
+});
+
+test('a row that cannot be read is tried three times, then says so', () => {
+  let rows = [{ _key: 'a', _due: { n: 0 } }, { _key: 'b', _due: { n: 0 } }];
+  for (const n of [1, 2]) { rows = C.applyFill(rows, [ACT], { a: { n, why: 'Could not be read' } }).rows; assert.equal(rows[0]._due.n, n); }
+  assert.deepEqual(C.dueRows(rows).map((r) => r._key), ['b', 'a'], 'the others go first');
+  rows = C.applyFill(rows, [ACT], { a: { n: 3, why: 'Could not be read' } }).rows;
+  assert.deepEqual([rows[0]._due, rows[0]._miss], [undefined, 'Could not be read']);
+  assert.deepEqual(C.askFill(rows, [ACT], ['Action']).rows[0], { _key: 'a', _due: { n: 0, cols: ['Action'] } }, 'asked again, it is tried again');
+});
+
+test('rows already here fill only when asked, and only where blank', () => {
+  const out = C.askFill([{ _key: 'a', Action: 'mine', Status: '' }, { _key: 'b', Action: '', Status: 'Done' }], COLS, ['Action', 'Status']);
+  assert.deepEqual(out.rows, [{ _key: 'a', Action: 'mine', Status: 'New' }, { _key: 'b', Action: '', Status: 'Done', _due: { n: 0, cols: ['Action'] } }]);
+});
+
+test('the order on screen: finished last, blanks after dates, a dropdown by its own order', () => {
+  const rows = [{ d: '2027-03-01', s: 'Late' }, { d: '', s: 'New' }, { d: '2026-01-01', s: 'Done' }, { d: '2026-02-01', s: 'New' }];
+  const cols = [{ name: 'd', type: 'date' }, { name: 's', type: 'choice', options: ['New', 'Late', 'Done'] }];
+  const over = (r) => r.s === 'Done';
+  assert.deepEqual(C.sortedIndexes(rows, cols, { column: 'd', dir: 'asc' }, over), [3, 0, 1, 2]);
+  assert.deepEqual(C.sortedIndexes(rows, cols, { column: 'd', dir: 'desc' }, over), [0, 3, 1, 2]);
+  assert.deepEqual(C.sortedIndexes(rows, cols, { column: 's', dir: 'asc' }), [1, 3, 0, 2]);
+  assert.deepEqual(C.sortedIndexes(rows, cols, { column: 'gone' }, over), [0, 1, 2, 3]);
+});
+
+test('a full message reads as words, with its signature and earlier replies apart and nothing dropped', () => {
+  assert.equal(C.detailText({ structured: { messages: [{ t: 'old' }, { t: '<p>Hi &amp; bye</p><script>x()</script><br>Two' }] } }, { text: 'messages.last.t' }), 'Hi & bye\n\nTwo');
+  assert.equal(C.detailText({ text: '{"a":{"b":"words"}}' }, { text: 'a.b' }), 'words');
+  assert.equal(C.detailText({ structured: { a: 1 } }, { text: 'a' }), '');
+  const m = C.splitMessage('Please ship.\n\nThanks,\nBrett\nACME\n\nOn Mon, Dec 28, 2026 at 9:00 AM Jen wrote:\n> old');
+  assert.deepEqual(m, { body: 'Please ship.', signature: 'Thanks,\nBrett\nACME', earlier: 'On Mon, Dec 28, 2026 at 9:00 AM Jen wrote:\n> old' });
+  assert.deepEqual(C.splitMessage('> only a quote'), { body: '> only a quote', signature: '', earlier: '' });
+  assert.deepEqual(C.splitMessage('Thanks!'), { body: 'Thanks!', signature: '', earlier: '' });
+});
+
+test('stored rows stay under their size: the oldest full texts go, never a cell', () => {
+  const rows = Array.from({ length: 6 }, (_, i) => ({ _key: String(i), Notes: 'n' + i, _full: 'x'.repeat(1000) }));
+  const out = C.fitRows(rows, 3600);
+  assert.deepEqual(out.map((r) => !!r._full), [true, true, true, false, false, false]);
+  assert.deepEqual(out.map((r) => r.Notes), rows.map((r) => r.Notes));
+});
+
+test('a column holds a start or a fill, never on a source column; the second read is only a tool, an argument and a path', () => {
+  assert.deepEqual(C.cleanColumn({ name: 'S', type: 'choice', options: ['New'], start: 'new' }).start, 'New');
+  assert.equal(C.cleanColumn({ name: 'S', type: 'choice', options: ['New'], start: 'Old' }).start, undefined);
+  const src = C.cleanColumn({ name: 'S', type: 'text', field: 's', start: 'x', fill: 'y' });
+  assert.deepEqual([src.start, src.fill], [undefined, undefined]);
+  assert.deepEqual(C.cleanDetail({ tool: 'get_thread', argument: 'threadId', text: 'messages.last.body', arguments: { format: 'full', threadId: 'other' }, connection: 'Else' }),
+    { tool: 'get_thread', argument: 'threadId', text: 'messages.last.body', arguments: { format: 'full' } });
+  assert.equal(C.cleanDetail({ tool: 'x', argument: 'a b', text: 'c' }), null);
+  assert.deepEqual(C.detailArguments({ argument: 'id', arguments: { format: 'full' } }, 7), { format: 'full', id: '7' });
+});
+
+test('a renamed column keeps what SILO wrote as SILO\'s, and what it still waits for', () => {
+  const out = C.reshapeRows([{ _key: 'a', Action: 'Pay', _ai: { Action: 'Pay' }, _due: { n: 1, cols: ['Action'] } }], [{ name: 'To do', type: 'text', from: 'Action' }])[0];
+  assert.deepEqual([out['To do'], out._ai, out._due], ['Pay', { 'To do': 'Pay' }, { n: 1, cols: ['To do'] }]);
+  const gone = C.reshapeRows([{ _key: 'a', Action: 'Pay', _ai: { Action: 'Pay' }, _due: { n: 1, cols: ['Action'] } }], [{ name: 'Notes', type: 'text' }])[0];
+  assert.deepEqual([gone._ai, gone._due], [undefined, undefined]);
+});
+
+test('what was typed is laid over what was saved meanwhile, cell by cell', async () => {
+  const { laidOver } = await import('../../v2/silo-builds.mjs');
+  const cols = [SUBJ, NOTE, { name: 'Owner', type: 'text' }];
+  const row = (k, s, n, o, more) => ({ _key: k, Subject: s, Notes: n, Owner: o, ...more });
+  const base = made(cols, [row('a', 'A', '', ''), row('b', 'B', '', ''), row('m1', '', 'by hand', '', { _manual: true })]);
+  const mine = { ...structuredClone(base), rows: [row('a', 'A', 'typed', ''), row('b', 'B', '', ''), row('m2', '', 'added', '', { _manual: true })] };
+  const now = made(cols, [row('n', 'New', '', ''), row('a', 'A2', '', 'Jen'), row('m1', '', 'by hand', '', { _manual: true })]);
+  const out = laidOver(base, mine, now);
+  assert.deepEqual(out.rows.map((r) => [r._key, r.Subject, r.Notes, r.Owner]), [['n', 'New', '', ''], ['a', 'A2', 'typed', 'Jen'], ['m2', '', 'added', '']],
+    'the run\'s rows and values, their typing, their added row, their removed row; one the run took away stays away');
+});

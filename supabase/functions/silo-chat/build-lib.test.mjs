@@ -49,9 +49,9 @@ test('a grid naming a read that did not run is dropped; a sourceless build gets 
 
 test('a revision may reuse the build\'s own sources, never invent one', () => {
   const ctx = cleanBuildContext({ title: 'Cash', mode: 'revise', spec: { sources: [{ id: 'R1', kind: 'sql', sql: SALES }, { id: 'X1', kind: 'sql', sql: 'x' }, { id: 'C1', kind: 'app' }], blocks: [] }, rows: [] });
-  assert.deepEqual(ctx.spec.sources, [{ id: 'R1', kind: 'sql', sql: SALES }]);
-  const b = cleanBuild({ title: 'Cash', blocks: [{ type: 'kpi', title: 'Sales', source: 'R1' }] }, { context: ctx });
-  assert.deepEqual(b.spec.sources, [{ id: 'R1', kind: 'sql', sql: SALES }]);
+  assert.deepEqual(ctx.spec.sources, [{ id: 'S1', kind: 'sql', sql: SALES }], 'under its own name, so this answer\'s R1 is another read');
+  const b = cleanBuild({ title: 'Cash', blocks: [{ type: 'kpi', title: 'Sales', source: 'S1' }] }, { context: ctx });
+  assert.deepEqual(b.spec.sources, [{ id: 'S1', kind: 'sql', sql: SALES }]);
   assert.equal(cleanBuildContext({ title: 'x' }), null);
   assert.equal(cleanBuildContext({ title: 'x', spec: {}, mode: 'fork' }).mode, 'fork');
 });
@@ -152,4 +152,47 @@ test('an answer says which saved build it changed; the model is not sent the ids
   assert.ok(!/0c95a77f|r-1/.test(buildContextMessage(ctx, 'tracker')));
   assert.deepEqual(revisionOf(cleanBuildContext({ title: 'Mail', spec: {}, id: 'not-an-id' })), { revision: 'revise' });
   assert.deepEqual(revisionOf(null), {});
+});
+
+// ── Trackers that fill themselves ─────────────────────────────────────────
+const FULL = { connection: 'Gmail', tool: 'get_message', arguments: { id: 't1', format: 'full' }, structured: { payload: { body: 'Please ship by Friday' } } };
+const MAILGRID = (over = {}) => ({ title: 'Mail', blocks: [{ type: 'grid', source: 'C1', key: 'id', columns: [{ name: 'Subject', field: 'subject' },
+  { name: 'Action', fill: 'What to do' }, { name: 'Status', type: 'choice', options: ['New', 'Done'], start: 'New' }], ...over }] });
+
+test('a new build\'s rows start with their values and wait for what SILO fills; the order is kept', () => {
+  const b = cleanBuild(MAILGRID({ sort: { column: 'Status' } }), { appReads: [gmail] });
+  assert.deepEqual(b.spec.blocks[0].columns, [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'Action', type: 'text', fill: 'What to do' }, { name: 'Status', type: 'choice', options: ['New', 'Done'], start: 'New' }]);
+  assert.deepEqual([b.rows[0].Status, b.rows[0]._due], ['New', { n: 0 }]);
+  assert.deepEqual(b.spec.blocks[0].sort, { column: 'Status', dir: 'asc' });
+  assert.equal(cleanBuild(MAILGRID({ sort: { column: 'Nope' } }), { appReads: [gmail] }).spec.blocks[0].sort, undefined);
+});
+
+test('a second read is kept only when that tool answered here with text at that path', () => {
+  const detail = { tool: 'get_message', argument: 'id', text: 'payload.body' };
+  const of = (d, reads) => { const left = []; const b = cleanBuild(MAILGRID({ detail: d }), { appReads: reads, leftOut: left }); return [b.spec.blocks[0].detail, left.length]; };
+  assert.deepEqual(of(detail, [gmail, FULL]), [{ ...detail, arguments: { format: 'full' } }, 0]);
+  for (const [d, reads] of [[detail, [gmail]], [{ ...detail, text: 'snippet' }, [gmail, FULL]], [detail, [gmail, { ...FULL, connection: 'Other' }]], [{ ...detail, argument: 'q' }, [gmail, FULL]]]) assert.deepEqual(of(d, reads), [undefined, 1]);
+});
+
+test('a change says nothing of a start, a fill, an order or the second read: they stay; an empty one goes', () => {
+  const was = { title: 'Mail', mode: 'revise', id: 'aaaaaaaa-0000-4000-8000-000000000001', version: 2, rows: [{ _key: 't1', Subject: 'A', Action: 'Pay', _full: 'secret body', _ai: { Action: 'Pay' }, _due: { n: 0 } }],
+    spec: { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 'search_threads', arguments: {} }], blocks: [{ type: 'grid', source: 'C1', key: 'id', sort: { column: 'Status', dir: 'desc' }, detail: { tool: 'get_message', argument: 'id', text: 'payload.body' },
+      columns: [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'Action', type: 'text', fill: 'What to do' }, { name: 'Status', type: 'choice', options: ['New', 'Done'], start: 'New' }] }] } };
+  const context = cleanBuildContext(was);
+  assert.deepEqual(context.rows, [{ _key: 't1', Subject: 'A', Action: 'Pay' }], 'the full text and SILO\'s marks are not sent along');
+  assert.equal(context.spec.blocks[0].source, 'S1');
+  const cols = (a, s) => [{ name: 'Subject', field: 'subject' }, { name: 'To do', from: 'Action', ...a }, { name: 'Status', type: 'choice', options: ['New', 'Done'], ...s }];
+  const g = (columns, over = {}) => cleanBuild({ title: 'Mail', blocks: [{ type: 'grid', source: 'S1', key: 'id', columns, ...over }] }, { context });
+  const kept = g(cols({}, {})).spec.blocks[0];
+  assert.deepEqual([kept.columns[1].fill, kept.columns[2].start, kept.sort, kept.detail.tool], ['What to do', 'New', { column: 'Status', dir: 'desc' }, 'get_message']);
+  const off = g(cols({ fill: '' }, { start: '' })).spec.blocks[0];
+  assert.deepEqual([off.columns[1].fill, off.columns[2].start], [undefined, undefined]);
+  assert.deepEqual(g(cols({}, {}), { fill_blank: ['To do', 'Subject', 'Nope'] }).fill_blank, ['To do'], 'only a column that fills or starts');
+  assert.equal(g(cols({}, {})).fill_blank, undefined, 'rows already there are left alone unless asked');
+});
+
+test('a grid with no source has nothing for SILO to fill from', () => {
+  const left = [];
+  const b = cleanBuild({ title: 'Steps', blocks: [{ type: 'grid', columns: [{ name: 'Step' }, { name: 'A', fill: 'x' }, { name: 'S', type: 'choice', options: ['New'], start: 'New' }], rows: [{ Step: 'Call' }] }] }, { leftOut: left });
+  assert.deepEqual([b.spec.blocks[0].columns[1].fill, b.rows[0].S, b.rows[0]._due, left.length], [undefined, 'New', undefined, 1]);
 });

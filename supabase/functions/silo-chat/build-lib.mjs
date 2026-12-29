@@ -9,7 +9,7 @@
 // over from the build being revised keeps the statement that build already
 // holds.
 import {
-  BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, cleanColumn, cleanSchedule, rowsFromSource, findRows, pick,
+  BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, detailText, newRow, rowsFromSource, findRows, pick,
 } from '../_shared/silo-build-core.mjs';
 import { checkCalculation, calculationSchema, ARTIFACT_KINDS } from './canvas-tracker-lib.mjs';
 import { isDiagnosticSql } from './canvas-tiles-lib.mjs';
@@ -37,6 +37,10 @@ export const BUILD_TOOL = {
     + 'A grid\'s columns are what a person reads and acts on: what it is (subject, title, name), who, when, how much; a `field` may be a dotted path into the read\'s rows (messages.0.subject, from.email). An id goes in `key`, never a column of its own. '
     + `When each row IS one of these records, its statement also selects the column that names it, under exactly this name (${Object.entries(RECORD_KEYS).map(([k, v]) => k + ': ' + v).join(', ')}), and a grid gives it as \`key\`: that is what lets the person open the row and act on it. `
     + 'Type every column by what it holds: an amount is money, a count number, a date date, a URL link; a dropdown is choice with its `options`. '
+    + 'On the person\'s own column, `start` is the value every NEW row begins with ("start new ones as New": start on Status), and `fill` is a short instruction for what SILO writes there from each new row, or leaves blank ("what is being asked of me", "the date it is needed by"): use it for anything to be drawn out of the row\'s own words, such as an action, a date or a category, and never say a column fills itself without one. An empty `start` or `fill` turns it off. '
+    + 'Rows already there are only touched when the person asked for that: name those columns in `fill_blank` and their blank cells get the same. '
+    + '`sort` is the order the grid is kept in (overdue on top: the due column, asc); finished rows go last by themselves. '
+    + '`detail`, on a grid from a connected app whose list gives only a preview: the read tool that returns ONE row in full, the argument that takes the row\'s `key`, and `text`, the dotted path to its full text (`last` is a list\'s last item, e.g. messages.last.body). Call that tool once in this answer, for one of the rows, before you name it. Every new row is then read in full, opens beside the grid, and is what `fill` reads. For a grid of messages always give it. '
     + 'A list of open items holds EVERY open row: never drop a row because a date, owner or other field the person did not filter on is empty, and never sort it out of a LIMIT. '
     + 'A board leads with the figure it is named for, as the TOTAL the source defines (a cash board leads with cash across every account the source counts, per currency, never one account), and a figure that is not current says so in its title ("last known", "as of <date>"). '
     + 'Lead with 2 to 4 kpi blocks when there are headline figures, then one chart, then the grid or table. '
@@ -63,8 +67,12 @@ export const BUILD_TOOL = {
           rows_path: { type: 'string', maxLength: 120 },
           columns: { type: 'array', maxItems: COLUMNS_MAX, items: { type: 'object', additionalProperties: false, required: ['name'], properties: {
             name: { type: 'string', maxLength: 40 }, type: { type: 'string', enum: COLUMN_TYPES }, field: { type: 'string', maxLength: 120 },
-            options: { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 40 } }, from: { type: 'string', maxLength: 40 } } } },
+            options: { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 40 } }, start: { type: 'string', maxLength: 200 }, fill: { type: 'string', maxLength: 300 }, from: { type: 'string', maxLength: 40 } } } },
           rows: { type: 'array', maxItems: 60, items: { type: 'object' } },
+          fill_blank: { type: 'array', maxItems: COLUMNS_MAX, items: { type: 'string', maxLength: 40 } },
+          sort: { type: 'object', additionalProperties: false, required: ['column'], properties: { column: { type: 'string', maxLength: 40 }, dir: { type: 'string', enum: ['asc', 'desc'] } } },
+          detail: { type: 'object', additionalProperties: false, required: ['tool', 'argument', 'text'], properties: {
+            tool: { type: 'string', maxLength: 120 }, argument: { type: 'string', maxLength: 60 }, text: { type: 'string', maxLength: 120 } } },
           remove_rows: { type: 'array', maxItems: 60, items: { type: 'string', maxLength: 200 } },
           items: { type: 'array', maxItems: 40, items: { type: 'object', additionalProperties: false, required: ['text'], properties: { text: { type: 'string', maxLength: 200 }, done: { type: 'boolean' } } } },
           text: { type: 'string', maxLength: 4000 },
@@ -83,7 +91,7 @@ export const BUILD_TOOL = {
   },
 };
 
-export const BUILD_RULE = `BUILDS ON THE CANVAS. Anything the person asks to see together, keep, track, revisit or have happen on its own (a dashboard, report, tracker, list, board, checklist, plan, what-if, "every morning…") is ONE build, made with compose_silo_build. Read first (SILO's reports or rollups, one statement per figure; a connected app with call_connected_tool), then compose from what ran. A tracker is a build with an editable grid: source columns from the read, plus the person's own columns (Status, Owner, Notes) that survive every refresh. A connected app's rows belong in a grid whose source is that read (C1) with its id as key. Ask for a schedule only when the person said when. Never say you cannot build, save, schedule or share something, never send them to another page or builder, and never mention the buttons: the person can see them.`;
+export const BUILD_RULE = `BUILDS ON THE CANVAS. Anything the person asks to see together, keep, track, revisit or have happen on its own (a dashboard, report, tracker, list, board, checklist, plan, what-if, "every morning…") is ONE build, made with compose_silo_build. Read first (SILO's reports or rollups, one statement per figure; a connected app with call_connected_tool), then compose from what ran. A tracker is a build with an editable grid: source columns from the read, plus the person's own columns (Status, Owner, Notes) that survive every refresh, with a starting value, or an instruction SILO fills them by, where the person wants that done for them. A connected app's rows belong in a grid whose source is that read (C1) with its id as key. Ask for a schedule only when the person said when. Never say you cannot build, save, schedule or share something, never send them to another page or builder, and never mention the buttons: the person can see them.`;
 
 /** The build being revised or forked, as the page sent it. Untrusted data. */
 export function cleanBuildContext(raw) {
@@ -103,9 +111,22 @@ export function cleanBuildContext(raw) {
     }
     return [];
   });
-  const rows = (Array.isArray(raw.rows) ? raw.rows : []).slice(0, 30);
+  // A row's full text and SILO's own marks on it are not the model's to read here.
+  const rows = (Array.isArray(raw.rows) ? raw.rows : []).slice(0, 30).map((r) => r && typeof r === 'object' && !Array.isArray(r)
+    ? Object.fromEntries(Object.entries(r).filter(([k]) => !['_full', '_ai', '_due', '_miss'].includes(k))) : r);
   const { asks: _asks, ...design } = spec;
   const id = typeof raw.id === 'string' && UUID.test(raw.id) ? raw.id : null;
+  // This answer numbers its own reads from R1 and C1 again, so what the build
+  // already reads goes by S1, S2: a new read is never taken for an old one.
+  const ids = new Set(sources.map((s) => s.id).filter((x) => x.startsWith('S')));
+  const named = new Map();
+  for (const s of sources) {
+    if (s.id.startsWith('S')) { named.set(s.id, s.id); continue; }
+    let n = 1;
+    while (ids.has('S' + n)) n += 1;
+    ids.add('S' + n); named.set(s.id, 'S' + n); s.id = 'S' + n;
+  }
+  if (Array.isArray(design.blocks)) design.blocks = design.blocks.map((b) => (b && named.has(b.source) ? { ...b, source: named.get(b.source) } : b));
   return { title, mode, spec: { ...design, sources }, rows, ...(id ? { id, version: Number.isInteger(raw.version) ? raw.version : null } : {}) };
 }
 
@@ -165,7 +186,7 @@ function writtenRows(raw, columns, context) {
       const v = scalar(given[c.name]) ? given[c.name] : old ? old[c.name] ?? old[c.from] : '';
       row[c.name] = typeof v === 'string' ? v.slice(0, 2000) : scalar(v) ? v : '';
     }
-    return row;
+    return old ? row : newRow(row, columns);
   });
 }
 
@@ -178,6 +199,32 @@ function keptKey(key, source, found, context) {
   if (!old || old === key || was?.kind !== 'app' || was.connection !== source.connection || was.tool !== source.tool || !found.length) return key;
   const ids = found.map((r) => pick(r, old));
   return ids.every((v) => v != null && v !== '') && new Set(ids.map(String)).size === ids.length ? old : key;
+}
+
+/** A changed grid's columns, with what the build's own column starts with or is
+ *  filled by where the answer said nothing about it; an empty one turns it off. */
+function carriedColumns(raw, columns, was) {
+  return columns.map((c) => {
+    const old = (was?.columns || []).find((x) => x.name === c.name) || (was?.columns || []).find((x) => x.name === c.from);
+    const said = (raw.columns || []).find((x) => text(x?.name, 40) === c.name) || {};
+    if (!old || c.field || said.start !== undefined || said.fill !== undefined) return c;
+    return cleanColumn({ ...c, start: old.start, fill: old.fill }) || c;
+  });
+}
+
+/** The second read a grid makes for a row: only a tool of its own connection
+ *  that answered in this conversation with text at that path, or the one the
+ *  build already has. */
+function provenDetail(raw, source, was, wasSource, appReads) {
+  const kept = was?.detail && wasSource?.kind === 'app' && wasSource.connection === source?.connection ? cleanDetail(was.detail) : null;
+  if (raw.detail === undefined) return { detail: kept };
+  const said = cleanDetail(raw.detail);
+  if (!said || source?.kind !== 'app') return { detail: kept, why: 'detail needs a tool, an argument and a text path, on a grid read from a connected app' };
+  if (kept && kept.tool === said.tool && kept.argument === said.argument && kept.text === said.text) return { detail: kept };
+  const read = (appReads || []).filter((r) => r?.connection === source.connection && r.tool === said.tool && r.arguments && said.argument in r.arguments).at(-1);
+  if (!read) return { detail: kept, why: `detail: call ${said.tool} once for one row in this answer first, with its ${said.argument}` };
+  if (!detailText(read, said)) return { detail: kept, why: `detail: ${said.tool} returned no text at ${said.text}` };
+  return { detail: cleanDetail({ ...said, arguments: read.arguments }) };
 }
 
 /**
@@ -210,6 +257,7 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
   const blocks = [];
   let rows = null;
   let removed = null;
+  let blanks = null;
   let kpis = 0;
   let gridSeen = false;
   for (const raw of input.blocks.slice(0, 40)) {
@@ -231,12 +279,14 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
       blocks.push(b);
     } else if (raw.type === 'grid') {
       if (gridSeen) { skip('one grid per build'); continue; }
-      const columns = (Array.isArray(raw.columns) ? raw.columns : []).map(cleanColumn).filter(Boolean)
+      const wasGrid = context?.mode === 'revise' ? (Array.isArray(context.spec?.blocks) ? context.spec.blocks : []).find((b) => b?.type === 'grid') : null;
+      let columns = (Array.isArray(raw.columns) ? raw.columns : []).map(cleanColumn).filter(Boolean)
         .filter((c, i, all) => all.findIndex((o) => o.name.toLowerCase() === c.name.toLowerCase()) === i).slice(0, COLUMNS_MAX);
       if (!columns.length) { skip('it needs at least one column'); continue; }
       const s = raw.source ? ran.get(String(raw.source)) : null;
       if (raw.source && !s) { skip('its source did not run in this answer'); continue; }
       if (!s) for (const c of columns) delete c.field;
+      columns = carriedColumns(raw, columns, wasGrid);
       gridSeen = true;
       const b = { type: 'grid', title: bt || title, columns };
       if (s) { use(s.id); b.source = s.id; }
@@ -244,6 +294,12 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
       if (key) b.key = key;
       const rp = text(raw.rows_path, 120);
       if (s?.kind === 'app' && rp) { b.rows_path = rp; used.set(s.id, { ...used.get(s.id), rows_path: rp }); }
+      const sort = raw.sort ? cleanSort(raw.sort, columns) : wasGrid?.sort ? cleanSort({ ...wasGrid.sort, column: columns.find((c) => c.name === wasGrid.sort.column || c.from === wasGrid.sort.column)?.name }, columns) : null;
+      if (sort) b.sort = sort;
+      const { detail, why } = provenDetail(raw, s, wasGrid, wasGrid && (context.spec.sources || []).find((x) => x.id === wasGrid.source), appReads);
+      if (detail) b.detail = detail;
+      if (why) leftOut.push({ title: `the full text of ${b.title}`, type: 'grid', why });
+      if (!s && columns.some((c) => c.fill)) { columns.forEach((c) => { delete c.fill; }); leftOut.push({ title: `the filled columns of ${b.title}`, type: 'grid', why: 'fill needs a grid with a source' }); }
       const actions = (Array.isArray(raw.actions) ? raw.actions : []).flatMap((a) => {
         const skill = text(a?.skill, 80);
         if (!skills.has(skill)) return [];
@@ -256,6 +312,8 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
         const by = keptKey(key, s, found, context);
         if (by) b.key = by;
         rows = rowsFromSource(found, { columns, key: by || null, source: s.id });
+        // Where the build already has rows, which of these are new is known only there.
+        if (!wasGrid) rows = rows.map((r) => newRow(r, columns, b.detail || null));
       } else if (!s) {
         rows = writtenRows(raw.rows, columns, context?.mode === 'revise' ? context : null);
       }
@@ -263,6 +321,7 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
         const shown = new Set((context.rows || []).map((r) => String(r?._key)));
         removed = raw.remove_rows.map(String).filter((k) => shown.has(k)).slice(0, 60);
       }
+      if (wasGrid && Array.isArray(raw.fill_blank)) blanks = columns.filter((c) => (c.fill || c.start !== undefined) && raw.fill_blank.includes(c.name)).map((c) => c.name);
       blocks.push(b);
     } else if (raw.type === 'checklist') {
       const items = (Array.isArray(raw.items) ? raw.items : []).map((i) => ({ text: text(i?.text, 200), done: i?.done === true })).filter((i) => i.text).slice(0, 40);
@@ -290,7 +349,7 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
     .filter((n) => n.label && n.ask).slice(0, NEXT_MAX);
   const kind = ARTIFACT_KINDS.includes(input.kind) ? input.kind : (context?.spec?.kind && ARTIFACT_KINDS.includes(context.spec.kind) ? context.spec.kind : null);
   const spec = { ...(kind ? { kind } : {}), sources, blocks, ...(next.length ? { next } : {}) };
-  return { title, spec, ...(rows ? { rows } : {}), ...(removed?.length ? { removed_rows: removed } : {}), ...(scheduleOk ? { schedule: scheduleOk } : {}) };
+  return { title, spec, ...(rows ? { rows } : {}), ...(removed?.length ? { removed_rows: removed } : {}), ...(blanks?.length ? { fill_blank: blanks } : {}), ...(scheduleOk ? { schedule: scheduleOk } : {}) };
 }
 
 export function buildToolResult(build, leftOut = [], mayRetry = true) {

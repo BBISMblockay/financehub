@@ -343,6 +343,34 @@ test('a read goes through the allowlist, and a write tool cannot be read-called'
   assert.match((await linear.json()).error, /before proposing it for approval/);
 });
 
+// ---- Filling the new rows of a person's own build -----------------------
+
+test('fill reads each row through the caller\'s own connection, read tools only, and returns values without storing any', async () => {
+  const columns = [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'Action', type: 'text', fill: 'What to do' }];
+  const detail = { tool: 'search_messages', argument: 'id', text: 'body' };
+  const rpcs = [], models = [];
+  const makeClient = (_url, key) => ({
+    auth: { getUser: async () => ({ data: { user: { id: 'user-1' } }, error: null }) },
+    rpc: async (name, args) => { rpcs.push([name, args]); return { data: name === 'active_company_id' ? 'co-1' : name.startsWith('ai_credit') ? { ok: true, mode: 'shadow', outcome: 'succeeded' } : true, error: null }; },
+    from: () => ({ select() { return this; }, eq() { return this; }, insert() { return this; }, update() { return this; },
+      maybeSingle: async () => ({ data: key === ENV.SUPABASE_SERVICE_ROLE_KEY ? CONNECTION_ROW : null, error: null }),
+      then: (resolve) => resolve({ data: [{ id: CONNECTION, label: 'Gmail', company_entity_id: CONNECTION_ROW.company_entity_id, server_url: CONNECTION_ROW.server_url,
+        tool_allowlist: ['search_messages', 'send_email'], write_allowlist: ['send_email'], enabled: true }], error: null }) }) });
+  const app = fetchStub({ toolResult: { content: [{ type: 'text', text: '' }], structuredContent: { body: 'Please ship by Friday' } } });
+  const handle = createHandler({ makeClient, env: (n) => (n === 'ANTHROPIC_API_KEY' ? 'k' : ENV[n] || ''), now: () => new Date('2026-12-05T00:00:00Z'), checkIntegration: () => PASS, checkMfa: async () => PASS,
+    fetchImpl: async (url, init) => { if (!String(url).includes('api.anthropic.com')) return app(url, init);
+      models.push(JSON.parse(init.body)); return new Response(JSON.stringify({ stop_reason: 'tool_use', usage: { input_tokens: 5, output_tokens: 5 }, content: [{ type: 'tool_use', name: 'fill_rows', input: { rows: [{ row: 1, c1: 'Ship by Friday' }] } }] }), { status: 200 }); } });
+  const ask = async (over = {}) => (await handle(request({ mode: 'fill', connection: 'Gmail', detail, columns, rows: [{ _key: 'm1', Subject: 'Tags', _due: { n: 0 } }], build_id: 'not-an-id', ...over }))).json();
+  assert.deepEqual(await ask(), { ok: true, patches: { m1: { full: 'Please ship by Friday', cells: { Action: 'Ship by Friday' } } }, unread: 0, stopped: null });
+  const open = rpcs.find(([n]) => n === 'ai_credit_open')[1];
+  assert.deepEqual([open.p_company, open.p_user, open.p_source_ref], ['co-1', 'user-1', null], 'the workspace and person are the signed-in ones');
+  assert.ok(JSON.stringify(models[0].messages).includes('ship by Friday'));
+  // A tool that changes something is never the second read.
+  const writes = await ask({ detail: { ...detail, tool: 'send_email' } });
+  assert.deepEqual([writes.unread, writes.patches.m1.n, models.length], [1, 1, 1]);
+  assert.deepEqual(await ask({ rows: [] }), { ok: true, patches: {}, unread: 0, stopped: null });
+});
+
 // ---- The pure rules, directly -------------------------------------------
 
 test('checkRecipients allows exactly the queued recipient and its cc list', () => {
