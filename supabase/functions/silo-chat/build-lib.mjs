@@ -8,6 +8,9 @@
 // supplies SQL or a connection call that did not run, and a source carried
 // over from the build being revised keeps the statement that build already
 // holds.
+// Bundles _shared/silo-build-core.mjs: a merge that changes only the shared
+// file deploys nothing, so a change there touches this folder too (last:
+// 2026-12-29, signatures with nothing marking them).
 import {
   BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, ROWS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, cleanWords, LINES, LINE_MAX, detailText, newRow, rowsFromSource, findRows, appResultRows, pick,
 } from '../_shared/silo-build-core.mjs';

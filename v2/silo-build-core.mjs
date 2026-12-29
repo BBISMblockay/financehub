@@ -368,9 +368,56 @@ export function readableText(raw) {
 }
 
 const SIGN_OFF = /^(?:best|thanks|thank you|many thanks|thanks again|regards|(?:kind|best|warm) regards|sincerely|cheers|sent from my .{1,40}|get outlook for .{1,20})[,.!]*$/i;
+const ADDRESS = /[^\s<>()\[\]:;,"']+@[^\s<>()\[\]:;,"']+\.[a-z]{2,}/i;
+const isAddress = (v) => ADDRESS.exec(v)?.[0] === v;
+/** Who sent a row, as { address, name }: a source column whose own path says it
+ *  is the sender's (whatever the person calls the column) and whose whole value
+ *  is "a@b.co" or "Name <a@b.co>". null when the source does not say. */
+export function rowSender(row, columns) {
+  for (const c of columns || []) {
+    if (!c.field || typeof row?.[c.name] !== 'string' || !c.field.split('.').slice(-2).some((p) => /^(?:from|sender|author)(?:_?(?:e?mail|address))?$/i.test(p))) continue;
+    const m = /^(?:"?([^<>"@]{0,80}?)"?\s*<([^\s<>]+)>|([^\s<>]+))$/.exec(row[c.name].trim()), address = m && (m[2] || m[3]);
+    if (address && isAddress(address)) return { address: address.toLowerCase(), name: (m[1] || '').trim() };
+  }
+  return null;
+}
+
+const PHONE = /^(?:[a-z]{1,10}[.:]?\s*)?\+?\(?\d[\d\s().-]{6,}\d(?:\s*(?:x|ext\.?)\s*\d+)?(?:\s*\(?[a-z]{1,10}\)?)?$/i;
+const LINK = /^(?:https?:\/\/|www\.)\S+$/i;
+const letters = (v) => String(v).toLowerCase().replace(/[^\p{L}]+/gu, '');
+/** Where an unmarked signature starts, or -1. It is the message's last
+ *  paragraph's last lines, only contact details, with the sender's address
+ *  among them. Under the sender's own whole name all of them fold; with no such
+ *  name, only an address that ends it. Kept words cost a line, lost ones a task. */
+function contactStart(lines, end, sender) {
+  const at = (i) => (lines[i] || '').trim();
+  const bare = (l) => l.replace(/\s*<mailto:[^>]*>$/i, '').replace(/^(?:e-?mail|e|m)[.:]\s*/i, '').replace(/^<|>$/g, '');
+  let last = end - 1, own = -1;
+  while (last >= 0 && !at(last)) last--;
+  let top = last + 1;
+  for (let i = last; i >= 0; i--) {
+    const l = at(i), address = bare(l);
+    if (isAddress(address)) { if (address.toLowerCase() !== sender.address) return -1; own = i; }
+    else if (!PHONE.test(l) && !LINK.test(l)) break;
+    top = i;
+  }
+  if (own < 0) return -1;
+  // The whole name the source gives; without one, the name the address spells.
+  const whole = letters(sender.name) || letters(sender.address.split('@')[0]);
+  const named = (l) => !!whole && letters(l) === whole && l.length <= 60 && !/[.:;?!\d]$/.test(l);
+  const title = (l) => l.length <= 60 && l.split(/\s+/).length <= 5 && l.split(/\s+/).every((w) => /^(?:\p{Lu}[\p{L}.'’-]*,?|of|and|the|for|&|[|·-])$/u.test(w));
+  const start = named(at(top - 1)) ? top - 1 : title(at(top - 1)) && named(at(top - 2)) ? top - 2 : own === last ? own : -1;
+  if (start < 0) return -1;
+  // Details a line leads into ("Send it to:") are what the message says.
+  let above = start - 1;
+  while (above >= 0 && !at(above)) above--;
+  return above < 0 || /[:,]$/.test(at(above)) ? -1 : start;
+}
+
 /** A message in three parts: what it says, its signature, and earlier replies.
+ *  `sender` is the row's (rowSender), for a signature with nothing marking it.
  *  Nothing is dropped: with no words above a fold, the whole stays as it is. */
-export function splitMessage(raw) {
+export function splitMessage(raw, sender = null) {
   const lines = String(raw || '').split('\n');
   let end = lines.length;
   for (let i = 0; i < lines.length; i++) {
@@ -383,6 +430,7 @@ export function splitMessage(raw) {
   const said = lines.slice(0, end).map((l, i) => (l.trim() ? i : -1)).filter((i) => i >= 0);
   for (const i of said) if (/^--\s*$/.test(lines[i]) && i > said[0]) { sign = i; break; }
   if (sign === end) for (const i of said.slice(-10)) if (SIGN_OFF.test(lines[i].trim()) && i > said[0]) { sign = i; break; }
+  if (sign === end && sender) { const i = contactStart(lines, end, sender); if (i > 0) sign = i; }
   const part = (a, b) => lines.slice(a, b).join('\n').trim();
   return { body: part(0, sign), signature: part(sign, end), earlier: part(end, lines.length) };
 }

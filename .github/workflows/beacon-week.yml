@@ -5,6 +5,9 @@
 # 'allowed'. The browser can ask SILO and prepare cards; the runner refuses
 # every other server call (mail, invoices, syncs) before it is sent.
 #
+# With `look` set it plays nothing: it reads each screen with and without a
+# branch's stylesheet (scripts/beacon-bank/look.mjs) and compares them.
+#
 # The repository is public, so what SILO answered never leaves in the open:
 # the transcript and screenshots are encrypted to the certificate given at
 # dispatch, and only the encrypted file is uploaded.
@@ -31,6 +34,10 @@ on:
         description: Delete what the test users kept from an earlier run
         type: boolean
         default: false
+      look:
+        description: 'Instead of the week: commit:v2/file.css to lay over the live canvas, reading only'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -60,7 +67,21 @@ jobs:
         working-directory: v2/tests
       - run: npx playwright install --with-deps chromium
         working-directory: v2/tests
+      - name: Look at the canvas with and without a stylesheet
+        if: inputs.look != ''
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          COMPANY: ${{ inputs.company }}
+          EMAIL_DOMAIN: ${{ inputs.email_domain }}
+          LOOK: ${{ inputs.look }}
+        run: |
+          [[ "$LOOK" =~ ^[0-9a-f]{40}:v2/[a-z0-9-]+\.css$ ]] || { echo '::error::look is commit:v2/file.css'; exit 1; }
+          git fetch --quiet --depth 1 origin "${LOOK%%:*}"
+          git show "$LOOK" > "$RUNNER_TEMP/look.css"
+          node scripts/beacon-bank/look.mjs --company "$COMPANY" --email-domain "$EMAIL_DOMAIN" --sheet "$RUNNER_TEMP/look.css" --out "$RUNNER_TEMP/week"
       - name: Play the week
+        if: inputs.look == ''
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

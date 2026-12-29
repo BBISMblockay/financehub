@@ -993,8 +993,8 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
 
     R.test('nine columns and a row open beside them: nothing runs into its neighbour, and the email shows once', async () => {});
     const field = (name, f, type = 'text') => ({ name, type, field: f });
-    const WIDE = TRACK({ rows: [{ _key: 'w', _source: 'C1', Subject: 'test', 'Email content': 'It&#39;s a test -- Jo Longlastname', From: 'jo.averyveryverylongaddress@longcompanyname.example.com', Received: '2026-12-28T23:53:59Z', 'Open in Gmail': 'https://mail.google.com/mail/#all/x', 'Action Item': '', Due: '', Status: 'New', Notes: '',
-      _full: "It's a test\n--\nJo Longlastname\njo.averyveryverylongaddress@longcompanyname.example.com" }] });
+    const WIDE = TRACK({ rows: [{ _key: 'w', _source: 'C1', Subject: 'test', 'Email content': 'It&#39;s a test -- Jo Longlastname', From: 'Jo Longlastname <jo.averyveryverylongaddress@longcompanyname.example.com>', Received: '2026-12-28T23:53:59Z', 'Open in Gmail': 'https://mail.google.com/mail/#all/x', 'Action Item': '', Due: '', Status: 'New', Notes: '',
+      _full: "It's a test\nJo Longlastname\njo.averyveryverylongaddress@longcompanyname.example.com" }] });
     WIDE.rows.push({ _key: 'm', _manual: true, Subject: 'typed' });
     WIDE.spec.blocks[0].columns = [field('Subject', 'subject'), field('Email content', 'snippet'), field('From', 'from'), field('Received', 'date'), field('Open in Gmail', 'url'), ...FILLCOLS.slice(1), { name: 'Notes', type: 'text' }].slice(0, 9);
     tk = await openTrack(WIDE, { body: {} });
