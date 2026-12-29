@@ -54,7 +54,7 @@ const MUTATIONS = {
   // The ratio loses its coins.
   nocoins: ['/canvas-look.js', 'P().coins(', 'P().coins(0 * '],
   // An answer that opens with one sentence reads as a paragraph.
-  noheadline: ['/today-canvas.js', '      leadSentence(answer);\n', ''],
+  noheadline: ['/today-canvas.js', ' else leadSentence(answer);', ''],
   // The receipt prints the outside address again beside its link.
   twiceurl: ['/today-canvas.js', "    if (outcome.externalUrl && said.indexOf(outcome.externalUrl) !== -1) {", "    if (false) {"],
   // The rows under an answer stay as read before the press.
@@ -214,7 +214,7 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     }));
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    R.eq(await page.$$eval('.tc-said', (es) => es.map((e) => e.textContent).join('|')), 'Sales are up 17% on last year this week.', 'the answer leads with its first sentence');
+    R.eq(await page.$$eval('.tc-build-said, .tc-said', (es) => es.map((e) => e.className.includes('tc-build-said') + ' ' + e.textContent.trim().slice(0, 40)).join('|')), 'true Sales are up 17% on last year this week.', 'over a build its words are said in full, and small');
     R.test('only the tiles\' own statements are re-read; probes, failures and forged SQL never', async () => {});
     const got = await reads(page);
     ['KPISALES', 'KPIMER', 'KPILATE', 'DAILYSALES', 'LATEPOS'].forEach((k) => R.ok(k + ' re-read', got.some((q) => q.includes(k))));
@@ -487,6 +487,7 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
         per_record: [{ record: 'BANK-PO-104', value: 'Shipped', changed: true }] } } } });
     await askIt(moved, 'move BANK-PO-104 to Shipped');
     await until(moved, () => /Confirmed/.test((document.querySelector('[data-ask="done"]') || {}).textContent || '') && !!document.querySelector('[data-ask] [data-primary]'));
+    R.eq(await moved.$$eval('.tc-said', (es) => es.map((e) => e.textContent).join('|')), 'A card to move BANK-PO-104 to Shipped is waiting for your approval.', 'an answer in words leads with its first sentence');
     await moved.evaluate(() => { window.__poShipped = true; });
     await press(moved, '[data-ask] [data-primary]');
     await until(moved, () => /when the action ran/.test(document.querySelector('[data-ask="done"]').textContent));
