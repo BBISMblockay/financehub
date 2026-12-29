@@ -243,6 +243,29 @@ test('a full message reads as words, with its signature and earlier replies apar
   assert.deepEqual(C.splitMessage('Thanks!'), { body: 'Thanks!', signature: '', earlier: '' });
 });
 
+test('an unmarked signature folds only when it is the sender\'s own', () => {
+  const cols = [{ name: 'From', field: 'from' }, { name: 'Preview', field: 'snippet' }, { name: 'Notes' }];
+  const mine = (from) => C.rowAddresses({ From: from, Preview: 'Ask pat@vendor.co about it', Notes: 'me@own.co' }, cols);
+  assert.deepEqual(mine('Jo Reed <Jo@Shop.co>'), ['jo@shop.co']);
+  assert.deepEqual(mine('jo@shop.co'), ['jo@shop.co']);
+  assert.deepEqual(mine('Jo Reed'), []);
+  const ask = 'Please send the list by Friday, including\nany orders still open.', me = 'Jo Reed\njo@shop.co\n555 010 9999 (cell)', own = ['jo@shop.co'];
+  const cut = (t, a = own) => { const m = C.splitMessage(t, a); return [m.body, m.signature]; };
+  assert.deepEqual(cut(ask + '\n' + me), [ask, me]);
+  assert.deepEqual(cut(ask + '\n\n' + me + '\n\nOn Mon, Dec 28, 2026 at 9:00 AM Pat wrote:\n> old'), [ask, me]);
+  assert.deepEqual(cut(ask + '\nJo Reed\nHead of Buying\nwww.shop.co\njo@shop.co'), [ask, 'Jo Reed\nHead of Buying\nwww.shop.co\njo@shop.co']);
+  for (const [t, a] of [
+    [ask + '\n' + me, []],
+    ['Please call the vendor.\nPat Lee\npat@vendor.co\n555 010 1111', own],
+    ['Send the invoice to:\n' + me, own],
+    ['Please send the invoice to jo@shop.co', own],
+    [me, own],
+    ['\n' + me, own],
+  ]) assert.deepEqual(cut(t, a), [t, '']);
+  // A request on the line above is never taken for a name.
+  assert.deepEqual(cut('Hi,\nPlease pay invoice 1042\njo@shop.co'), ['Hi,\nPlease pay invoice 1042', 'jo@shop.co']);
+});
+
 test('stored rows stay under their size: the oldest full texts go, never a cell', () => {
   const rows = Array.from({ length: 6 }, (_, i) => ({ _key: String(i), Notes: 'n' + i, _full: 'x'.repeat(1000) }));
   const out = C.fitRows(rows, 3600);

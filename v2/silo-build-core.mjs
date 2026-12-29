@@ -368,9 +368,44 @@ export function readableText(raw) {
 }
 
 const SIGN_OFF = /^(?:best|thanks|thank you|many thanks|thanks again|regards|(?:kind|best|warm) regards|sincerely|cheers|sent from my .{1,40}|get outlook for .{1,20})[,.!]*$/i;
+const ADDRESS = /[^\s<>()\[\]:;,"']+@[^\s<>()\[\]:;,"']+\.[a-z]{2,}/i;
+/** The addresses a row's own source gave as a value: "a@b.co" or "Name <a@b.co>",
+ *  never one found inside longer text, which may be anyone's. */
+export function rowAddresses(row, columns) {
+  const out = (columns || []).filter((c) => c.field && typeof row?.[c.name] === 'string').map((c) => row[c.name].trim())
+    .map((v) => /^(?:"?[^<>"@]{0,80}"?\s*<([^\s<>]+)>|([^\s<>]+))$/.exec(v)).map((m) => m && (m[1] || m[2])).filter((a) => a && ADDRESS.exec(a)?.[0] === a);
+  return [...new Set(out.map((a) => a.toLowerCase()))];
+}
+
+const PHONE = /^(?:[a-z]{1,10}[.:]?\s*)?\+?\(?\d[\d\s().-]{6,}\d(?:\s*(?:x|ext\.?)\s*\d+)?(?:\s*\(?[a-z]{1,10}\)?)?$/i;
+const LINK = /^(?:https?:\/\/|www\.)\S+$/i;
+/** Where an unmarked signature starts: the message's last lines, when they are
+ *  only contact details and hold an address of the row itself, with the name
+ *  above them. Someone else's details are part of what the message says. */
+function contactStart(lines, end, addresses) {
+  const at = (i) => (lines[i] || '').trim();
+  const bare = (l) => l.replace(/^(?:e-?mail|e|m)[.:]\s*/i, '').replace(/^<|>$/g, '').replace(/\s*<mailto:[^>]*>$/i, '');
+  const contact = (l) => ADDRESS.exec(bare(l))?.[0] === bare(l) || PHONE.test(l) || LINK.test(l);
+  let i = end - 1, own = false;
+  while (i >= 0 && !at(i)) i--;
+  let start = -1;
+  for (; i >= 0 && (contact(at(i)) || !at(i)); i--) if (at(i)) { start = i; own = own || addresses.includes(bare(at(i)).toLowerCase()); }
+  if (!own) return -1;
+  // The sender's name, or one title under it: words all capitalised, and the
+  // name one the address carries, so a short request above is never folded.
+  const titled = (l) => l.length <= 60 && l.split(/\s+/).length <= 5 && l.split(/\s+/).every((w) => /^(?:\p{Lu}[\p{L}.'’-]*,?|of|and|the|for|&|[|·-])$/u.test(w)) && !/,$/.test(l);
+  const named = (l) => titled(l) && l.toLowerCase().split(/[^\p{L}]+/u).some((w) => w.length > 1 && addresses.some((a) => a.split('@')[0].includes(w)));
+  if (named(at(start - 1))) start -= 1; else if (titled(at(start - 1)) && named(at(start - 2))) start -= 2;
+  // Details a line leads into ("Send it to:") are what the message says.
+  let above = start - 1;
+  while (above >= 0 && !at(above)) above--;
+  return above < 0 || /[:,]$/.test(at(above)) ? -1 : start;
+}
+
 /** A message in three parts: what it says, its signature, and earlier replies.
+ *  `addresses` are the row's own, for a signature with nothing marking it.
  *  Nothing is dropped: with no words above a fold, the whole stays as it is. */
-export function splitMessage(raw) {
+export function splitMessage(raw, addresses = []) {
   const lines = String(raw || '').split('\n');
   let end = lines.length;
   for (let i = 0; i < lines.length; i++) {
@@ -383,6 +418,7 @@ export function splitMessage(raw) {
   const said = lines.slice(0, end).map((l, i) => (l.trim() ? i : -1)).filter((i) => i >= 0);
   for (const i of said) if (/^--\s*$/.test(lines[i]) && i > said[0]) { sign = i; break; }
   if (sign === end) for (const i of said.slice(-10)) if (SIGN_OFF.test(lines[i].trim()) && i > said[0]) { sign = i; break; }
+  if (sign === end && addresses.length) { const i = contactStart(lines, end, addresses); if (i > 0) sign = i; }
   const part = (a, b) => lines.slice(a, b).join('\n').trim();
   return { body: part(0, sign), signature: part(sign, end), earlier: part(end, lines.length) };
 }
