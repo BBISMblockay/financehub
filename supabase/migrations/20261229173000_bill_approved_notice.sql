@@ -92,5 +92,5 @@ $$;
 revoke all on function public.tg_notify_payment_request() from public, anon, authenticated;
 
 insert into supabase_migrations.schema_migrations (version, name)
-values ('20261229160000', 'bill_approved_notice')
+values ('20261229173000', 'bill_approved_notice')
 on conflict (version) do nothing;

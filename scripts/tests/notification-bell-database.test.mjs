@@ -19,7 +19,7 @@
 //      executable by anon or authenticated -- the default Supabase grant
 //      that 20261202003000 revokes
 //   H  an imported/legacy payment request posts nothing
-//   I  20261229160000: the person who raised a request hears it was approved,
+//   I  20261229173000: the person who raised a request hears it was approved,
 //      once per approval, only where the workspace turned it on
 //
 // Mutations (CI runs each and requires the suite to FAIL):
@@ -128,7 +128,7 @@ await db.exec(`create schema supabase_migrations;
   create table supabase_migrations.schema_migrations (version text primary key, name text);
   grant execute on function public.tg_notify_payment_request() to anon, authenticated;`);
 const cut = (text, from, to) => { assert.ok(text.includes(from), 'pattern missing: ' + from); return text.replace(from, to); };
-let sqlApproved = await readFile(new URL('../../supabase/migrations/20261229160000_bill_approved_notice.sql', import.meta.url), 'utf8');
+let sqlApproved = await readFile(new URL('../../supabase/migrations/20261229173000_bill_approved_notice.sql', import.meta.url), 'utf8');
 if (MUT === 'noswitch') sqlApproved = cut(sqlApproved, "and e.meta ->> 'bill_approved_notice' = 'on'", '');
 if (MUT === 'reopened') sqlApproved = cut(sqlApproved, "not in ('approved', 'paid')", "not in ('approved')");
 if (MUT === 'nobody') sqlApproved = cut(sqlApproved, 'and new.created_by is not null', '');

@@ -1,4 +1,4 @@
-## The requester hears that a bill was approved (`20261229160000`)
+## The requester hears that a bill was approved (`20261229173000`)
 
 `tg_notify_payment_request()` posts `payment_request.approved` to `created_by`
 when a request becomes `approved`, unless they approved it themselves or it was
