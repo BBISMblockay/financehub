@@ -81,3 +81,19 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 /* ------------------------------------------------------------- the library */
 /* Its tab already says what is listed under it. */
 #silo-app .tc-preview-beacon #tc-workflows-dialog .tc-workflow-panel > .tc-muted { display: none; }
+
+/* ----------------------------------------------- pick up where you left off */
+#silo-app .tc-preview-beacon .tc-pickup { margin-top: 4px; }
+#silo-app .tc-preview-beacon .tc-pickup h2 { margin: 0 0 8px; color: var(--bcn-ink); font: 700 16px/1.4 var(--bcn-font); }
+#silo-app .tc-preview-beacon .tc-pickup-card { overflow: hidden; border: 1px solid var(--bcn-border); border-radius: 8px; background: var(--bcn-surface); }
+#silo-app .tc-preview-beacon .tc-pickup-row {
+  display: grid; grid-template-columns: 32px minmax(0, 1fr) 12px; align-items: center; gap: 14px;
+  box-sizing: border-box; width: 100%; min-height: 58px; padding: 10px 16px; border: 0; background: none; color: var(--bcn-ink); text-align: start; cursor: pointer;
+}
+#silo-app .tc-preview-beacon .tc-pickup-row + .tc-pickup-row { border-top: 1px solid var(--bcn-border); }
+#silo-app .tc-preview-beacon .tc-pickup-row:hover { background: var(--bcn-sunken); }
+#silo-app .tc-preview-beacon .tc-pickup-row:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: -2px; }
+#silo-app .tc-preview-beacon .tc-pickup-mark { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 6px; background: var(--bcn-sunken); }
+#silo-app .tc-preview-beacon .tc-pickup-mark svg { width: 17px; height: 17px; fill: none; stroke: var(--bcn-accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#silo-app .tc-preview-beacon .tc-pickup-words { font: 600 14.5px/1.35 var(--bcn-font); overflow-wrap: anywhere; }
+#silo-app .tc-preview-beacon .tc-pickup-words small { display: block; margin-top: 1px; color: var(--bcn-ink-2); font-size: 12.5px; font-weight: 400; }

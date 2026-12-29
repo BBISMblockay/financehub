@@ -3452,12 +3452,32 @@
     S.findingsUi = { scope: choicesScope(), ui: ui };
     return ui;
   }
+  /** What they were on: this page's unfinished work, then the newest of their own. */
+  async function loadPickups() {
+    if (!S.preview || !window.SiloPickup || !S.userId || !S.company || !S.company.id) return;
+    var co = S.company.id, got = await window.SiloPickup.load(S.db, co, S.userId);
+    if (!S.company || S.company.id !== co) return;
+    var changed = JSON.stringify(got) !== JSON.stringify(S.pickups || []);
+    S.pickups = got;
+    if (changed && beaconLanding()) render();
+  }
+  function pickUps() {
+    if (!window.SiloPickup) return [];
+    var open = [];
+    unsavedBuilds().forEach(function (s) {
+      var b = s.buildCtl.build;
+      open.push({ key: 'build:' + s.key, of: b.id, kind: ((b.spec && b.spec.blocks) || []).some(function (x) { return x.type === 'grid'; }) ? 'tracker' : 'board', title: b.title || 'A new board', note: 'Not saved', open: function () { resumeBuild(s); } });
+    });
+    if (S.ask && (S.ask.phase === 'reading' || (S.ask.picturePending && !S.ask.shown) || S.ask.unseen)) open.push({ key: 'ask', of: S.askConversationId, kind: 'chat', title: clip(S.ask.q, 90), note: !S.ask.unseen ? 'SILO is working on this' : S.ask.phase === 'failed' ? 'Could not be answered' : 'Answered', open: function () { go('ask'); } });
+    return window.SiloPickup.merge(open, S.chats, S.pickups).map(function (x) {
+      if (!x.open) x.open = function () { if (x.kind === 'chat') void openChat(x.id); else if (x.build) openSavedBuild(x.id); else openBoard(x.id); };
+      return x;
+    });
+  }
   function findingsPane(list, pending) {
     var ui = findingsView(), covers = S.found.state.covers || [];
     // Work this person left open, and what ran for them on its own clock.
-    var day = Date.now() - 864e5, mineNow = [], ran = [], failed = [];
-    if (S.ask && (S.ask.phase === 'reading' || (S.ask.picturePending && !S.ask.shown) || S.ask.unseen)) mineNow.push({ key: 'ask', title: clip(S.ask.q, 90), note: !S.ask.unseen ? 'SILO is working on this' : S.ask.phase === 'failed' ? 'Could not be answered' : 'Answered', open: function () { go('ask'); } });
-    unsavedBuilds().forEach(function (s) { mineNow.push({ key: 'build:' + s.key, title: s.buildCtl.build.title || 'A new board', note: 'Not saved', open: function () { resumeBuild(s); } }); });
+    var day = Date.now() - 864e5, ran = [], failed = [];
     (S.scheduled || []).forEach(function (b) {
       var open = function () { openSavedBuild(b.id); };
       if (window.SiloBuilds.runTrouble(b)) failed.push({ key: 'run:' + b.id, icon: '_run', area: 'Scheduled', headline: b.title + ' did not run', label: '', first: true, open: open });
@@ -3465,7 +3485,7 @@
     });
     var left = ranked().length - live().length, broke = S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken); }).length;
     var next = { ready: readyWork().map(function (w) { return { key: w.id, title: w.headline, note: (S.bgSources[w.source_key] || {}).label || 'Change', open: function () { go('prep', w.id); } }; }),
-      notes: [left ? leftWords(left) : '', broke ? brokeWords(broke) : ''].filter(Boolean), state: S.found.state, prefs: S.found.desk, resume: mineNow, ran: ran, suggest: suggestions().slice(0, 3), list: S.found.list, failed: S.found.failed, pending: pending > 0,
+      notes: [left ? leftWords(left) : '', broke ? brokeWords(broke) : ''].filter(Boolean), state: S.found.state, prefs: S.found.desk, resume: pickUps(), ran: ran, suggest: suggestions().slice(0, 3), list: S.found.list, failed: S.found.failed, pending: pending > 0,
       cards: S.found.list.map(function (f) { return recordsOf(f).map(function (r) { return !!S.cards[r.type + '|' + r.key]; }); }),
       rest: list.filter(function (e) { return covers.indexOf(e.check.check_key) < 0 && !areaClosed(areaOf(e)); }).map(function (e) {
         var area = areaOf(e);
@@ -3526,6 +3546,8 @@
         pane.appendChild(more);
       }
     }
+    var mine = window.SiloPickup && window.SiloPickup.section(pickUps());
+    if (mine) pane.appendChild(mine);
     return pane;
   }
 
@@ -3747,7 +3769,7 @@
     if (!arrived) S.moves += 1;
     S.actionChoices = null;
     if (S.drill && !(mode === 'story' && key === S.drill.check)) S.drill = null;
-    var wasAsk = S.mode === 'ask';
+    var wasAsk = S.mode === 'ask', wasHome = beaconLanding();
     S.mode = mode;
     if (mode === 'ask' && S.ask) S.ask.unseen = false;
     if (S.preview && ((wasAsk && mode !== 'ask') || (!wasAsk && mode === 'ask' && S.ask && S.ask.phase === 'done'))) saveBeaconThread();
@@ -3757,6 +3779,8 @@
     if (mode === 'gap') S.gap = key;
     if (mode === 'kept') S.keptSel = key;
     if (mode === 'prep') S.prepSel = key;
+    // Back home: what they just worked on is what they left off.
+    if (!wasHome && beaconLanding()) void loadPickups().catch(function () {});
     var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (document.startViewTransition && !calm) {
       // A press that lands before the last cross-over ends skips it; that is
@@ -6659,6 +6683,7 @@
       await loadAll();
       if (S.preview) {
         try {
+          void loadPickups().catch(function () {});
           await loadChats();
           // A reload comes back to the chat it was on, whole, unless the
           // person has already asked for something else.
