@@ -1800,6 +1800,11 @@ export function mount(host, build, o) {
      *  is only here, so it is taken from here. */
     async again() {
       let now = clone(st.build);
+      // What is on the page as this read begins. Whatever is typed, saved or
+      // read after that is newer than what this read brings back.
+      const turn = st.turn = (st.turn || 0) + 1;
+      let seq = st.seq, at = st.build, version = at.version, shown = st.data;
+      const still = () => st.turn === turn && st.seq === seq && st.build === at && at.version === version;
       if (now.id) {
         const saved = await stored(o, now.id);
         if (!saved) return null;
@@ -1809,18 +1814,25 @@ export function mount(host, build, o) {
           (now.rows || []).forEach((r) => { if (!r._full && full.has(String(r._key))) r._full = full.get(String(r._key)); });
           // Saved again since it was opened, with nothing typed here: the page
           // shows what the question is about, not what it was.
-          if (now.version !== was && !st.saving && !st.reading && !root.contains(document.activeElement)) {
+          if (now.version !== was && still() && !st.saving && !st.reading && !root.contains(document.activeElement)) {
             letGo(); st.build = clone(now); st.did = st.base = st.offer = null; kept(); draw();
+            seq = st.seq; at = st.build; version = at.version; shown = st.data;
           }
         }
       }
       const saved = now.rows || [], out = await refresh(now, o, { draft: st.draft });
       if (pairedByPlace(now)) now.rows = saved;
       // What moved since is shown beside the answer, never the old figure. A
-      // read that failed takes nothing off the page, nor a row being typed in.
-      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), read = Object.keys(out.data);
-      if (read.every((k) => !out.data[k].error) && read.some((k) => !same(out.data[k], (st.data || {})[k]))) { st.data = out.data; showFigures(); }
-      if (!out.gridError && !st.dirty && !st.wait && !st.saving && !st.reading && !root.contains(document.activeElement) && !same(now.rows, st.build.rows)) { st.build.rows = clone(now.rows); draw(); }
+      // read that failed leaves its own figure as it was, and says so.
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      if (st.turn === turn && st.data === shown && same(now.spec.sources, st.build.spec.sources)) {
+        const had = st.data || {}, failed = Object.keys(out.data).filter((k) => out.data[k].error);
+        const next = { ...out.data, ...Object.fromEntries(failed.filter((k) => had[k]).map((k) => [k, had[k]])) };
+        if (Object.keys(next).some((k) => !same(next[k], had[k]))) { st.data = next; showFigures(); }
+        const old = now.spec.blocks.filter((b) => CHART[b.type] && failed.includes(b.source) && (had[b.source] || {}).rows).map((b) => b.title).filter(Boolean);
+        if (old.length) say(old.join(', ') + ' could not be read just now and may be out of date.', 'warn');
+      }
+      if (still() && now.version === version && !out.gridError && !st.dirty && !st.wait && !st.saving && !st.reading && !root.contains(document.activeElement) && !same(now.rows, st.build.rows)) { st.build.rows = clone(now.rows); draw(); }
       return { build: now, asSaved: pairedByPlace(now) || fromApp(now), data: out.data, gridError: out.gridError };
     },
     schedule() { st.panel = 'schedule'; draw(); } };

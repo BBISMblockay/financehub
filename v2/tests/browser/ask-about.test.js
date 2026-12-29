@@ -69,10 +69,18 @@ const MUTATIONS = {
   // A figure of the tracker's rows goes as if it could not be read.
   figureslost: ['/ask-about.mjs', "      if (x.view && ['kpi'", "      if (false && ['kpi'"],
   // The answer has the new figure and the build beside it the old one.
-  oldbeside: ['/silo-builds.mjs', '{ st.data = out.data; showFigures(); }', '{}'],
+  oldbeside: ['/silo-builds.mjs', '{ st.data = next; showFigures(); }', '{}'],
   oldrowbeside: ['/silo-builds.mjs', '{ st.build.rows = clone(now.rows); draw(); }', '{}'],
   // A read that failed takes the figures off the page.
-  failedshown: ['/silo-builds.mjs', "read.every((k) => !out.data[k].error) && ", ''],
+  failedshown: ['/silo-builds.mjs', '...Object.fromEntries(failed.filter((k) => had[k]).map((k) => [k, had[k]]))', ''],
+  // One source that failed keeps every other figure old.
+  onefailsall: ['/silo-builds.mjs', 'if (Object.keys(next).some((k) => !same(next[k], had[k])))', 'if (!failed.length && Object.keys(next).some((k) => !same(next[k], had[k])))'],
+  // It is left old without a word.
+  oldunsaid: ['/silo-builds.mjs', 'if (old.length) say(', 'if (false) say('],
+  // A slow read lays its older rows over a note typed and saved meanwhile.
+  slowread: ['/silo-builds.mjs', 'if (still() && now.version === version && !out.gridError', 'if (!out.gridError'],
+  // A slow read's figure stands over a later one's.
+  slowfigure: ['/silo-builds.mjs', 'if (st.turn === turn && st.data === shown && same(', 'if (same('],
   // Money that moved reads as a bare number.
   baremoney: ['/today-canvas.js', 'm.money && !isNaN(Number(v))', 'false'],
   // A price is added up.
@@ -300,6 +308,44 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     await ask(bl, 'still?'); await bl.waitForTimeout(1500);
     R.has(await total(), '$3,851', 'a read that failed leaves what is there');
     await bl.close();
+
+    R.test('a slow read for a question never undoes a note, nor a later figure; one failed source holds back only itself', async () => {});
+    const NOTED = JSON.parse(JSON.stringify(BILLS)); NOTED.spec.blocks[1].columns.push({ name: 'Notes', type: 'text' });
+    NOTED.spec.sources.push({ id: 'R2', kind: 'sql', sql: 'select ORDERS from sales' }); NOTED.spec.blocks.unshift({ type: 'kpi', title: 'Orders', source: 'R2', value: 'orders' });
+    const slow = { ...RPC, chat_run_readonly_query: (args) => {
+      const q = String(args && args.query);
+      if (/ORDERS/.test(q)) return window.__ORDERS_DOWN__ ? { __error: { message: 'canceling statement', code: '57014' } } : [{ orders: window.__ORDERS__ || 41 }];
+      if (!/BILLS/.test(q)) return [];
+      const rows = [{ bill_id: 'x1', vendor: 'Harbor', amount_due: 1250 }, { bill_id: 'x2', vendor: 'Slate', amount_due: window.__SLATE__ || 2310.7 }], ms = window.__SLOW__; window.__SLOW__ = 0;
+      return ms ? { __delay: ms, rows } : rows;
+    } };
+    const nt = await suite.open(CANVAS, { ...TABLES(), silo_builds: [NOTED] }, { ...opts(), rpc: slow });
+    await nt.evaluate(() => { window.__SAVES__ = []; window.__FIXTURE_UPDATE_ONE__ = (t, patch, filters) => {
+      if (t !== 'silo_builds') return undefined;
+      const rows = window.__FIXTURE_TABLES__.silo_builds, at = filters.find((f) => f.col === 'version'); if (at && at.val !== rows[0].version) return null;
+      rows[0] = { ...rows[0], ...JSON.parse(JSON.stringify(patch)), version: rows[0].version + 1 }; window.__SAVES__.push(rows[0].rows); return rows[0];
+    }; });
+    await ask(nt, 'open open bills'); await until(nt, () => document.querySelectorAll('[data-silo-build] input[data-ask-row]').length === 2 && !!document.querySelector('[data-build-figures] canvas')); await nt.waitForTimeout(400);
+    const figures = () => nt.evaluate(() => { const box = document.querySelector('[data-build-figures]'), chart = window.echarts.getInstanceByDom(box.querySelector('canvas').closest('[_echarts_instance_]'));
+      return box.innerText + ' total $' + chart.getOption().series[0].data.reduce((n, d) => n + Number(d && typeof d === 'object' ? [].concat(d.value).filter((x) => !isNaN(Number(x))).at(-1) : d), 0).toLocaleString('en-US'); }), note = (id) => nt.locator(`[data-build-grid] tr:has(input[data-ask-row="${id}"]) [aria-label="Notes"]`).first();
+    const saves = (n) => until(nt, (want) => window.__SAVES__.length >= want, n);
+    await nt.evaluate(() => { window.__SLOW__ = 3500; window.__SLATE__ = 2519.3; });
+    await ask(nt, 'what is the total?');
+    await note('x2').fill('Call them'); await nt.focus('.tc-cmd input[name="q"]'); await saves(1); await nt.waitForTimeout(300);
+    R.eq((await calls(nt)).length, 0, 'the read is still out when the note is saved');
+    await answered(nt, 1); await nt.waitForTimeout(400);
+    R.eq(await note('x2').inputValue(), 'Call them', 'the note stays on the page'); R.has(await figures(), '$3,769.3', 'and the figure is the answer\'s');
+    await note('x1').fill('Paid by card'); await nt.focus('.tc-cmd input[name="q"]'); await saves(2);
+    R.eq(await nt.evaluate(() => window.__SAVES__.at(-1).map((r) => r.Notes || '').sort()), ['Call them', 'Paid by card'], 'and the next save keeps both');
+    await nt.evaluate(() => { window.__ORDERS_DOWN__ = true; window.__SLATE__ = 2600.5; });
+    await ask(nt, 'and now?'); await answered(nt, 2); await nt.waitForTimeout(400);
+    R.has(await figures(), '$3,850.5', 'the source that was read is drawn'); R.has(await figures(), '41', 'the one that was not keeps its figure');
+    R.has(await nt.$eval('#status', (e) => e.innerText), 'Orders could not be read just now', 'and says so');
+    await nt.evaluate(() => { window.__ORDERS_DOWN__ = false; window.__SLOW__ = 2500; window.__SLATE__ = 2700; });
+    await ask(nt, 'slow one?'); await nt.waitForTimeout(300); await nt.evaluate(() => { window.__SLATE__ = 2800; });
+    await ask(nt, 'quick one?'); await nt.waitForTimeout(3500);
+    R.has(await figures(), '$4,050', 'the later question\'s figure stays');
+    await nt.close();
 
     R.test('names: which row is which', async () => {});
     const m = await suite.open(CANVAS, TABLES(), opts());
