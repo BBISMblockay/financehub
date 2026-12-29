@@ -70,7 +70,7 @@ const MUTATIONS = {
   figureslost: ['/ask-about.mjs', "      if (x.view && ['kpi'", "      if (false && ['kpi'"],
   // The answer has the new figure and the build beside it the old one.
   oldbeside: ['/silo-builds.mjs', '{ st.data = next; showFigures(); }', '{}'],
-  oldrowbeside: ['/silo-builds.mjs', '{ st.build.rows = rows; draw(); }', '{}'],
+  oldrowbeside: ['/silo-builds.mjs', '{ st.build.rows = rows; if (figures) figures.tiles.rows(st.build); drawRows(); }', '{}'],
   // A read that failed takes the figures off the page.
   failedshown: ['/silo-builds.mjs', '...Object.fromEntries(failed.filter((k) => had[k]).map((k) => [k, had[k]]))', ''],
   // One source that failed keeps every other figure old.
@@ -86,7 +86,11 @@ const MUTATIONS = {
   // Saved again since it was opened, the page stops being shown what moved.
   newerold: ['/silo-builds.mjs', 'const letGo = () => { st.turn = null;', 'const letGo = () => { st.turn = st.asking = null;'],
   // Rows known by their place go back to what was last saved.
-  placeold: ['/silo-builds.mjs', 'clone(fresh).map(', 'clone(now.rows).map('],
+  placeold: ['/silo-builds.mjs', '!out.gridError && !byPlace && ', '!out.gridError && '],
+  // The rows of a version put back are read over.
+  restoredlost: ['/silo-builds.mjs', '!byPlace && !st.wait && ', '!byPlace && '],
+  // A change half typed goes with the redraw.
+  halftyped: ['/silo-builds.mjs', 'if (figures) figures.tiles.rows(st.build); drawRows(); }', 'draw(); }'],
   // An email opened while the question is read closes again.
   textlost: ['/silo-builds.mjs', '(full.has(String(r._key)) ? { ...r, _full: full.get(String(r._key)) } : r)', 'r'],
   // Rows that could not be read are left old without a word.
@@ -364,13 +368,32 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
 
     R.test('rows known only by their place stay as read when the build opened', async () => {});
     const PLACED = JSON.parse(JSON.stringify(BILLS)); delete PLACED.spec.blocks[1].key; PLACED.spec.blocks[1].columns.push({ name: 'Notes', type: 'text' });
-    PLACED.rows = [{ _key: '#1', _source: 'R1', Vendor: 'Harbor', Amount: 1100, Notes: '' }, { _key: '#2', _source: 'R1', Vendor: 'Slate', Amount: 2000, Notes: '' }];
+    PLACED.rows = [{ _key: '#0', _source: 'R1', Vendor: 'Harbor', Amount: 1100, Notes: '' }, { _key: '#1', _source: 'R1', Vendor: 'Slate', Amount: 2000, Notes: '' }];
     const pl = await suite.open(CANVAS, { ...TABLES(), silo_builds: [PLACED] }, { ...opts(), rpc: billed });
     const cells = () => pl.$eval('[data-build-grid] tbody', (e) => e.innerText + [...e.querySelectorAll('input')].map((i) => i.value).join(' '));
     await ask(pl, 'open open bills'); await until(pl, () => /2,310/.test((document.querySelector('[data-build-grid] tbody') || {}).innerText || ''));
     await ask(pl, 'what is the total?'); await answered(pl, 1); await pl.waitForTimeout(500);
     R.has(await cells(), '2,310', 'not what was last saved'); R.eq(/2,000/.test(await cells()), false);
     await pl.close();
+
+    R.test('a note stays on its row though the source changed its order; a version put back keeps its rows; a change half typed stays', async () => {});
+    const flips = { ...RPC, chat_run_readonly_query: (args) => { const rows = [{ bill_id: 'x1', vendor: 'Harbor', amount_due: 1250 }, { bill_id: 'x2', vendor: 'Slate', amount_due: window.__SLATE__ || 2310.7 }]; return /BILLS/.test(String(args && args.query)) ? (window.__FLIP__ ? rows.reverse() : rows) : []; } };
+    const NOTES = JSON.parse(JSON.stringify(PLACED)); NOTES.rows = [{ _key: '#0', _source: 'R1', Vendor: 'Harbor', Amount: 1250, Notes: 'Harbor note' }, { _key: '#1', _source: 'R1', Vendor: 'Slate', Amount: 2310.7, Notes: 'Slate note' }];
+    const fl = await suite.open(CANVAS, { ...TABLES(), silo_builds: [NOTES] }, { ...opts(), rpc: flips });
+    await ask(fl, 'open open bills'); await until(fl, () => /2,310/.test((document.querySelector('[data-build-grid] tbody') || {}).innerText || ''));
+    await fl.evaluate(() => { window.__FLIP__ = true; }); await ask(fl, 'what is the total?'); await answered(fl, 1); await fl.waitForTimeout(500);
+    R.eq(await fl.$$eval('[data-build-grid] tbody tr', (rows) => rows.map((r) => /Harbor|Slate/.exec(r.innerText)[0] + ': ' + r.querySelector('[aria-label="Notes"]').value)), ['Harbor: Harbor note', 'Slate: Slate note']);
+    await fl.close();
+    const KEYED = JSON.parse(JSON.stringify(BILLS)); KEYED.spec.blocks[1].columns.push({ name: 'Notes', type: 'text' });
+    const back = await suite.open(CANVAS, { ...TABLES(), silo_builds: [KEYED], silo_build_versions: [{ build_id: B1, version: 2, title: 'Open bills', spec: KEYED.spec, created_at: '2026-12-28T10:00:00Z', rows: [{ _key: 'gone', _source: 'R1', Vendor: 'Gone Co', Amount: 77, Notes: 'Owes us a credit' }] }] }, { ...opts(), rpc: flips });
+    await ask(back, 'open open bills'); await until(back, () => /2,310/.test((document.querySelector('[data-build-grid] tbody') || {}).innerText || '') && !!document.querySelector('[data-build-figures] canvas')); await back.waitForTimeout(300);
+    await back.fill('.sb-revise input', 'Add a due date'); await back.evaluate(() => { window.__SLATE__ = 2519.3; });
+    await ask(back, 'what is the total?'); await answered(back, 1); await until(back, () => /2,519/.test(document.querySelector('[data-build-grid] tbody').innerText));
+    R.eq(await back.inputValue('.sb-revise input'), 'Add a due date');
+    await back.click('[data-build-more]'); await back.click('[data-build-versions]'); await back.click('[data-version-restore="2"]'); await until(back, () => /Gone Co/.test((document.querySelector('[data-build-grid] tbody') || {}).innerText || '')); await back.waitForTimeout(400);
+    await ask(back, 'and now?'); await answered(back, 2); await back.waitForTimeout(500);
+    R.has(await back.$eval('[data-build-grid] tbody', (e) => e.innerText), 'Gone Co', 'the version put back keeps its rows');
+    await back.close();
 
     R.test('a question neither ends a fill under way nor closes an email opened meanwhile', async () => {});
     const MAIL = TRACKER(); MAIL.spec.sources.push({ id: 'R2', kind: 'sql', sql: 'select ORDERS from sales' }); MAIL.spec.blocks.unshift({ type: 'kpi', title: 'Orders', source: 'R2', value: 'orders' });

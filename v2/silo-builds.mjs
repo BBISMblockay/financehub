@@ -1815,13 +1815,14 @@ export function mount(host, build, o) {
           // Saved again since it was opened, with nothing typed here: the page
           // shows what the question is about, not what it was.
           if (now.version !== was && still() && !st.saving && !st.reading && !root.contains(document.activeElement)) {
-            letGo(); st.build = clone(now); st.did = st.base = st.offer = null; kept(); draw();
+            letGo(); st.build = clone(now); st.did = st.base = st.offer = null; kept();
+            const typed = root.querySelector('.sb-revise input').value; draw(); root.querySelector('.sb-revise input').value = typed;
             seq = st.seq; at = st.build; version = at.version; shown = st.data;
           }
         }
       }
       const saved = now.rows || [], out = await refresh(now, o, { draft: st.draft });
-      const fresh = now.rows || [], byPlace = pairedByPlace(now);
+      const byPlace = pairedByPlace(now);
       if (byPlace) now.rows = saved;
       // What moved since is shown beside the answer, never the old figure. A
       // read that failed leaves its own figure as it was, and says so.
@@ -1834,11 +1835,13 @@ export function mount(host, build, o) {
         if (out.gridError && (st.build.rows || []).length) old.push(grid().title || st.build.title);
         if (old.length) say(old.filter(Boolean).join(', ') + ' could not be read just now and may be out of date.', 'warn');
       }
-      if (still() && now.version === version && !out.gridError && !st.saving && !st.reading && !root.contains(document.activeElement)) {
+      // Rows known by their place could take another's note, and a change nobody
+      // has saved (a version put back) holds the rows it is of: both stay.
+      if (still() && now.version === version && !out.gridError && !byPlace && !st.wait && !st.saving && !st.reading && !root.contains(document.activeElement)) {
         // An email read in full meanwhile stays read.
         const full = new Map((st.build.rows || []).filter((r) => r._full).map((r) => [String(r._key), r._full]));
-        const rows = clone(fresh).map((r) => (full.has(String(r._key)) ? { ...r, _full: full.get(String(r._key)) } : r));
-        if (!same(rows, st.build.rows || [])) { st.build.rows = rows; draw(); }
+        const rows = clone(now.rows || []).map((r) => (full.has(String(r._key)) ? { ...r, _full: full.get(String(r._key)) } : r));
+        if (!same(rows, st.build.rows || [])) { st.build.rows = rows; if (figures) figures.tiles.rows(st.build); drawRows(); }
       }
       return { build: now, asSaved: byPlace || fromApp(now), data: out.data, gridError: out.gridError };
     },
