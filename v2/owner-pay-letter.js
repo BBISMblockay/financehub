@@ -38,8 +38,11 @@
     return first.length>2?nameCase(first):first;
   }
   function fullName(name) {
-    return String(name).trim().split(/\s+/).map((word,i)=>
-      (i===0 && word.length<=2) || /^(?:I{2,3}|IV|VI{0,3})[.,]?$/.test(word)?word:nameCase(word)).join(' ');
+    const words=String(name).trim().replace(/,\s*/g,', ').trim().split(/\s+/);
+    // The given name follows the comma when the surname is stored first.
+    const given=words.findIndex(word=>word.endsWith(','))+1;
+    return words.map((word,i)=>
+      (i===given && word.length<=2) || /^(?:I{2,3}|IV|VI{0,3})[.,]?$/.test(word)?word:nameCase(word)).join(' ');
   }
   function eligible(review, p) {
     return review?.can_export === true && typeof p?.name === 'string' && !!p.name.trim() &&
