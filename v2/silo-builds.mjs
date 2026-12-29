@@ -15,7 +15,8 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=8';
+import * as C from './silo-build-core.mjs?v=9';
+import { saidBy } from './record-links.mjs?v=1';
 import * as V from './silo-build-views.mjs?v=1';
 import * as R from './silo-reply-match.mjs?v=4';
 
@@ -511,6 +512,8 @@ export function laidOver(base, mine, now) {
       if (sameAsk && (row[n] ?? '') === '') { row[n] = m[n]; row._ai = { ...row._ai, [n]: m[n] }; }
     }
     if (sameAsk && m._full && !row._full) row._full = m._full;
+    // The record a person chose here, over what the row held when it was read.
+    if (!same(m._pick, w._pick)) { if (m._pick) row._pick = m._pick; else delete row._pick; }
     // A wait that ended or began here, unless the row's own changed there too.
     if (sameAsk && !same(m._due, w._due) && same(r._due, w._due)) for (const k of ['_due', '_miss']) { if (k in m) row[k] = m[k]; else delete row[k]; }
     return row;
@@ -540,7 +543,7 @@ export function sameDesign(a, b) {
 export function contextOf(build, mode, edited) {
   const { asks: _asks, words: _words, ...spec } = clone(build.spec);
   const instructions = Object.fromEntries(C.linesOf(build).filter((l) => l.text).map((l) => [l.key, l.text]));
-  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, _look, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
+  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, _look, _pick, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
 }
 
 /* What is stored. */
@@ -813,7 +816,7 @@ function drawSide(row, grid, ctl) {
   });
   if (dl.children.length) box.appendChild(dl);
   const read = ctl.reading(row);
-  if (cellsOnly) return box;
+  if (cellsOnly) { const l = ctl.links(row, null); if (l) box.appendChild(l); return box; }
   if (row._full) {
     const m = C.splitMessage(row._full, C.rowSender(row, grid.columns));
     const body = el('div', 'sb-side-text', m.body); body.setAttribute('data-row-full', ''); box.appendChild(body);
@@ -825,6 +828,7 @@ function drawSide(row, grid, ctl) {
     const p = el('p', 'sb-error', read || row._miss || 'Not read yet'); box.appendChild(p);
     const again = btn('Try again', 'bcn-btn--ghost', () => ctl.readRow(row._key)); again.setAttribute('data-row-again', ''); box.appendChild(again);
   }
+  const about = read !== 'now' && ctl.links(row, box.querySelector('[data-row-full]')); if (about) box.appendChild(about);
   return box;
 }
 
@@ -873,6 +877,9 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
   });
   const actions = grid.actions || [];
   const rows = build.rows || [];
+  // The bill or PO each email is about; an open row says it beside the table.
+  const about = open == null && ctl.about();
+  if (about) { const th = el('th', 'bcn-th-left rl-col', 'Record'); th.style.width = '150px'; hr.appendChild(th); }
   // The last column holds row actions and a manual row's remove: only drawn
   // when a row has one, so an empty or read-only grid has no blank column.
   const actCol = rows.length > 0 && (actions.length > 0 || (canEdit && rows.some((r) => r._manual)));
@@ -912,6 +919,11 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
       if (!ci && r._miss) { const m = el('span', 'bcn-pill sb-bad', r._miss); m.setAttribute('data-row-miss', ''); td.appendChild(m); }
       tr.appendChild(td);
     });
+    if (about) {
+      const td = el('td', 'rl-col'), x = about.get(String(r._key)); td.setAttribute('data-row-about', '');
+      if (x) td.appendChild(x.words ? el('span', 'bcn-mono', x.words) : el('span', 'bcn-pill', x.possible + ' possible'));
+      tr.appendChild(td);
+    }
     if (actCol) {
       const td = el('td', 'sb-td-act');
       actions.forEach((a) => {
@@ -1050,6 +1062,7 @@ export function mount(host, build, o) {
   if ((st.did && st.did.lines) || Object.keys(st.lines).length) st.panel = 'lines';
   if (build.id && !st.wait) st.saved = clone(st.build);
   const root = el('section', 'sb-build');
+  const records = o.records ? o.records() : null;
   root.setAttribute('data-silo-build', st.build.id || 'new');
   host.appendChild(root);
   const mine = () => !st.build.id || !st.build.created_by || st.build.created_by === o.userId;
@@ -1130,6 +1143,29 @@ export function mount(host, build, o) {
       if (row && !row._full && !row._miss) void ctl.readRow(key);
     },
     reading: (row) => st.reads[String(row._key)],
+    /** The bill or PO an email is about: only for rows read from a connected app. */
+    links(row, body) {
+      const g = grid();
+      if (!records || !fromApp(st.build) || row._manual) return null;
+      const key = String(row._key), now = () => (st.build.rows || []).find((r) => String(r._key) === key);
+      return records.panel(key, saidBy(row, g.columns).words, { text: body, edit: mine(), row: now, columns: () => grid().columns,
+        pick(type, id) {
+          const r = now(); if (!r) return;
+          const next = { ...r._pick }; if (id) next[type] = id; else delete next[type];
+          if (Object.keys(next).length) r._pick = next; else delete r._pick;
+          typedNow(false);
+        } });
+    },
+    about() {
+      if (!records || !fromApp(st.build)) return null;
+      const list = (st.build.rows || []).filter((r) => !r._manual).slice(0, 200), sig = JSON.stringify(list.map((r) => [r._key, (r._full || '').length, r._pick]));
+      if (st.aboutSig !== sig) {
+        st.aboutSig = sig;
+        // Where it cannot be read the table says nothing; the open row does.
+        records.all(list, grid().columns).catch(() => null).then((m) => { if (st.aboutSig !== sig) return; st.about = m; if (m && m.size && st.open == null && !root.contains(document.activeElement)) draw(); });
+      }
+      return st.about && st.about.size ? st.about : null;
+    },
     async readRow(key) {
       const k = String(key), g = grid(), src = g && st.build.spec.sources.find((s) => s.id === g.source);
       if (!src || !g.detail || st.reads[k] === 'now') return;
@@ -1325,6 +1361,7 @@ export function mount(host, build, o) {
     st.data = out.data; st.readError = out.gridError; st.reading = false;
     showFigures();
     if (st.build.id && JSON.stringify(st.build.rows || []) !== before) { st.dirty = true; st.seq++; }
+    st.aboutSig = null;
     const got = readWords(rows, out, st.build);
     st.checked = { at: new Date(), ...got };
     if (got.ok && st.build.id && st.build.created_by === o.userId && reads && reads === whatItReads(st.build)) { try { global().localStorage.setItem(checkedKey(st.build.id), JSON.stringify({ at: st.checked.at.toISOString(), reads })); } catch { /* this device keeps nothing */ } }
@@ -1751,6 +1788,7 @@ export function mount(host, build, o) {
       else if (b.type === 'notes') drawNotes(body, b, bi, ctl, canEdit);
       else if (b.type === 'what_if') drawWhatIf(body, b, bi, ctl);
     });
+    if (records && !root.querySelector('[data-row-links]') && st.open == null) records.left();
     wireGrid();
     const next = st.build.spec.next || [];
     const form = el('form', 'sb-revise');

@@ -1,0 +1,19 @@
+/* The bill or PO an email in a tracker is about (record-links.mjs). */
+.rl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--bcn-border); }
+.rl > .bcn-btn { justify-self: start; }
+.rl p { margin: 0; }
+.rl-why { font: 500 12px/1.4 var(--bcn-mono); color: var(--bcn-ink-3); }
+.rl-rec { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 10px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); min-width: 0; }
+.rl-rec b { overflow-wrap: anywhere; }
+.rl-facts { flex: 1 0 100%; color: var(--bcn-ink-2); font-family: var(--bcn-mono); font-size: 12px; }
+.rl-act { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.rl-act small { color: var(--bcn-ink-3); }
+.rl-open:empty { display: none; }
+.rl-open > .tc-row-detail { position: static; width: 100%; padding: 0; }
+.rl-find { display: flex; gap: 8px; }
+.rl-find .bcn-field { flex: 1; min-width: 0; }
+.rl-find + div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.sb-side-text mark { padding: 0 2px; border-radius: 3px; color: inherit; background: var(--bcn-accent-soft); font-weight: 600; }
+.sb-table th.rl-col { vertical-align: middle; }
+@media (max-width: 900px) { .rl-col { display: none; } }
+@media (max-width: 760px) { .rl .bcn-btn { min-height: 40px; } }
