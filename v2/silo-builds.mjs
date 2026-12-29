@@ -137,8 +137,8 @@ export function normalise(raw) {
   if (Array.isArray(raw.fill_blank)) out.fill_blank = raw.fill_blank.map(String).slice(0, C.COLUMNS_MAX);
   if (raw.edited) out.edited = Object.fromEntries(Object.entries(C.cleanWords(raw.edited)).map(([k, w]) => [k, w.t]));
   if (Array.isArray(raw.undone)) out.undone = raw.undone.filter((u) => u && C.LINES.some(([k]) => k === u.line)).map((u) => ({ line: u.line, why: str(u.why, 200) }));
-  // An answer that read and found nothing is not one that did not read.
-  if (raw.revision === 'revise' && Array.isArray(raw.rows)) out.read_rows = true;
+  // Reading and finding nothing is not the same as an answer that could not be read.
+  if (raw.revision === 'revise' && raw.rows_read === true && Array.isArray(raw.rows)) out.read_rows = true;
   if (raw.revision === 'revise' || raw.revision === 'fork') out.revision = raw.revision;
   return C.stampWords(out);
 }
@@ -791,13 +791,12 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open) {
   const scroll = el('div', 'sb-grid-scroll');
   const table = el('table', 'bcn-table sb-table');
   const thead = el('thead'); const hr = el('tr');
-  let wide = 0;
   grid.columns.forEach((c, i) => {
     const th = el('th', NUMERIC.has(c.type) ? null : 'bcn-th-left');
     th.setAttribute('data-col', c.name);
     // Room for what it holds: past that the table scrolls, it never squeezes.
     const w = NUMERIC.has(c.type) ? 104 : c.type === 'checkbox' ? 84 : c.type === 'choice' ? 124 : c.type === 'date' ? 138 : c.fill || !i ? 190 : 164;
-    th.style.width = w + 'px'; wide += w;
+    th.style.width = w + 'px';
     const way = grid.sort && grid.sort.column === c.name ? (grid.sort.dir === 'desc' ? 'descending' : 'ascending') : 'none';
     th.setAttribute('aria-sort', way);
     const arrow = way === 'none' ? '' : way === 'descending' ? ' ↓' : ' ↑';
@@ -816,8 +815,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open) {
   // The last column holds row actions and a manual row's remove: only drawn
   // when a row has one, so an empty or read-only grid has no blank column.
   const actCol = rows.length > 0 && (actions.length > 0 || (canEdit && rows.some((r) => r._manual)));
-  if (actCol) hr.appendChild(el('th', 'sb-th-act'));
-  table.style.minWidth = wide + (actCol ? 120 : 0) + 'px';
+  if (actCol) { const th = el('th', 'sb-th-act'); th.style.width = '120px'; hr.appendChild(th); }
   thead.appendChild(hr); table.appendChild(thead);
   const tb = el('tbody');
   const order = C.sortedIndexes(rows, grid.columns, grid.sort, (r) => settled(r, grid.columns));

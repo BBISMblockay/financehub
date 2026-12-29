@@ -9,7 +9,7 @@
 // over from the build being revised keeps the statement that build already
 // holds.
 import {
-  BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, cleanWords, LINES, LINE_MAX, detailText, newRow, rowsFromSource, findRows, pick,
+  BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, cleanWords, LINES, LINE_MAX, detailText, newRow, rowsFromSource, findRows, appResultRows, pick,
 } from '../_shared/silo-build-core.mjs';
 import { checkCalculation, calculationSchema, ARTIFACT_KINDS } from './canvas-tracker-lib.mjs';
 import { isDiagnosticSql } from './canvas-tiles-lib.mjs';
@@ -261,7 +261,7 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
 
   const blocks = [];
   let rows = null;
-  let removed = null;
+  let removed = null, read = false;
   let blanks = null;
   let kpis = 0;
   let gridSeen = false;
@@ -317,6 +317,9 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
         const by = keptKey(key, s, found, context);
         if (by) b.key = by;
         rows = rowsFromSource(found, { columns, key: by || null, source: s.id });
+        // What the read left behind may be offered for removal only where its
+        // answer is one a saved build would take: a wrong path finds none too.
+        try { appResultRows({ structured: s.structured }, rp || null, { columns, key: by || null }, { allowEmpty: true }); read = true; } catch { read = false; }
         // Where the build already has rows, which of these are new is known only there.
         if (!wasGrid) rows = rows.map((r) => newRow(r, columns, b.detail || null));
       } else if (!s) {
@@ -356,7 +359,7 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
   const said = cleanWords(input.instructions), edited = context?.edited || null;
   const undone = (Array.isArray(input.undone) ? input.undone : []).filter((u) => edited && Object.hasOwn(edited, u?.line));
   const spec = { ...(kind ? { kind } : {}), ...(Object.keys(said).length ? { words: said } : {}), sources, blocks, ...(next.length ? { next } : {}) };
-  return { title, spec, ...(rows ? { rows } : {}), ...(removed?.length ? { removed_rows: removed } : {}), ...(blanks?.length ? { fill_blank: blanks } : {}), ...(edited ? { edited } : {}), ...(undone.length ? { undone: undone.map((u) => ({ line: u.line, why: text(u.why, 200) })) } : {}), ...(scheduleOff ? { schedule: null } : scheduleOk ? { schedule: scheduleOk } : {}) };
+  return { title, spec, ...(rows ? { rows } : {}), ...(read ? { rows_read: true } : {}), ...(removed?.length ? { removed_rows: removed } : {}), ...(blanks?.length ? { fill_blank: blanks } : {}), ...(edited ? { edited } : {}), ...(undone.length ? { undone: undone.map((u) => ({ line: u.line, why: text(u.why, 200) })) } : {}), ...(scheduleOff ? { schedule: null } : scheduleOk ? { schedule: scheduleOk } : {}) };
 }
 
 export function buildToolResult(build, leftOut = [], mayRetry = true) {

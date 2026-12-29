@@ -3267,17 +3267,18 @@
     var here = unsavedBuilds().filter(function (s) { return s.buildCtl.build.id === id; })[0];
     if (here) return resumeBuild(here);
     var was = S.opening && S.opening.id === id && S.opening.latest() ? S.opening : null;
-    var latest = isLatest(), opening = S.opening = { id: id, latest: latest, q: was ? was.q : '' };
+    var latest = isLatest(), opening = S.opening = { id: id, latest: latest, q: was ? was.q : [] };
     // What was typed meanwhile is about the build being opened: it goes to it
-    // once it is there, and back to the line if it does not come.
+    // as one change once it is there, and back to the line if it does not come.
     var typed = function (there) {
       if (S.opening !== opening) return;
       S.opening = null;
-      if (!opening.q) return;
-      if (there) { submitCanvasQuestion(opening.q); return; }
+      if (!opening.q.length) return;
+      var said = opening.q.map(function (x, i) { return i < opening.q.length - 1 && !/[.!?]$/.test(x) ? x + '.' : x; }).join(' ');
+      if (there) { submitCanvasQuestion(said); return; }
       var line = S.root.querySelector('.tc-cmd input');
-      if (line && !line.value) line.value = opening.q;
-      status('That build did not open, so this was not sent: “' + clip(opening.q, 60) + '”', 'warn', 6000);
+      if (line && !line.value) line.value = said;
+      status('That build did not open, so this was not sent: “' + clip(said, 60) + '”', 'warn', 6000);
     };
     void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).catch(function () { return null; }).then(function (m) {
       if (!latest() || !m) { if (latest()) status('That build could not be opened.', 'error'); typed(false); return; }
@@ -4383,7 +4384,7 @@
   }
 
   function submitCanvasQuestion(q, elsewhere) {
-    if (S.opening && S.opening.latest() && window.SiloBuilds.mayChange(q)) { S.opening.q = q; status('Opening the build first…', '', 1500); return; }
+    if (S.opening && S.opening.latest() && window.SiloBuilds.mayChange(q)) { if (S.opening.q.indexOf(q) < 0) S.opening.q.push(q); status('Opening the build first…', '', 1500); return; }
     var latest = isLatest();
     // A small ask over the board (sort it, move a date, open a record) changes
     // the board. Anything it does not know exactly goes to SILO as before.

@@ -5,10 +5,10 @@ A build could only be changed by asking for each change. It now carries what it 
 - `spec.words` holds the lines, versioned with the build; no migration. Each line remembers the part of the design it was written for (`of`), so a part changed another way (a heading, the schedule, a talked change) reads as what it is now, and the words never say one thing while the build does another. A build with none says what it does from its design.
 - What the person wrote is kept word for word. A line SILO could not do is named with the reason and not kept.
 - The purpose goes with every fill, on the page and on the schedule (`silo-build-fill.mjs`).
-- A list that adds rows keeps the ones a new read does not find, says how many and how many hold typing, and offers to take them out.
+- A list that adds rows keeps the ones a new read does not find, says how many and how many hold typing, and offers to take them out. Only a read whose answer was checked says so (`rows_read`): a wrong path or an unexpected answer keeps the rows and offers nothing.
 
 Found by Blake on the live tracker the same night, fixed here:
-- "Have SILO fill Action Item…" typed in the page's own line under an open tracker was sent as a new request and began a second tracker. It is now a change to the open one, and a line typed while a tracker is still opening waits for it.
+- "Have SILO fill Action Item…" typed in the page's own line under an open tracker was sent as a new request and began a second tracker. It is now a change to the open one, and what is typed while a tracker is still opening waits for it, all of it as one change.
 - A row SILO read with nothing in it to fill said "Filled on 0 of 1 row". It says "1 row read, nothing to fill in", apart from a row that could not be read.
 - With a row open beside a wide table, long addresses ran over the next column. Columns keep their room and the table scrolls. The email's preview is not repeated over its full text.
 

@@ -183,7 +183,8 @@ const MUTATIONS = {
   // Words whose change did not come back are gone.
   lineslost: ['/silo-builds.mjs', "lines: { ...(o.lines || {}) },", "lines: {},"],
   // Nine columns are squeezed beside an open row.
-  overlap: ['/silo-builds.mjs', "table.style.minWidth = wide", "table.style.minWidth = 0 * wide"],
+  overlap: ['/silo-builds.mjs', "th.style.width = w + 'px';", ""],
+  actsqueezed: ['/silo-builds.mjs', "th.style.width = '120px';", ""],
   // The email's preview is said again over its full text.
   saidtwice: ['/silo-builds.mjs', "!preview(row[c.name] ?? '') && ", ""],
   // A row with nothing in it to fill reads as a failure.
@@ -194,6 +195,10 @@ const MUTATIONS = {
   reasonlost: ['/today-canvas.js', "made.did && made.did.undone && made.did.undone.length ?", "false ?"],
   // What is typed while a tracker opens starts a new one.
   opentyped: ['/today-canvas.js', "if (S.opening && S.opening.latest() && window.SiloBuilds.mayChange(q)) {", "if (0) {"],
+  // A second change typed while it opens replaces the first.
+  typedlost: ['/today-canvas.js', "if (S.opening.q.indexOf(q) < 0) S.opening.q.push(q);", "S.opening.q = [q];"],
+  // An answer nobody could read counts as one that found nothing.
+  unreadable: ['/silo-builds.mjs', "raw.rows_read === true && ", ""],
   // What is told to SILO about the open tracker starts a new one.
   toldsilo: ['/silo-builds.mjs', ".trim().replace(TOLD, '$1')", ".trim()"],
   // The saved order is not drawn.
@@ -984,6 +989,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const field = (name, f, type = 'text') => ({ name, type, field: f });
     const WIDE = TRACK({ rows: [{ _key: 'w', _source: 'C1', Subject: 'test', 'Email content': 'It&#39;s a test -- Jo Longlastname', From: 'jo.averyveryverylongaddress@longcompanyname.example.com', Received: '2026-12-28T23:53:59Z', 'Open in Gmail': 'https://mail.google.com/mail/#all/x', 'Action Item': '', Due: '', Status: 'New', Notes: '',
       _full: "It's a test\n--\nJo Longlastname\njo.averyveryverylongaddress@longcompanyname.example.com" }] });
+    WIDE.rows.push({ _key: 'm', _manual: true, Subject: 'typed' });
     WIDE.spec.blocks[0].columns = [field('Subject', 'subject'), field('Email content', 'snippet'), field('From', 'from'), field('Received', 'date'), field('Open in Gmail', 'url'), ...FILLCOLS.slice(1), { name: 'Notes', type: 'text' }].slice(0, 9);
     tk = await openTrack(WIDE, { body: {} });
     await tk.click('[data-row-open]');
@@ -995,7 +1001,9 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
         return [...r.getClientRects()].some((q) => q.width && q.right > box.right + 7); }).map((c) => c.textContent.slice(0, 20))), [], 'at ' + width);
       R.ok('and each column has room for its words at ' + width, await tk.$$eval('[data-build-grid] th', (all) => all.every((c) => c.getBoundingClientRect().width >= 120)));
     }
-    R.eq([await tk.$$eval('.sb-side dt', (es) => es.map((e) => e.textContent)), await text(tk, '[data-row-full]'), await text(tk, '.sb-grid-head .bcn-pill, [data-build-grid] .bcn-card-header .bcn-pill')], [['From', 'Received', 'Open in Gmail'], "It's a test", '1 row']);
+    R.eq([await tk.$$eval('.sb-side dt', (es) => es.map((e) => e.textContent)), await text(tk, '[data-row-full]'), await text(tk, '.sb-grid-head .bcn-pill, [data-build-grid] .bcn-card-header .bcn-pill')], [['From', 'Received', 'Open in Gmail'], "It's a test", '2 rows']);
+    await tk.setViewportSize({ width: 1440, height: 900 }); await tk.click('tr[data-row="m"] .sb-x');
+    R.eq(await text(tk, '[data-build-grid] .bcn-card-header .bcn-pill, .sb-grid-head .bcn-pill'), '1 row', 'one row is one row');
     await tk.close();
 
     R.test('a change that takes out a column says what typed words go; Discard brings all of it back', async () => {});
@@ -1112,7 +1120,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
 
     // ── The build in its owner's own words ──────────────────────────────
     const line = (p, k) => p.inputValue('[data-build-line="' + k + '"]');
-    const LINED = (over) => ({ body: { answer: 'Here is the build with your change.', queries_run: [], canvas_build: { title: 'Email tracker', revision: 'revise', build_id: 'b-5', build_version: 3,
+    const LINED = (over) => ({ body: { answer: 'Here is the build with your change.', queries_run: [], canvas_build: { title: 'Email tracker', revision: 'revise', build_id: 'b-5', build_version: 3, rows_read: true,
       spec: { kind: 'tracker', sources: [GMAIL], blocks: TRACK().spec.blocks }, ...over } } });
 
     R.test('Instructions are closed until pressed, say what the build does, and cost nothing to read', async () => {});
@@ -1184,14 +1192,16 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await tk.close();
 
     /** A tracker on the list whose own read takes a while, pressed. */
-    const openSlow = async (rows, ms = 1200) => {
+    const openSlow = async (rows, ms = 3000) => {
       const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [TRACK()] }, { cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-action-run': { body: {} }, 'silo-chat': LINED({ title: 'Email tracker 2' }) } });
       await p.getByRole('button', { name: 'Workflows', exact: true }).click(); await p.getByRole('button', { name: 'Boards', exact: true }).click();
       await p.getByRole('button', { name: 'Email tracker', exact: true }).waitFor();
       await p.evaluate(([r, d]) => { window.__FIXTURE_TABLES__.silo_builds = []; window.__FIXTURE_RPC__.silo_builds_shared = () => ({ __delay: d, rows: r }); }, [rows, ms]);
       await p.getByRole('button', { name: 'Email tracker', exact: true }).click();
-      // The list gives its button the focus back as it closes.
-      await until(p, () => /Workflows/.test(document.activeElement.textContent + document.activeElement.getAttribute('aria-label')));
+      // The list gives its button the focus back as it closes, twice: by the
+      // dialog and then by its close event.
+      await until(p, () => !document.querySelector('dialog[open]') && /Workflows/.test(document.activeElement.textContent + document.activeElement.getAttribute('aria-label')));
+      await p.waitForTimeout(200);
       return p;
     };
     const HAVE = 'Have SILO fill Action Item from each email, and start Status as New.';
@@ -1201,6 +1211,19 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq((await edges(tk, 'silo-chat')).length, 0, 'nothing is sent before the tracker is there');
     await until(tk, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat'));
     R.eq((await edges(tk, 'silo-chat')).map((b) => JSON.stringify(b).includes('"id":"b-5"')), [true]);
+    await tk.close();
+
+    R.test('two changes typed while it opens both go, as one; where it does not open both come back', async () => {});
+    const BOTH = HAVE + ' add a due date column';
+    tk = await openSlow([TRACK()]);
+    await askIt(tk, HAVE); await askIt(tk, 'add a due date column');
+    await until(tk, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat'));
+    R.eq((await edges(tk, 'silo-chat')).map((b) => [JSON.stringify(b).includes('"id":"b-5"'), JSON.stringify(b).includes(BOTH)]), [[true, true]]);
+    await tk.close();
+    tk = await openSlow([]);
+    await askIt(tk, HAVE); await askIt(tk, 'add a due date column');
+    await until(tk, () => /not sent/.test(document.getElementById('status').textContent));
+    R.eq([(await edges(tk, 'silo-chat')).length, await tk.inputValue('.tc-cmd input')], [0, BOTH]);
     await tk.close();
 
     R.test('a tracker that does not open gives the words back unsent', async () => {});
@@ -1224,10 +1247,10 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq([await line(tk, 'runs'), await tk.locator('[data-build-discard-change]').count(), /Nothing changed/.test(await tk.locator('[data-ask="done"]').innerText())], ['every minute', 0, false]);
     await tk.close();
 
-    R.test('a new read that finds nothing still says which rows it left behind; no read says nothing of them', async () => {});
-    for (const [rows, want] of [[[], '3 rows not in what it reads now, 2 with your typing'], [undefined, null]]) {
+    R.test('a new read that finds nothing still says which rows it left behind; no read, or one that could not be read, says nothing of them', async () => {});
+    for (const [rows, want, rows_read = true] of [[[], '3 rows not in what it reads now, 2 with your typing'], [undefined, null], [[], null, false]]) {
       const was = TRACK({ schedule: { cadence: 'daily', at: '07:00', mode: 'append' } }); was.rows[0].Status = ''; was.rows[0].Due = '';
-      tk = await openTrack(was, { body: {} }, LINED({ spec: { kind: 'tracker', sources: [DANA], blocks: TRACK().spec.blocks }, rows }));
+      tk = await openTrack(was, { body: {} }, LINED({ spec: { kind: 'tracker', sources: [DANA], blocks: TRACK().spec.blocks }, rows, rows_read }));
       await askIt(tk, 'change this tracker to read from dana');
       await until(tk, () => !!document.querySelector('[data-build-discard-change]'));
       R.eq(await tk.locator('[data-change-unmatched]').count() ? await text(tk, '[data-change-unmatched]') : null, want);

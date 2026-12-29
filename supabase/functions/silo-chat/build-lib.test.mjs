@@ -213,3 +213,14 @@ test('the person\'s own instructions: sent as the change, kept out of the design
   const fresh = cleanBuild({ ...input, blocks: [{ type: 'grid', columns: [{ name: 'Step' }] }] }, {});
   assert.deepEqual([fresh.edited, fresh.undone, fresh.schedule], [undefined, undefined, undefined]);
 });
+
+test('only a read that answered as expected says so: an empty list does, a missing or wrong path does not', () => {
+  const grid = (path) => ({ title: 'Mail', blocks: [{ type: 'grid', source: 'C1', key: 'id', ...(path ? { rows_path: path } : {}), columns: [{ name: 'Subject', field: 'subject' }] }] });
+  const of = (structured, path) => { const b = cleanBuild(grid(path), { appReads: [{ ...gmail, structured }] }); return [b.rows.length, b.rows_read === true]; };
+  assert.deepEqual(of(gmail.structured, 'threads'), [2, true]);
+  assert.deepEqual(of({ threads: [] }, 'threads'), [0, true]);
+  assert.deepEqual(of({}, null), [0, true], 'Gmail says no matches with {}');
+  assert.deepEqual(of({ messages: [{ id: 'm1', subject: 'x' }] }, 'threads'), [0, false]);
+  assert.deepEqual(of({ error: 'try later' }, null), [0, false]);
+  assert.deepEqual(of({ threads: [{ id: 't1', title: 'x' }] }, 'threads'), [1, false], 'rows without the fields asked for');
+});
