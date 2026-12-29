@@ -261,7 +261,7 @@ test('an unmarked signature folds only when it is the sender\'s own', () => {
     ['Please send the invoice to jo@shop.co', own],
     [me, own],
     ['\n' + me, own],
-  ]) assert.deepEqual(cut(t, a), [t, '']);
+  ]) assert.deepEqual(cut(t, a), [t.trim(), '']);
   // A request on the line above is never taken for a name.
   assert.deepEqual(cut('Hi,\nPlease pay invoice 1042\njo@shop.co'), ['Hi,\nPlease pay invoice 1042', 'jo@shop.co']);
 });
