@@ -420,6 +420,9 @@ on:
       - 'supabase/functions/silo-build-run/**'
       - 'supabase/functions/_shared/silo-build-core.mjs'
       - 'v2/silo-build-core.mjs'
+      - 'scripts/tests/silo-build-views.test.mjs'
+      - 'supabase/functions/_shared/silo-build-views.mjs'
+      - 'v2/silo-build-views.mjs'
       - 'scripts/tests/silo-reply-match.test.mjs'
       - 'supabase/functions/_shared/silo-reply-match.mjs'
       - 'v2/silo-reply-match.mjs'
@@ -4572,6 +4575,15 @@ jobs:
           done
           node --test scripts/tests/silo-build-core.test.mjs
           node --test scripts/tests/silo-reply-match.test.mjs
+          node --test scripts/tests/silo-build-views.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-build-views.test.mjs','utf8');console.log([...s.split('const MUTS = {')[1].split('\n};')[0].matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the views suite"; exit 1; fi
+          for m in $names; do
+            out="$(SILO_BUILD_VIEWS_MUTATION="$m" node --test scripts/tests/silo-build-views.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then echo "::error::mutation $m did not fail the views suite"; exit 1; fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then echo "::error::mutation $m no longer matches the source"; exit 1; fi
+            echo "$m failed the views suite, as it must"
+          done
           node --test scripts/tests/silo-build-runner.test.mjs
           names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-build-runner.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
           for m in $names; do

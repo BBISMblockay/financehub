@@ -15,7 +15,8 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=7';
+import * as C from './silo-build-core.mjs?v=8';
+import * as V from './silo-build-views.mjs?v=1';
 import * as R from './silo-reply-match.mjs?v=3';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
@@ -96,6 +97,8 @@ const clone = (v) => JSON.parse(JSON.stringify(v));
 
 /* ------------------------------------------------------------ the model */
 
+/** A block of a kind this page does not know yet. */
+const newer = (b) => typeof b.type === 'string' && !!b.type && b.type.length <= 40 && !C.BLOCK_TYPES.includes(b.type);
 /* A build as the page holds it, from the answer or a saved row. What does not
  * fit the shape is left out, never guessed: a block whose source is not one of
  * the build's own is not drawn. */
@@ -108,8 +111,19 @@ export function normalise(raw) {
      (s.kind === 'app' && typeof s.connection === 'string' && typeof s.tool === 'string'))).slice(0, 12);
   const ids = new Set(sources.map((s) => s.id));
   let grid = false;
-  const blocks = spec.blocks.filter((b) => {
-    if (!b || typeof b !== 'object' || !C.BLOCK_TYPES.includes(b.type)) return false;
+  // The tracker's columns, which a block made from its rows has to stand on.
+  const cols = ((spec.blocks.find((b) => b && b.type === 'grid' && Array.isArray(b.columns)) || {}).columns || []).map(C.cleanColumn).filter(Boolean).slice(0, C.COLUMNS_MAX);
+  const blocks = V.withIds(spec.blocks.filter((b) => {
+    if (!b || typeof b !== 'object') return false;
+    // Made by a newer page than this one: kept as it is, so a save here never loses it.
+    if (!C.BLOCK_TYPES.includes(b.type)) return newer(b);
+    if (b.view || b.type === 'cards') {
+      const made = V.cleanView(b, cols, b.type);
+      if (!made.view) return false;
+      b.view = made.view; if (made.show) b.show = made.show;
+      delete b.source;
+      return true;
+    }
     if (CHART[b.type]) return ids.has(b.source) && sources.find((s) => s.id === b.source).kind === 'sql';
     if (b.type === 'grid') {
       if (grid || !Array.isArray(b.columns) || (b.source && !ids.has(b.source))) return false;
@@ -122,8 +136,8 @@ export function normalise(raw) {
     if (b.type === 'notes') return typeof b.text === 'string';
     if (b.type === 'what_if') return !!(b.calculation && global().SiloBeaconTrackers?.cleanCalculation?.(b.calculation));
     return false;
-  }).slice(0, 12);
-  if (!blocks.length) return null;
+  }).slice(0, 12).filter((b, i, all) => !b.view || all.some((x) => x.type === 'grid')));
+  if (!blocks.some((b) => !newer(b))) return null;
   const out = {
     title: raw.title.trim().slice(0, 100),
     spec: { ...(typeof spec.kind === 'string' ? { kind: spec.kind } : {}), ...askIds(spec.asks), ...(Object.keys(C.cleanWords(spec.words)).length ? { words: C.cleanWords(spec.words) } : {}), sources, blocks,
@@ -176,9 +190,11 @@ export async function reopened(o, made, requestId) {
   if ((made.removed_rows || []).length || written || !Number.isInteger(made.build_version)) return { moved: base };
   const v = await o.db.from('silo_build_versions').select('version, title, spec').eq('build_id', base.id).gte('version', made.build_version).limit(50);
   if (v.error) throw new Error(v.error.message);
-  const same = (x) => x.title === base.title && JSON.stringify(sorted(x.spec)) === JSON.stringify(sorted(r.data.spec));
+  const same = (x) => x.title === base.title && shapeOf(x.spec) === shapeOf(r.data.spec);
   return (v.data || []).length < 50 && (v.data || []).every(same) ? { base } : { moved: base };
 }
+/* A version kept before blocks had ids is the same design as one with them. */
+const shapeOf = (spec) => JSON.stringify(sorted({ ...spec, blocks: Array.isArray(spec && spec.blocks) ? V.withIds(spec.blocks.filter((b) => b && typeof b === 'object')) : [] }));
 function global() { return typeof window !== 'undefined' ? window : globalThis; }
 
 /* An answer from before builds (dashboard tiles), as a build. */
@@ -308,6 +324,9 @@ export function applyRevision(base, result, mode) {
   const gone = [...new Set([...((mode !== 'fork' && base && base.removed_rows) || []), ...(result.removed_rows || [])])];
   if (gone.length && base && mode !== 'fork') { out.removed_rows = gone; result = { ...result, removed_rows: gone }; }
   if (!base) return out;
+  // SILO did not see what this page cannot draw, so it was not asked to go.
+  for (const b of base.spec.blocks) if (newer(b) && !out.spec.blocks.some((x) => x.id === b.id && x.type === b.type)) out.spec.blocks.push(clone(b));
+  out.spec.blocks = V.withIds(out.spec.blocks);
   if (mode === 'fork') {
     for (const k of ['id', 'version', 'shared', 'created_by', 'last_run_at', 'last_run_outcome', 'last_run_note', 'last_run_added', 'updated_at', 'next_run_at']) delete out[k];
     if (base.id) out.forked_from = base.id;
@@ -397,7 +416,17 @@ export function whatChanged(base, made, names = new Map(), edited = {}, undone =
   const others = (x) => x.spec.blocks.filter((b) => b.type !== 'grid' || !(was && now));
   const label = (b) => b.title || b.type.replace(/_/g, ' ');
   const a = others(base), b = others(made);
-  const plus = b.filter((x) => !a.some((y) => y.type === x.type && label(y) === label(x))), minus = a.filter((x) => !b.some((y) => y.type === x.type && label(y) === label(x)));
+  // The same block is the one with its id; a build from before ids goes by its name.
+  const like = (x, y) => y.type === x.type && (y.id && y.id === x.id || label(y) === label(x));
+  const plus = b.filter((x) => !a.some((y) => like(x, y))), minus = a.filter((x) => !b.some((y) => like(x, y)));
+  for (const x of b) {
+    const y = a.find((n) => n.type === x.type && n.id && n.id === x.id);
+    if (!y) continue;
+    if (label(y) !== label(x)) said.push(label(y) + ' is now ' + label(x));
+    // A column's new name in a rule is not a change to what it counts.
+    const rule = (n) => JSON.stringify(sorted({ view: n.view || null, show: n.show || null }));
+    if (y.view && x.view && rule([...names].reduce((n, [was2, now2]) => V.renamed(n, was2, now2), y)) !== rule(x)) said.push(label(x) + ' counts differently');
+  }
   if (plus.length) said.push(listed(plus.slice(0, 3).map(label)) + ' added');
   if (minus.length) said.push(listed(minus.slice(0, 3).map(label)) + ' removed');
   if (base.title !== made.title) said.push('Renamed to ' + made.title);
@@ -420,9 +449,9 @@ export function whatChanged(base, made, names = new Map(), edited = {}, undone =
  * build's own shape, 'maybe' when it names one of its columns but could as well
  * be about the record, '' when it is a question like any other. */
 const CHANGE = /^(?:(?:please|can you|could you|now|also|and|then) )*(?:add|change|edit|update|revise|replace|remove|delete|drop|adjust|rename|set|include|make|put|move|sort|order|hide|turn|fill|split|group|show|start)\b/;
-const SHAPE = /\b(?:columns?|rows?|drop ?-?downs?|tracker|build|table|chart|header|checklist|fields?|on top|at the top)\b/;
+const SHAPE = /\b(?:columns?|rows?|drop ?-?downs?|tracker|build|table|charts?|cards?|figures?|header|checklist|fields?|on top|at the top)\b/;
 // "Make a tracker of open POs" may well be a new build.
-const ANOTHER = /\b(?:(?:make|show|start|set|put)\b.*\b(?:a|an|new|another) (?:(?!(?:this|the|to|in|on|of)\b)[\w-]+ ){0,3}(?:tracker|build|table|chart|checklist)|add (?:a|another) (?:new )?(?:tracker|build))\b/;
+const ANOTHER = /\b(?:(?:make|show|start|set|put)\b.*\b(?:a|an|new|another) (?:(?!(?:this|the|to|in|on|of)\b)[\w-]+ ){0,3}(?:tracker|build|table|chart|card|figure|checklist)|add (?:a|another) (?:new )?(?:tracker|build))\b/;
 // "Have SILO fill…" is told to SILO as much as "fill…" is.
 const TOLD = /^((?:(?:please|can you|could you|now|also|and|then) )*)(?:(?:have|get|let|make|tell|ask) silo (?:to )?|silo (?:should|can|could|to|must) )/;
 const plainly = (q) => String(q || '').toLowerCase().replace(/\s+/g, ' ').trim().replace(TOLD, '$1');
@@ -773,14 +802,17 @@ function drawSide(row, grid, ctl) {
   const x = btn('×', 'bcn-btn--ghost sb-x', () => ctl.openRow(null)); x.setAttribute('aria-label', 'Close'); x.setAttribute('data-side-close', '');
   head.appendChild(x); box.appendChild(head);
   const dl = el('dl');
+  // Only a build that reads its rows in full has more to show than their cells.
+  const cellsOnly = !grid.detail || row._manual;
   // The source's short preview is the start of the text below it.
   const plain = (v) => String(v).replace(/&#?\w+;/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''), full = plain(row._full || '');
   const preview = (v) => full && plain(v).length > 3 && full.startsWith(plain(v));
-  grid.columns.slice(1).filter((c) => c.field && !preview(row[c.name] ?? '') && !C.siloWrote(row, c.name) && row[c.name] !== '' && row[c.name] != null).slice(0, 6).forEach((c) => {
+  grid.columns.slice(1).filter((c) => (c.field || cellsOnly) && !preview(row[c.name] ?? '') && (cellsOnly || !C.siloWrote(row, c.name)) && row[c.name] !== '' && row[c.name] != null).slice(0, cellsOnly ? 12 : 6).forEach((c) => {
     const d = el('div'); d.append(el('dt', null, c.name)); const dd = el('dd'); dd.appendChild(cellInput(c, row[c.name], null, true, true)); d.appendChild(dd); dl.appendChild(d);
   });
   if (dl.children.length) box.appendChild(dl);
   const read = ctl.reading(row);
+  if (cellsOnly) return box;
   if (row._full) {
     const m = C.splitMessage(row._full, C.rowSender(row, grid.columns));
     const body = el('div', 'sb-side-text', m.body); body.setAttribute('data-row-full', ''); box.appendChild(body);
@@ -795,14 +827,18 @@ function drawSide(row, grid, ctl) {
   return box;
 }
 
-function drawGrid(host, build, ctl, canEdit, readError, editing, open) {
+function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
   const grid = build.spec.blocks.find((b) => b.type === 'grid');
   const card = el('section', 'bcn-card sb-grid');
   card.setAttribute('data-build-grid', '');
   const head = el('div', 'bcn-card-header sb-grid-head');
   head.appendChild(el('h3', null, grid.title || build.title));
   const side = el('div', 'sb-row');
-  side.appendChild(el('span', 'bcn-pill bcn-mono', rowsSaid((build.rows || []).length)));
+  if (filter) {
+    const x = btn(filter.label + ' ×', 'bcn-btn--ghost sv-filter', () => ctl.pick(null)); x.setAttribute('data-build-filter', ''); x.setAttribute('aria-label', 'Show every row, not only ' + filter.label);
+    side.appendChild(x);
+  }
+  side.appendChild(el('span', 'bcn-pill bcn-mono', (filter ? filter.keys.size + ' of ' : '') + rowsSaid((build.rows || []).length)));
   if (canEdit && grid.columns.length < C.COLUMNS_MAX) {
     const add = btn('+ Column', 'bcn-btn--ghost', () => ctl.addColumn());
     add.setAttribute('data-col-add', '');
@@ -842,7 +878,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open) {
   if (actCol) { const th = el('th', 'sb-th-act'); th.style.width = '120px'; hr.appendChild(th); }
   thead.appendChild(hr); table.appendChild(thead);
   const tb = el('tbody');
-  const order = C.sortedIndexes(rows, grid.columns, grid.sort, (r) => settled(r, grid.columns));
+  const order = C.sortedIndexes(rows, grid.columns, grid.sort, (r) => settled(r, grid.columns)).filter((i) => !filter || filter.keys.has(String(rows[i]._key)));
   order.slice(0, 500).forEach((ri) => {
     const r = rows[ri];
     const over = settled(r, grid.columns);
@@ -889,10 +925,10 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open) {
     td.colSpan = grid.columns.length; tr.appendChild(td); tb.appendChild(tr);
   }
   table.appendChild(tb); scroll.appendChild(table);
-  const shown = grid.detail && open != null && rows.find((r) => String(r._key) === open);
+  const shown = open != null && rows.find((r) => String(r._key) === open);
   if (shown) { const two = el('div', 'sb-grid-two'); two.append(scroll, drawSide(shown, grid, ctl)); card.appendChild(two); }
   else card.appendChild(scroll);
-  if (rows.length > 500) card.appendChild(el('p', 'sb-muted', 'First 500 of ' + rows.length));
+  if (order.length > 500) card.appendChild(el('p', 'sb-muted', 'First 500 of ' + order.length));
   if (canEdit) {
     const foot = el('div', 'bcn-card-foot');
     const add = btn('+ Row', 'bcn-btn--ghost', () => ctl.addRow());
@@ -900,6 +936,51 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open) {
     foot.appendChild(add); card.appendChild(foot);
   }
   host.appendChild(card);
+}
+
+/** A block made from the tracker's rows, as they are now: silo-build-views.mjs
+ *  figureOf, with how it reads. */
+export function figure(build, b) {
+  const cols = (build.spec.blocks.find((x) => x.type === 'grid') || {}).columns || [];
+  return { ...V.figureOf(b, build.rows || [], cols, { over: (r) => settled(r, cols) }), format: V.formatOf(b, cols) };
+}
+const CARDS_SHOWN = 24;
+/** A cell as its words alone, the way the table draws it. */
+const cellWords = (c, v) => { const n = cellInput(c, v, null, true, true); return n.textContent; };
+function drawCards(host, build, b, ctl, only, open) {
+  const grid = build.spec.blocks.find((x) => x.type === 'grid'), cols = grid.columns, at = (n) => cols.find((c) => c.name === n);
+  const over = (r) => settled(r, cols), keep = new Set(figure(build, b).keys), all = build.rows || [];
+  const rows = C.sortedIndexes(all, cols, grid.sort, over).map((i) => all[i]).filter((r) => keep.has(String(r._key)) && (!only || only.has(String(r._key))));
+  const card = el('section', 'bcn-card sv-cards'); card.setAttribute('data-build-cards', b.id);
+  const head = el('div', 'bcn-card-header sb-grid-head');
+  head.append(el('h3', null, b.title || 'Cards'), el('span', 'bcn-pill bcn-mono', String(rows.length)));
+  const list = el('div', 'sv-list');
+  for (const r of rows.slice(0, CARDS_SHOWN)) {
+    const x = el('button', 'sv-card' + (open === String(r._key) ? ' is-open' : '')); x.type = 'button';
+    x.setAttribute('data-card-row', String(r._key)); x.setAttribute('aria-expanded', String(open === String(r._key)));
+    x.append(el('b', null, cellWords(cols[0], r[cols[0].name])));
+    const facts = el('span', 'sv-facts');
+    for (const c of (b.show || []).map(at).filter(Boolean)) {
+      if ((r[c.name] ?? '') === '') continue;
+      const n = el('span', NUMERIC.has(c.type) || c.type === 'date' ? 'bcn-mono' : null, cellWords(c, r[c.name])); n.title = c.name;
+      if (!over(r) && pastDue(c.name, r[c.name])) n.classList.add('is-late');
+      facts.append(n);
+    }
+    if (facts.children.length) x.append(facts);
+    x.addEventListener('click', () => ctl.openRow(open === String(r._key) ? null : r._key));
+    list.append(x);
+  }
+  if (!rows.length) list.append(el('p', 'sb-muted', 'No rows'));
+  card.append(head, list);
+  if (rows.length > CARDS_SHOWN) card.append(el('p', 'sb-muted sv-more', (rows.length - CARDS_SHOWN) + ' more in the table'));
+  host.appendChild(card);
+}
+/** A block made on a newer page: it is there, and this page cannot draw it. */
+function drawNewer(host, b) {
+  const card = el('section', 'bcn-card'); card.setAttribute('data-build-newer', b.type);
+  const head = el('div', 'bcn-card-header');
+  head.append(el('h3', null, str(b.title, 80) || 'New block'), btn('Reload to see it', 'bcn-btn--ghost', () => global().location.reload()));
+  card.append(head); host.appendChild(card);
 }
 
 function drawChecklist(host, b, bi, ctl, canEdit) {
@@ -954,7 +1035,7 @@ function drawWhatIf(host, b, bi, ctl) {
 export function mount(host, build, o) {
   const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null, touched: false, problem: '', question: null, draft: o.changed === true,
     // `wait`: something here is only kept by Save. Without it, what is typed saves itself.
-    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, lines: { ...(o.lines || {}) }, more: false, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
+    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, pick: null, lines: { ...(o.lines || {}) }, more: false, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
   delete st.build.did; delete st.build.edited; delete st.build.undone;
   // A change made from the instructions is shown where it was written, and
   // words whose change did not come back are still there to try again.
@@ -976,7 +1057,34 @@ export function mount(host, build, o) {
     if (next) g.replies = next; else delete g.replies;
   }
 
+  /** Blocks made from the rows, after a column of theirs changed. */
+  function keepViews(next) {
+    const cols = grid().columns, lost = [];
+    st.build.spec.blocks = st.build.spec.blocks.flatMap((b) => {
+      if (!b.view) return [b];
+      const n = next(b), made = V.cleanView(n, cols, n.type);
+      if (!made.view) { lost.push(b.title || 'Cards'); return []; }
+      return [{ ...n, ...made }];
+    });
+    if (lost.length) { say(listed(lost) + ' stood on that column and went with it. Discard brings ' + (lost.length === 1 ? 'it' : 'them') + ' back.', 'error'); }
+    showFigures();
+  }
+  /** What the rows below are narrowed to: { label, keys }, or null. */
+  function filterNow() {
+    const p = st.pick, b = p && st.build.spec.blocks.find((x) => x.id === p.id && x.view);
+    const f = b && figure(st.build, b), keys = f && (p.value === null ? f.keys : f.groups.get(String(p.value)));
+    if (!keys) { st.pick = null; return null; }
+    const when = p.value !== null && b.view.per && readableTime(p.value);
+    return { label: b.title + (p.value === null ? '' : ': ' + (when || p.value)), keys: new Set(keys) };
+  }
+  /** Whether the rows are here for this reader: someone else's are not shared. */
+  const rowsHere = () => (st.build.rows || []).length > 0 || !st.reading && !st.readError && (mine() || !fromApp(st.build));
+
   const ctl = {
+    pick(id, value = null) {
+      st.pick = id === null || (st.pick && st.pick.id === id && st.pick.value === value) ? null : { id, value };
+      draw();
+    },
     setCell(key, name, v) {
       const g = grid(), row = (st.build.rows || []).find((x) => String(x._key) === String(key)); if (!row || row[name] === v) return;
       const over = settled(row, g.columns);
@@ -1017,7 +1125,7 @@ export function mount(host, build, o) {
     },
     addRow() {
       const g = grid(); const r = { _key: 'm' + Date.now().toString(36) + Math.floor(Math.random() * 1e4), _manual: true };
-      g.columns.forEach((c) => { r[c.name] = ''; });
+      g.columns.forEach((c) => { r[c.name] = ''; }); st.pick = null;
       st.build.rows = [...(st.build.rows || []), C.newRow(r, g.columns)]; typedNow(true);
     },
     removeRow(key) { st.build.rows = st.build.rows.filter((x) => String(x._key) !== String(key)); typedNow(true); },
@@ -1036,6 +1144,9 @@ export function mount(host, build, o) {
       if (g.sort && g.sort.column === was.name) g.sort.column = col.name;
       g.columns[i] = col;
       if (g.replies) keepReplies(g, was.name, col.name);
+      // What stands on this column goes by its new name (`from`, until below);
+      // where its new type cannot hold it up, it goes, and says so.
+      keepViews((b) => b);
       st.build.rows = C.reshapeRows(st.build.rows || [], g.columns);
       delete col.from; st.editing = null; touch();
     },
@@ -1043,6 +1154,7 @@ export function mount(host, build, o) {
       const g = grid(); if (g.columns.length <= 1) { say('A table keeps at least one column.', 'error'); return; }
       const [gone] = g.columns.splice(i, 1); if (g.sort && g.sort.column === gone.name) delete g.sort;
       if (g.replies) keepReplies(g);
+      keepViews((b) => (b.show && b.show.includes(gone.name) ? { ...b, show: b.show.filter((n) => n !== gone.name) } : b));
       st.build.rows = C.reshapeRows(st.build.rows || [], g.columns); st.editing = null; touch();
     },
     setItem(bi, i, done) { st.build.spec.blocks[bi].items[i].done = done; typedNow(true); },
@@ -1407,11 +1519,12 @@ export function mount(host, build, o) {
    *  read as this person. */
   function showFigures() {
     const B = global().SiloBoards;
-    if (!B || !st.build.spec.blocks.some((b) => CHART[b.type])) return;
+    if (!B || !st.build.spec.blocks.some((b) => CHART[b.type])) { if (figures) { figures.tiles.destroy(); figures.node.remove(); figures = null; } return; }
     if (!figures) {
       const node = el('div', 'sb-charts');
       node.setAttribute('data-build-figures', '');
-      figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look }) };
+      figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look,
+        figure: (b, block) => (rowsHere() ? figure(b, block) : null), onPick: (id, value) => ctl.pick(id, value) }) };
     }
     figures.tiles.show(clone(st.build), st.data).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });
   }
@@ -1422,7 +1535,18 @@ export function mount(host, build, o) {
   // header there swallowed that press (edit a cell, then Refresh: nothing).
   function markDirty() {
     st.dirty = st.touched = true; st.seq++;
+    if (figures) figures.tiles.rows(st.build);
+    freshCards();
     flagHead();
+  }
+  /** The cards as the rows are now, where a cell edit does not redraw the rest. */
+  function freshCards() {
+    for (const n of root.querySelectorAll('[data-build-cards]')) {
+      const b = st.build.spec.blocks.find((x) => x.id === n.getAttribute('data-build-cards')), filter = b && filterNow();
+      if (!b) continue;
+      const at = document.createDocumentFragment(); drawCards(at, st.build, b, ctl, filter && filter.keys, st.open);
+      n.replaceWith(at);
+    }
   }
   /** Not saved and nothing is about to save it. */
   const loose = () => st.dirty && (!itself() || !!st.problem);
@@ -1570,9 +1694,13 @@ export function mount(host, build, o) {
     for (const n of [...body.children]) if (!n.matches('[data-board-needs], .tc-tried')) n.remove();
     // The figures keep their node: a cell edit redraws the build around them.
     if (figures) body.appendChild(figures.node);
-    const canEdit = mine();
+    const canEdit = mine(), filter = filterNow();
+    if (figures) { figures.tiles.pick(st.pick); figures.tiles.rows(st.build); }
+    if (st.build.spec.blocks.some((b) => b.view) && !st.reading && !rowsHere()) { const p = el('p', 'sb-muted', 'Its figures need rows only its owner can see'); p.setAttribute('data-build-unshown', ''); body.appendChild(p); }
     st.build.spec.blocks.forEach((b, bi) => {
-      if (b.type === 'grid') drawGrid(body, st.build, ctl, canEdit, st.readError, st.editing, st.open);
+      if (b.type === 'grid') drawGrid(body, st.build, ctl, canEdit, st.readError, st.editing, st.open, filter);
+      else if (b.type === 'cards') { if (rowsHere()) drawCards(body, st.build, b, ctl, filter && filter.keys, st.open); }
+      else if (newer(b)) drawNewer(body, b);
       else if (b.type === 'checklist') drawChecklist(body, b, bi, ctl, canEdit);
       else if (b.type === 'notes') drawNotes(body, b, bi, ctl, canEdit);
       else if (b.type === 'what_if') drawWhatIf(body, b, bi, ctl);
@@ -1814,5 +1942,5 @@ export async function load(o, id) {
 }
 
 if (typeof window !== 'undefined') {
-  window.SiloBuilds = Object.freeze({ missedRun, runTrouble, normalise, fromTiles, fromAnswer, liveDates, cameFrom, reopened, changeOf, mayChange, sameBuild, sameDesign, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, whatChanged, laidOver, namedIn, pickNamed, findNamed, core: C });
+  window.SiloBuilds = Object.freeze({ missedRun, runTrouble, normalise, fromTiles, fromAnswer, liveDates, cameFrom, reopened, changeOf, mayChange, sameBuild, sameDesign, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, whatChanged, laidOver, figure, namedIn, pickNamed, findNamed, core: C });
 }

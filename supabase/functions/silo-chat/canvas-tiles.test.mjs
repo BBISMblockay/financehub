@@ -65,7 +65,7 @@ test('the tool and the rule never send the person elsewhere', () => {
 test('the Beacon canvas offers the build tool, not tiles; old tiles still render from an earlier chat', () => {
   const src = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
   assert.match(src, /const tilesOffered = isBeaconCanvas && !trackerRequest;/);
-  assert.match(src, /if \(tilesOffered && !actionMode\) requestTools\.push\(BUILD_TOOL\);/);
+  assert.match(src, /if \(tilesOffered && !actionMode\) requestTools\.push\(buildTool\);/);
   assert.doesNotMatch(src, /requestTools\.push\(TILES_TOOL\)/);
   assert.match(src, /canvasBuild \? \{ canvas_build:/);
   assert.match(src, /cleanBuild\(use\.input, \{ queryLog, queriesRun, appReads/);

@@ -16,7 +16,7 @@
 // `_look` which email a row's reply was last looked for by, and when.
 
 export const COLUMN_TYPES = ['text', 'money', 'number', 'percent', 'date', 'choice', 'person', 'checkbox', 'link', 'record'];
-export const BLOCK_TYPES = ['kpi', 'line', 'bars', 'table', 'grid', 'checklist', 'notes', 'what_if'];
+export const BLOCK_TYPES = ['kpi', 'line', 'bars', 'table', 'grid', 'cards', 'checklist', 'notes', 'what_if'];
 export const CADENCES = ['weekdays', 'daily', 'monday', 'month_first'];
 export const SCHEDULE_MODES = ['refresh', 'append'];
 export const ROWS_MAX = 2000;
@@ -540,7 +540,7 @@ export function partOf(build, line) {
   const g = gridIn(build), sources = (build.spec.sources || []), cols = (g && g.columns) || [];
   const part = {
     reads: () => sources.map((s) => s.kind === 'sql' ? { sql: s.sql } : { connection: s.connection, tool: s.tool, arguments: s.arguments || {} }).concat(g && g.replies ? [{ replies: g.replies }] : []),
-    shows: () => [(build.spec.blocks || []).filter((b) => b.type !== 'grid').map((b) => [b.type, b.title || '']), cols.map((c) => [c.name, c.type, c.options || null])],
+    shows: () => [(build.spec.blocks || []).filter((b) => b.type !== 'grid').map((b) => [b.type, b.title || '', ...(b.view ? [b.view, b.show || []] : [])]), cols.map((c) => [c.name, c.type, c.options || null])],
     writes: () => cols.filter((c) => c.fill).map((c) => [c.name, c.fill]),
     // A choice is sorted by where it stands in its list, so the list is part of the order.
     order: () => { const c = g && g.sort && cols.find((x) => x.name === g.sort.column); return c ? [g.sort, c.type, c.options || null] : null; },

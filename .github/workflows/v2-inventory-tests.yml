@@ -803,6 +803,27 @@ jobs:
           }
           export -f one
           printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+      - name: Figures, charts and cards are made from a tracker's own rows
+        if: matrix.part == 'builds'
+        run: node v2/tests/browser/silo-build-views.test.js
+      - name: The tracker view guards, removed, must break it
+        if: matrix.part == 'builds'
+        run: |
+          set -u
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/silo-build-views.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the tracker views suite"; exit 1; fi
+          one() {
+            out="$(SILO_BUILD_VIEWS_MUTATION="$1" node v2/tests/browser/silo-build-views.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $1 did not fail the tracker views suite -- the guard it removes is untested"; return 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
+            fi
+          }
+          export -f one
+          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
       - name: A saved dashboard opens on the canvas as itself
         if: matrix.part == 'findings'
         run: node v2/tests/browser/silo-boards.test.js
