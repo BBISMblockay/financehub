@@ -177,7 +177,8 @@
     .af-pl-act { text-align: right; white-space: nowrap; }
     .af-namebtn { font: inherit; font-weight: 600; color: var(--bcn-ink); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
     .af-namebtn:hover { color: var(--bcn-accent); text-decoration: underline; }
-    .af-progtag { border: 0; cursor: pointer; font: inherit; }
+    /* A pill at the pill's own size; a name longer than its place is cut there. */
+    .af-progtag { display: inline-block; max-width: 100%; border: 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
     .af-sub { font-size: 12px; color: var(--bcn-ink-3); }
     .af-grow { flex: 1; }
     .af-backrow { align-items: center; }
@@ -626,10 +627,14 @@
     .af-srow-txt { flex: 1; min-width: 0; }
     .af-srow-txt .af-muted, .af-srow-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .af-srow-act { flex: none; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; max-width: 62%; }
+    /* The programs wrap in their own space; the button stays beside them. */
+    .af-srow-act:has(> .af-chips-tog) { flex-wrap: nowrap; }
+    .af-srow-act > .af-chips-tog { min-width: 0; justify-content: flex-end; }
+    .af-srow-act > .bcn-btn { flex: none; }
     .af-srow-act .af-chip-tog { padding: 4px 10px; font-size: 12px; }
     .af-chip-has { cursor: default; }
     .af-ctile-prog { margin-top: 4px; }
-    @media (max-width: 700px) { .af-srow:has(.af-srow-act .af-chip-tog) { flex-wrap: wrap; } .af-srow-act { max-width: 100%; } .af-srow-act:has(.af-chip-tog) { flex: 1 0 100%; justify-content: flex-start; } }
+    @media (max-width: 700px) { .af-srow:has(.af-srow-act .af-chip-tog) { flex-wrap: wrap; } .af-srow-act { max-width: 100%; } .af-srow-act:has(.af-chip-tog) { flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-start; } .af-srow-act > .af-chips-tog { justify-content: flex-start; } }
     .af-share-store { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     .af-allprog { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 14px; }
     .af-allprog-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--bcn-border); }
@@ -1093,7 +1098,7 @@
     /* Posts from affiliates as a content view (20261125230000): bigger
        portrait tiles, the length on the picture, the numbers SILO measured,
        and Buy / Offer under each one. */
-    .af-studio .af-q--grid:has(.af-ctile-acts), .af-studio .af-q--grid:has(.af-ctile-nums) { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
+    .af-studio .af-q--grid:has(.af-ctile) { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
     .af-studio .af-q--grid .af-ctile-media { aspect-ratio: 4 / 5; }
     .af-studio .af-ctile-media { position: relative; overflow: hidden; }
     .af-studio .af-ctile-dur { position: absolute; right: 6px; bottom: 6px; padding: 1px 5px; border-radius: var(--bcn-radius); font-size: 10px; color: var(--bcn-surface); background: color-mix(in srgb, var(--bcn-ink) 72%, transparent); }
@@ -1104,6 +1109,10 @@
     .af-studio .af-ctile--row .af-ctile-media { width: 44px; height: 55px; aspect-ratio: auto; }
     .af-studio .af-ctile--row .af-ctile-play { width: 18px; height: 18px; font-size: 8px; }
     .af-studio .af-ctile--row .af-ctile-dur { display: none; }
+    .af-studio .af-ctile--row .af-ctile-media--none { font-family: var(--bcn-font); font-size: 8px; line-height: 1.2; }
+    .af-studio td .af-ctile-who { flex-wrap: nowrap; }
+    .af-studio .af-cdate { white-space: nowrap; }
+    @media (max-width: 640px) { .af-studio .af-q--grid:has(.af-ctile) { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); } }
     .af-studio .af-row-acts { display: inline-flex; gap: 6px; justify-content: flex-end; }
     .af-studio .af-filter-gap { flex: 1; }
     .af-studio .af-content-sort { width: auto; min-width: 150px; }
@@ -1120,7 +1129,9 @@
       position: absolute; top: 0; left: 0; width: 320px; height: 620px; border: 0; pointer-events: none;
       transform-origin: 0 0; transform: scale(tan(atan2(100cqw, 320px))) translateY(var(--embed-top));
     }
-    .af-studio .af-ctile-media--instagram > iframe { --embed-top: -54px; }
+    /* A little larger than the tile, so a photo shorter than 4:5 still reaches
+       the bottom and Instagram's own link line stays outside. */
+    .af-studio .af-ctile-media--instagram > iframe { --embed-top: -54px; left: -7cqw; transform: scale(tan(atan2(114cqw, 320px))) translateY(var(--embed-top)); }
     .af-studio .af-ctile-media--tiktok > iframe { height: 569px; --embed-top: -84px; }
     .af-studio .af-ctile-open { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: transparent; cursor: pointer; }
     .af-copen-media:has(> iframe) { flex: none; }

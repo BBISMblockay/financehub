@@ -13,6 +13,7 @@ const { createReporter } = require('../lib/assert');
 
 const JS = '/affiliates/studio.js';
 const HTML = '/affiliates/index.html';
+const CSS = '/v2/beacon.css';
 const MUTATIONS = {
   // The tabs go back to one program at a time.
   onescope: [JS, "'overview', 'share', 'comms']);", "'overview']);"],
@@ -52,7 +53,14 @@ const MUTATIONS = {
   // Settings' picker narrows the header, and every other tab with it.
   picknarrows: [JS, "if (S.lens !== ALL_LENS) syncLens(id); await setProgram(id);", 'syncLens(id); await setProgram(id);'],
   // The program chips cover the name on a phone.
-  phoneover: [HTML, ' .af-srow-act:has(.af-chip-tog) { flex: 1 0 100%; justify-content: flex-start; }', ''],
+  phoneover: [HTML, ' .af-srow-act:has(.af-chip-tog) { flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-start; }', ''],
+  // Sizes (Blake 2026-12-28: "new display is bad sizings").
+  tagbig: [HTML, '.af-progtag { display: inline-block; max-width: 100%;', '.af-progtag { font: inherit;'],
+  tabscroll: [CSS, '  overflow-y: hidden;\n  scrollbar-width: thin;\n}\n.bcn-tab {', '  scrollbar-width: thin;\n}\n.bcn-tab {'],
+  framescroll: [JS, 'aria-hidden="true" scrolling="no"', 'aria-hidden="true"'],
+  numsgap: [JS, 'const anyNums = shareCap(list).some((x) => postNumbers(x));', 'const anyNums = true;'],
+  whowraps: [HTML, '    .af-srow-act:has(> .af-chips-tog) { flex-wrap: nowrap; }\n', ''],
+  phonecol: [HTML, 'repeat(auto-fill, minmax(140px, 1fr)); } }', 'repeat(auto-fill, minmax(168px, 1fr)); } }'],
   // Only the newest page of posts is read.
   contentcap: [JS, "(p ? narrow(by(t)).order(order, { ascending: false }).limit(n) : loadEvery(t, order, narrow));", 'narrow(by(t)).order(order, { ascending: false }).limit(n);'],
   // Posts past the first sixty never get their picture.
@@ -120,7 +128,7 @@ const rpc = { can_manage_affiliate_programs: true, can_approve_affiliate_commiss
 const ready = () => { const el = document.getElementById('homeBody'); return !!el && el.innerHTML.trim().length > 0 && !el.querySelector('.af-skel-wrap'); };
 
 (async () => {
-  const suite = await startSuite({ transform });
+  const suite = await startSuite({ transform, scrollbars: true });
   const R = createReporter('affiliate-all-programs');
   let failed = null;
   const errors = [];
@@ -265,6 +273,38 @@ const ready = () => { const el = document.getElementById('homeBody'); return !!e
     const st = (await wrote(n, 'affiliate_programs', 'update')).find((q) => q.patch?.store_url);
     R.eq([st?.patch.store_url, st?.f.id], ['https://two.myshopify.com', B], 'and is saved to that program');
     await n.close();
+
+    // ── Real program names, on a wide window and a phone ──
+    const names = ['Northfield Rookie Creator', 'Northfield Ambassador Program and Friends', 'Northfield All-Star Creator', 'Northfield MVP Creator'];
+    const ids = [A, B, 'pc', 'pd'];
+    await suite.context.route('https://www.instagram.com/**', (r) => r.fulfill({ contentType: 'text/html', body: '<body style="margin:0;height:1200px;background:#0a7"></body>' }));
+    const big = await open({ ...tables, affiliate_programs: names.map((name, i) => ({ ...tables.affiliate_programs[0], id: ids[i], slug: `s${i}`, name })),
+      affiliate_content_submissions: [...Array(12)].map((_, i) => post(`z${i}`, ids[i % 4], 'aa', i, i % 2 ? { kind: 'link', storage_path: null, link_url: 'https://www.instagram.com/p/DhHRaloRJFb/' } : {})) });
+    for (const [w, h] of [[2280, 933], [1280, 900], [390, 844]]) {
+      await big.setViewportSize({ width: w, height: h });
+      await share(big, 'content');
+      await big.waitForSelector('#shareBody .af-ctile');
+      const m = await big.evaluate(() => {
+        const tags = [...document.querySelectorAll('#shareBody .af-ctile .af-progtag')];
+        const tops = [...document.querySelectorAll('#shareBody .af-ctile')].map((t) => t.getBoundingClientRect().top);
+        return { inside: tags.length > 0 && tags.every((t) => t.getBoundingClientRect().right <= t.closest('.af-ctile').getBoundingClientRect().right + 1),
+          small: tags.every((t) => parseFloat(getComputedStyle(t).fontSize) <= 12),
+          tabs: [...document.querySelectorAll('.bcn-tabs')].filter((t) => t.offsetParent).every((t) => t.offsetWidth === t.clientWidth),
+          nums: document.querySelectorAll('#shareBody .af-ctile-nums').length, perRow: tops.filter((t) => Math.abs(t - tops[0]) < 2).length };
+      });
+      R.ok(`${w}px: a long program name stays in its own tile, at the size of a label`, m.inside && m.small);
+      R.ok(`${w}px: no scrollbar beside the tabs`, m.tabs);
+      R.eq(m.nums, 0, 'no empty line where no post has numbers');
+      R.ok(`${w}px: at least two posts to a row`, m.perRow >= 2);
+      await share(big, 'shared');
+      R.ok(`${w}px: nothing in Shared runs out of its row`, await big.evaluate(() => [...document.querySelectorAll('#shareBody .af-srow')].every((r) => r.scrollWidth <= r.clientWidth + 1)));
+      if (w > 700) R.ok(`${w}px: Who sees it sits beside the programs`, await big.evaluate(() => [...document.querySelectorAll('#shareBody .af-srow-act')].every((a) => a.querySelector(':scope > .bcn-btn').getBoundingClientRect().top < a.querySelector('.af-chips-tog').getBoundingClientRect().bottom)));
+    }
+    await share(big, 'content');
+    await big.waitForTimeout(400);
+    const frames = big.frames().filter((f) => /instagram/.test(f.url()));
+    R.ok('a post taller than its frame draws no scrollbar in the tile', frames.length > 0 && (await Promise.all(frames.map((f) => f.evaluate(() => document.documentElement.clientWidth === innerWidth)))).every(Boolean));
+    await big.close();
 
     // ── Nothing falls off the end ──
     const many = await open({ ...tables, affiliate_content_submissions: [

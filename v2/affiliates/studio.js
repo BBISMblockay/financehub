@@ -5061,7 +5061,7 @@ function postMedia(x, big = false) {
     if (x.thumbnail_url) return `<${tag} class="af-ctile-media" ${attrs} aria-label="Open this post"><img class="af-content-media" src="${esc(x.thumbnail_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" /><span class="af-ctile-play" aria-hidden="true">▶</span>${dur}</${tag}>`;
     const em = linkEmbed(x);
     // The frame is only a picture here: the button over it takes the press.
-    if (em?.tile && !big) return `<div class="af-ctile-media af-ctile-media--embed af-ctile-media--${em.platform.toLowerCase()}">${embedFrame(x, em.tile, `${plat} post`, 'tabindex="-1" aria-hidden="true"')}<button type="button" class="af-ctile-open" ${open} aria-label="Open this post"></button></div>`;
+    if (em?.tile && !big) return `<div class="af-ctile-media af-ctile-media--embed af-ctile-media--${em.platform.toLowerCase()}">${embedFrame(x, em.tile, `${plat} post`, 'tabindex="-1" aria-hidden="true" scrolling="no"')}<button type="button" class="af-ctile-open" ${open} aria-label="Open this post"></button></div>`;
     return `<${tag} class="af-ctile-media af-ctile-media--none" ${attrs} aria-label="Open this post">${esc(em?.story ? `${plat} story` : plat)}</${tag}>`;
   }
   const u = d.contentUrl?.[x.storage_path];
@@ -5138,7 +5138,7 @@ function contentCard() {
     const nums = postNumbers(x);
     return `<article class="af-ctile" role="listitem">${postMedia(x)}
       <div class="af-ctile-txt"><div class="af-ctile-who">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<span class="af-ctile-name">${esc(postHandle(a) || a?.display_name || '—')}</span></div>
-      <div class="af-ctile-nums af-mono">${nums ? esc(nums) : '&nbsp;'}</div>
+      ${anyNums ? `<div class="af-ctile-nums af-mono">${nums ? esc(nums) : '&nbsp;'}</div>` : ''}
       <div class="af-ctile-foot">${postStatePill(x)}<span class="af-muted">${fmtDate(x.submitted_at)}</span></div>${progTag(x.program_id) ? `<div class="af-ctile-prog">${progTag(x.program_id)}</div>` : ''}
       ${(() => { const b = postButtons(x); return b ? `<div class="af-ctile-acts">${b}</div>` : ''; })()}</div></article>`;
   };
@@ -5149,6 +5149,8 @@ function contentCard() {
   const states = (CONTENT_FILTERS.find(([k]) => k === want) || [])[2];
   const sortK = S.contentSort || 'new';
   const list = sortPosts(states ? d.content.filter((x) => states.includes(x.state)) : d.content, sortK);
+  // The numbers are drawn only when a post on screen has some.
+  const anyNums = shareCap(list).some((x) => postNumbers(x));
   const chips = CONTENT_FILTERS.filter(([k]) => k === 'all' || counts[k])
     .map(([k, label]) => `<button type="button" class="bcn-btn af-filter-chip${k === want ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="content-filter" data-f="${k}">${esc(label)} <span class="af-mono">${num(counts[k])}</span></button>`).join('');
   const sortSel = `<select class="bcn-field af-content-sort" id="contentSort" aria-label="Sort posts">${POST_SORTS.map(([k, l]) => `<option value="${k}"${k === sortK ? ' selected' : ''}>Sort: ${esc(l)}</option>`).join('')}</select>`;
@@ -5177,10 +5179,12 @@ function contentCard() {
     { h: 'Post', f: (x) => `<span class="af-ctile af-ctile--row">${postMedia(x)}</span>` },
     { h: 'Creator', left: true, f: (x) => { const a = postWho(x); return `<span class="af-ctile-who">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<span>${esc(a?.display_name || '—')}${postHandle(a) ? ` <span class="af-muted">${esc(postHandle(a))}</span>` : ''}</span></span>`; } },
     ...(S.programs.length > 1 ? [{ h: 'Program', left: true, f: (x) => progTag(x.program_id) }] : []),
+    ...(anyNums ? [
     { h: 'Views', num: true, f: (x) => { const v = postStats(x).views; return v === null ? '' : esc(compactCount(v)); } },
     { h: 'Eng.', num: true, f: (x) => { const e = postStats(x).eng; return e === null ? '' : `${(e * 100).toFixed(1)}%`; } },
-    { h: 'Length', num: true, f: (x) => esc(clockDuration(postStats(x).seconds)) },
-    { h: 'Sent', f: (x) => fmtDate(x.submitted_at) },
+    ] : []),
+    ...(shareCap(list).some((x) => postStats(x).seconds !== null) ? [{ h: 'Length', num: true, f: (x) => esc(clockDuration(postStats(x).seconds)) }] : []),
+    { h: 'Sent', f: (x) => `<span class="af-cdate">${fmtDate(x.submitted_at)}</span>` },
     { h: 'Status', f: (x) => postStatePill(x) },
     { h: '', f: (x) => `<span class="af-row-acts">${postButtons(x)}${btn('Open', 'content-open', { id: x.id }, 'ghost')}</span>` },
   ];

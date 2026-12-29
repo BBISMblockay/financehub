@@ -102,7 +102,9 @@ const ready = () => { const el = document.getElementById('homeBody'); return !!e
     // between carries the frames off to the new tiles.
     const cover = () => p.evaluate(() => [...document.querySelectorAll('#shareBody .af-ctile-media--embed')].map((b) => {
       const f = b.querySelector('iframe').getBoundingClientRect(); const r = b.getBoundingClientRect();
-      return Math.abs(f.width - b.clientWidth) <= 1 && f.top <= r.top + 2 && f.bottom >= r.bottom - 1;
+      // Instagram's is a little larger than its tile, the same on both sides.
+      const over = b.classList.contains('af-ctile-media--instagram') ? 0.14 * b.clientWidth : 0;
+      return Math.abs(f.width - b.clientWidth - over) <= 1 && Math.abs((r.left + b.clientLeft - f.left) - over / 2) <= 1 && f.top <= r.top + 2 && f.bottom >= r.bottom - 1;
     }));
     R.eq(await cover(), [true, true, true], 'each post fills its tile and is scaled to its width');
 
