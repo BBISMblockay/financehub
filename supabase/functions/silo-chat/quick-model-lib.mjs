@@ -47,7 +47,7 @@ export const QUICK_RULE = `YOU ANSWER QUESTIONS FROM SILO'S DATA. You make no ch
 - Answer the period that was asked. "Last year" is the whole previous calendar year, "last month" the whole previous month; a year-to-date or same-dates comparison is a different figure and is never the answer to it.
 - Before you give a figure for a period, compare the first and last dates the data really has with the period. If the data starts late, stops early or has a gap inside it, say so with the date in the same sentence as the figure.
 - If two figures in a result cannot both be right, say which one you would not rely on.
-- Your earlier answers in this conversation came from real look-ups you can no longer see. Never say they were not run, were assumed or cannot be backed up. Correct one only when a figure you looked up now disagrees with it for the same period, and give both figures.
+- The look-ups behind your earlier answers are not shown to you. Their absence here is not evidence that they were not run, so do not take a figure back for that reason. Keep any estimate or doubt an earlier answer stated. If asked where a figure came from, look it up again or call hand_over; correct it when what you find shows the figure, its period or its scope was wrong, and give both.
 - "By" or "each" something means every row, in a table, up to 25, then how many are left. A subtotal covers all the rows it names and no others.
 - Before you say something does not exist, look a second way: a shorter word or an abbreviation, and the names one level down (an ad set or an ad under a campaign, a variant under a product).
 - Say which locations a stock figure covers, and never call an item out of stock from one location's count.`;
@@ -61,7 +61,7 @@ const WHAT_IF = /\bwhat[\s-]?if\b/i;
 // Weighing things up, finding a cause, or telling what a person has been doing:
 // each needs several records read together. Replayed 2026-12-29, the small
 // model stopped at the first one and answered from it.
-const WEIGHS = /\b(?:should(?! be\b)|recommend\w*|advice|advise|suggest\w*|why|worth (?:it|\w+ing)|better off|(?:do|did|would) (?:you|u) think|think (?:this|that|it) is|buy more|priorit\w*|strateg\w*|gaps?|work(?:ing|ed) on|been up to)\b/i;
+const WEIGHS = /\b(?:should|recommend\w*|advice|advise|suggest\w*|why|worth (?:it|\w+ing)|better off|(?:do|did|would) (?:you|u) think|think (?:this|that|it) is|buy more|priorit\w*|strateg\w*|gaps?|work(?:ing|ed) on|been up to)\b/i;
 // A bare go-ahead means whatever the last answer offered, which may be a change.
 const GO_AHEAD = /^\s*(?:y|yes|yep|yeah|ya|sure|ok(?:ay)?|k|go|go ahead|do (?:it|that|both|them|all)|please|please do|sounds good|perfect|correct|confirm(?:ed)?|the (?:first|second|third|last|other) one|both|all of them|[0-9]{1,2})(?:\s+(?:please|thanks))?\s*[.!]*\s*$/i;
 const MAILBOX = /\b(?:g?mail|e-?mails?|inbox|mailbox|calendar)\b/i;
