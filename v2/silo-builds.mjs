@@ -1800,6 +1800,11 @@ export function mount(host, build, o) {
      *  is only here, so it is taken from here. */
     async again() {
       let now = clone(st.build);
+      // What is on the page as this read begins. Whatever is typed, saved or
+      // read after that is newer than what this read brings back.
+      const turn = st.asking = {};   // its own: a fill under way keeps going
+      let seq = st.seq, at = st.build, version = at.version, shown = st.data;
+      const still = () => st.asking === turn && st.seq === seq && st.build === at && at.version === version;
       if (now.id) {
         const saved = await stored(o, now.id);
         if (!saved) return null;
@@ -1809,17 +1814,37 @@ export function mount(host, build, o) {
           (now.rows || []).forEach((r) => { if (!r._full && full.has(String(r._key))) r._full = full.get(String(r._key)); });
           // Saved again since it was opened, with nothing typed here: the page
           // shows what the question is about, not what it was.
-          if (now.version !== was && !st.saving && !st.reading && !root.contains(document.activeElement)) {
-            letGo(); st.build = clone(now); st.did = st.base = st.offer = null; kept(); draw();
+          if (now.version !== was && still() && !st.saving && !st.reading && !root.contains(document.activeElement)) {
+            letGo(); st.build = clone(now); st.did = st.base = st.offer = null; kept();
+            const typed = root.querySelector('.sb-revise input').value; draw(); root.querySelector('.sb-revise input').value = typed;
+            seq = st.seq; at = st.build; version = at.version; shown = st.data;
           }
         }
       }
       const saved = now.rows || [], out = await refresh(now, o, { draft: st.draft });
-      if (pairedByPlace(now)) now.rows = saved;
-      return { build: now, asSaved: pairedByPlace(now) || fromApp(now), data: out.data, gridError: out.gridError };
+      const byPlace = pairedByPlace(now);
+      if (byPlace) now.rows = saved;
+      // What moved since is shown beside the answer, never the old figure. A
+      // read that failed leaves its own figure as it was, and says so.
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      if (st.asking === turn && st.data === shown && same(now.spec.sources, st.build.spec.sources)) {
+        const had = st.data || {}, failed = Object.keys(out.data).filter((k) => out.data[k].error);
+        const next = { ...out.data, ...Object.fromEntries(failed.filter((k) => had[k]).map((k) => [k, had[k]])) };
+        if (Object.keys(next).some((k) => !same(next[k], had[k]))) { st.data = next; showFigures(); }
+        const old = now.spec.blocks.filter((b) => CHART[b.type] && failed.includes(b.source) && (had[b.source] || {}).rows).map((b) => b.title);
+        if (out.gridError && (st.build.rows || []).length) old.push(grid().title || st.build.title);
+        if (old.length) say(old.filter(Boolean).join(', ') + ' could not be read just now and may be out of date.', 'warn');
+      }
+      // Rows known by their place could take another's note, and a change nobody
+      // has saved (a version put back) holds the rows it is of: both stay.
+      if (still() && now.version === version && !out.gridError && !byPlace && !st.wait && !st.saving && !st.reading && !root.contains(document.activeElement)) {
+        // An email read in full meanwhile stays read.
+        const full = new Map((st.build.rows || []).filter((r) => r._full).map((r) => [String(r._key), r._full]));
+        const rows = clone(now.rows || []).map((r) => (full.has(String(r._key)) ? { ...r, _full: full.get(String(r._key)) } : r));
+        if (!same(rows, st.build.rows || [])) { st.build.rows = rows; if (figures) figures.tiles.rows(st.build); drawRows(); }
+      }
+      return { build: now, asSaved: byPlace || fromApp(now), data: out.data, gridError: out.gridError };
     },
-    /** The figures as just read for a question, where one of them moved. */
-    showNow(data) { st.data = data; showFigures(); },
     schedule() { st.panel = 'schedule'; draw(); } };
 }
 
