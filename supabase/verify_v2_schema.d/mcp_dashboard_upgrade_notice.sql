@@ -1,3 +1,4 @@
+-- ── MCP dashboard upgrade notice (20261229173800) ──
 -- A release notice is personal, company-scoped, and never opens an OAuth flow itself.
 -- Later MCP releases have their own event keys and do not invalidate this one.
 select case
