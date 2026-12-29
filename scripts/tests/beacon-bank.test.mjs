@@ -389,6 +389,22 @@ await test('a replay reads only this workspace, and publishes no words', async (
   assert.deepEqual(out, { id, request_id: 'r', ok: true, seconds: 3, rounds: 2, model: 'm', comparable: true, savings_used: ['steady'], quick: null, provider_cents: 2.5 });
   assert.match(readFileSync(join(BANK, 'run.mjs'), 'utf8'), /replay \? \{ bank_replay: true \}/);
 });
+await test('Stop is pressed by the asker, with the page code, only on a replay', async () => {
+  const id = '22222222-2222-4222-8222-222222222222'; const co = '11111111-1111-4111-8111-111111111111';
+  assert.deepEqual(R.parseArgs(['--company', co, '--replay', id, '--stop', '2,8']).stop, [2, 8]);
+  for (const bad of [['--stop', '2'], ['--replay', id, '--stop', 'x'], ['--replay', id, '--stop', '500']]) assert.throws(() => R.parseArgs(['--company', co, ...bad]), /--stop takes seconds/);
+  const wrote = []; const waited = [];
+  const db = { from: (table) => ({ upsert: async (row, o) => { wrote.push([table, row, o]); return { error: null }; } }) };
+  assert.equal(await R.pressStop(db, co, id, 2, { root: ROOT, wait: async (ms) => { waited.push(ms); } }), true);
+  assert.deepEqual(waited, [2000]);
+  assert.equal(wrote.length, 1);
+  assert.equal(wrote[0][0], 'silo_chat_progress');
+  assert.ok(wrote[0][1].request_id === id && wrote[0][1].company_entity_id === co && wrote[0][1].stopped_at);
+  const failing = { from: () => ({ upsert: async () => ({ error: { message: 'no' } }) }) };
+  assert.equal(await R.pressStop(failing, co, id, 0, { root: ROOT, wait: async () => {} }), false, 'a Stop that was not saved is reported');
+  const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
+  assert.ok(wf.includes('[ -n "$STOP" ] && args+=(--stop "$STOP")') && wf.includes('STOP: ${{ inputs.stop }}'));
+});
 await test('a question that used two models costs both holds, and an unpriced one is unknown', async () => {
   const held = { a: 1000, b: 20000, c: null };
   const admin = { from: () => ({ select: () => ({ in: async (_c, ids) => ({ data: ids.filter((i) => i in held).map((i) => ({ provider_cost_micros: held[i] })) }) }) }) };
