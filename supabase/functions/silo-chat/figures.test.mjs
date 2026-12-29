@@ -124,3 +124,14 @@ test('what is said about it', () => {
   assert.match(F.unconfirmedNote(['3,694']), /Not confirmed:\*\* 3,694/);
   assert.match(F.unconfirmedNote([], ['21 Dec 2025 was a Sunday, not a Monday']), /Not confirmed:\*\* 21 Dec 2025 was a Sunday/);
 });
+
+test('a change said the wrong way round is named from its own two figures', () => {
+  assert.deepEqual(F.wrongDirections('Claimed conversions fell from 31 to 24, and their claimed value from $2,480 to $2,915, which is a claim.'), ['"fell from $2,480 to $2,915" is a rise, not a fall']);
+  assert.deepEqual(F.wrongDirections('Sales **rose 6%, from $1.2M to $900k**.'), ['"rose from $1.2M to $900k" is a fall, not a rise']);
+  assert.deepEqual(F.wrongDirections('Margin dropped from 21% in May to 34% in June.'), ['"fell from 21% in May to 34%" is a rise, not a fall']);
+  for (const ok of [
+    'Units rose from 504 to 537 (+6.5%), so the daily average rose about 10%, from $448.85 to $493.49.', 'fell from 28 to 22, while value went from 5 to 9', 'fell from 28 to 22, and value rose from 5 to 9',
+    'Sales fell from 2024 to 2025', 'fell from 7 to 13 December', 'The rank rose from 5 to 2', 'costs did not fall from 3 to 5', 'fell from 5% to 4,000', 'fell from -$200 to -$900',
+    'a declining pattern after day one (day-one units ranged from 19 to 341)', 'sales fell; stores open from 9 to 17', 'spend rose even as its return moved from 4.7x to 2.1x', 'fell from 40 to 40',
+  ]) assert.deepEqual(F.wrongDirections(ok), [], ok);
+});
