@@ -388,7 +388,7 @@ const letters = (v) => String(v).toLowerCase().replace(/[^\p{L}]+/gu, '');
 /** Where an unmarked signature starts, or -1. It is the message's last
  *  paragraph's last lines, only contact details, with the sender's address
  *  among them. Under the sender's own whole name all of them fold; with no such
- *  name, only from the address down. Kept words cost a line, lost ones a task. */
+ *  name, only an address that ends it. Kept words cost a line, lost ones a task. */
 function contactStart(lines, end, sender) {
   const at = (i) => (lines[i] || '').trim();
   const bare = (l) => l.replace(/\s*<mailto:[^>]*>$/i, '').replace(/^(?:e-?mail|e|m)[.:]\s*/i, '').replace(/^<|>$/g, '');
@@ -402,12 +402,12 @@ function contactStart(lines, end, sender) {
     top = i;
   }
   if (own < 0) return -1;
-  // The name the source gives, or the one the address spells: jo.reed, jreed.
-  const local = letters(sender.address.split('@')[0]);
-  const named = (l) => !!letters(l) && l.length <= 60 && !/[.:;?!\d]$/.test(l) && ((sender.name && letters(l) === letters(sender.name)) ||
-    letters(l) === local || (l.split(/\s+/).length > 1 && letters(l)[0] + letters(l.split(/\s+/).pop()) === local));
+  // The whole name the source gives; without one, the name the address spells.
+  const whole = letters(sender.name) || letters(sender.address.split('@')[0]);
+  const named = (l) => !!whole && letters(l) === whole && l.length <= 60 && !/[.:;?!\d]$/.test(l);
   const title = (l) => l.length <= 60 && l.split(/\s+/).length <= 5 && l.split(/\s+/).every((w) => /^(?:\p{Lu}[\p{L}.'’-]*,?|of|and|the|for|&|[|·-])$/u.test(w));
-  const start = named(at(top - 1)) ? top - 1 : title(at(top - 1)) && named(at(top - 2)) ? top - 2 : own;
+  const start = named(at(top - 1)) ? top - 1 : title(at(top - 1)) && named(at(top - 2)) ? top - 2 : own === last ? own : -1;
+  if (start < 0) return -1;
   // Details a line leads into ("Send it to:") are what the message says.
   let above = start - 1;
   while (above >= 0 && !at(above)) above--;

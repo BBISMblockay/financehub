@@ -259,15 +259,19 @@ test('an unmarked signature folds only when it is the sender\'s own; a request o
   assert.deepEqual(cut(ask + '\n\n' + me + '\n\nOn Mon, Dec 28, 2026 at 9:00 AM Pat wrote:\n> old'), [ask, me]);
   const wide = 'Jo Reed\nHead of Buying\nwww.shop.co\njo.reed@shop.co';
   assert.deepEqual(cut(ask + '\n' + wide, bare), [ask, wide], 'the address spells the name');
-  assert.deepEqual(cut(ask + '\nJo Reed\njreed@shop.co', { address: 'jreed@shop.co', name: '' }), [ask, 'Jo Reed\njreed@shop.co']);
+  assert.deepEqual(cut('One more thing.\nCall Jo\ncjo@shop.co', { address: 'cjo@shop.co', name: 'Chris Jo' }), ['One more thing.\nCall Jo', 'cjo@shop.co'], 'an initial and a surname prove no name');
+  assert.deepEqual(cut('One more thing.\nCall Jo\ncalljo@shop.co', { address: 'calljo@shop.co', name: 'Cal Ljo Reed' }), ['One more thing.\nCall Jo', 'calljo@shop.co'], 'the given name is the one that counts');
   for (const [t, who] of [
     [ask + '\n' + me, null],
     ['Please call the vendor.\nPat Lee\npat@vendor.co\n555 010 1111'],
     ['Please call the vendor.\nPat Lee\npat@vendor.co\njo@shop.co'],
+    ['Add us both to the list.\nJo Reed\njo@shop.co\npat@vendor.co'],
     ['Send the invoice to:\n' + me],
     ['Please send the invoice to jo@shop.co'],
     ['Please ring the site lead.\nJo Reed\n555 010 9999'],
     [me], ['\n' + me],
+    ['Use my email and the link below.\njo@shop.co\nhttps://vendor.example/register/1042'],
+    ['Use my email and this number.\njo@shop.co\n555 010 1111'],
   ]) assert.deepEqual(cut(t, who), [t.trim(), ''], t);
   // With no whole name above it, only the address goes; what stands over it stays.
   for (const said of ['One more thing.\nCall Jo', 'Hi there.\nPay the vendor today', 'Hi there.\nCall Pat', 'Use the portal to confirm.\nhttps://vendor.example/confirm/1042', 'Use the portal to confirm.\nhttps://vendor.example/confirm/1042\n', 'Ring the driver\n555 010 1111'])
