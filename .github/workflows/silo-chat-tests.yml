@@ -39,6 +39,7 @@ on:
       - 'supabase/functions/_shared/native-capability-catalog*'
       - 'supabase/functions/silo-chat/**'
       - 'supabase/functions/_shared/silo-build-core.mjs'
+      - 'supabase/functions/_shared/silo-reply-match.mjs'
       - 'supabase/functions/_shared/silo-build-fill.mjs'
       # The page's half of answer delivery: the window it waits for a late
       # answer, and recovering one across a reload.

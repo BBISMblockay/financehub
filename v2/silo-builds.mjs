@@ -15,7 +15,8 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=5';
+import * as C from './silo-build-core.mjs?v=6';
+import * as R from './silo-reply-match.mjs?v=1';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
 const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
@@ -40,7 +41,7 @@ function whatItReads(b) {
   const n = b && b.spec ? normalise({ ...b, rows: [] }) : null;
   if (!n) return null;
   const g = n.spec.blocks.find((x) => x.type === 'grid') || {};
-  return JSON.stringify(sorted({ sources: n.spec.sources, source: g.source || null, key: g.key || null, path: g.rows_path || null, fields: (g.columns || []).filter((c) => c.field).map((c) => [c.field, c.type || null]), mode: (b.schedule && b.schedule.mode) || 'refresh' }));
+  return JSON.stringify(sorted({ sources: n.spec.sources, source: g.source || null, key: g.key || null, path: g.rows_path || null, fields: (g.columns || []).filter((c) => c.field).map((c) => [c.field, c.type || null]), ...(g.replies ? { replies: g.replies } : {}), mode: (b.schedule && b.schedule.mode) || 'refresh' }));
 }
 const checkedKey = (id) => 'silo-build-checked:' + id;
 function checkedAt(b) {
@@ -60,6 +61,7 @@ export function runTrouble(b) {
 export function readWords(before, out, build) {
   const errors = Object.values(out.data).filter((d) => d.error).length + (out.gridError && !Object.values(out.data).some((d) => d.error) ? 1 : 0);
   if (errors) return { ok: false, words: errors < build.spec.sources.length ? 'Some of it could not be read' : 'Could not be read' };
+  if (out.unsearched) return { ok: false, words: out.unsearched };
   const g = build.spec.blocks.find((b) => b.type === 'grid');
   if (!g || !g.source) return { ok: true, words: '' };
   const was = new Map(before.map((r) => [String(r._key), JSON.stringify(r)])), now = new Map((build.rows || []).map((r) => [String(r._key), JSON.stringify(r)]));
@@ -112,7 +114,7 @@ export function normalise(raw) {
       if (grid || !Array.isArray(b.columns) || (b.source && !ids.has(b.source))) return false;
       grid = true;
       b.columns = b.columns.map(C.cleanColumn).filter(Boolean).slice(0, C.COLUMNS_MAX);
-      for (const [k, v] of [['sort', C.cleanSort(b.sort, b.columns)], ['detail', C.cleanDetail(b.detail)]]) if (v) b[k] = v; else delete b[k];
+      for (const [k, v] of [['sort', C.cleanSort(b.sort, b.columns)], ['detail', C.cleanDetail(b.detail)], ['replies', C.cleanReplies(b.replies, b.columns)]]) if (v) b[k] = v; else delete b[k];
       return b.columns.length > 0;
     }
     if (b.type === 'checklist') return Array.isArray(b.items);
@@ -380,6 +382,8 @@ export function whatChanged(base, made, names = new Map(), edited = {}, undone =
     }
     if (now.sort && JSON.stringify(now.sort) !== JSON.stringify(was.sort)) said.push('In order of ' + now.sort.column);
     if (now.detail && JSON.stringify(now.detail) !== JSON.stringify(was.detail)) said.push('Each new row is read in full');
+    if (now.replies && JSON.stringify(now.replies) !== JSON.stringify(was.replies)) said.push('Looks for replies in ' + now.replies.connection);
+    if (was.replies && !now.replies) said.push('No longer looks for replies');
     const rows = base.rows || [], has = new Map((made.rows || []).map((r) => [String(r._key), r]));
     const kept = rows.filter((r) => has.has(String(r._key))).length, fresh = (made.rows || []).length - kept;
     if (rows.length) out.rows = kept === rows.length ? (kept === 1 ? 'The row kept' : 'All ' + kept + ' rows kept') : kept + ' of ' + rows.length + ' rows kept';
@@ -541,13 +545,13 @@ function fillFor(o, build, grid, source, due) {
  * their own connection when `withApps`. Returns how many grid rows were new.
  * A `draft` is a change nobody has saved yet: a row someone typed in stays
  * though the read no longer finds it, and a row the change removed stays out. */
-export async function refresh(build, o, { withApps = false, grid: withGrid = true, draft = false } = {}) {
+export async function refresh(build, o, { withApps = false, grid: withGrid = true, draft = false, replies = withApps } = {}) {
   const data = {};
   await Promise.all(build.spec.sources.filter((s) => s.kind === 'sql').map((s) =>
     readSql(o, s.sql).then((rows) => { data[s.id] = { rows }; }, (e) => { data[s.id] = { error: String(e && e.message || e) }; })));
   const grid = build.spec.blocks.find((b) => b.type === 'grid');
   const src = grid && grid.source ? build.spec.sources.find((s) => s.id === grid.source) : null;
-  let added = 0, gridError = null;
+  let added = 0, gridError = null, unsearched = '';
   if (withGrid && src && (src.kind === 'sql' || withApps)) {
     try {
       const incoming = src.kind === 'sql'
@@ -562,9 +566,15 @@ export async function refresh(build, o, { withApps = false, grid: withGrid = tru
       }
       build.rows = merged.rows.slice(0, C.ROWS_MAX);
       added = merged.added;
+      // Its owner's mailbox and nobody else's: what is found is stored for all who open it.
+      if (replies && grid.replies && (!build.created_by || build.created_by === o.userId)) {
+        const looked = await R.lookForReplies({ rows: build.rows, replies: grid.replies, read: (tool, args) => readApp(o, { connection: grid.replies.connection, tool, arguments: args }) });
+        build.rows = R.applyReplies(build.rows, grid.replies, looked.found).rows;
+        if (looked.unread) unsearched = R.repliesWords(looked, grid.replies.connection).replace(/\.$/, '');
+      }
     } catch (e) { gridError = String(e && e.message || e); }
   }
-  return { data, added, gridError };
+  return { data, added, gridError, ...(unsearched ? { unsearched } : {}) };
 }
 
 /* ------------------------------------------------------------ drawing */
@@ -575,6 +585,8 @@ function sourcePills(build) {
     const n = s.kind === 'sql' ? 'SILO' : s.connection;
     if (!names.includes(n)) names.push(n);
   }
+  const g = build.spec.blocks.find((b) => b.type === 'grid');
+  if (g && g.replies && !names.includes(g.replies.connection)) names.push(g.replies.connection);
   return names;
 }
 
@@ -950,6 +962,12 @@ export function mount(host, build, o) {
   /** Typing: kept by itself on a build already saved. */
   const typedNow = (redraw) => { markDirty(); if (redraw) draw(); soon(); };
 
+  /** Where its columns are still there to hold them, a grid goes on looking for replies. */
+  function keepReplies(g, was, name) {
+    const next = C.cleanReplies(Object.fromEntries(Object.entries(g.replies).map(([k, v]) => [k, k !== 'connection' && v === was ? name : v])), g.columns);
+    if (next) g.replies = next; else delete g.replies;
+  }
+
   const ctl = {
     setCell(key, name, v) {
       const g = grid(), row = (st.build.rows || []).find((x) => String(x._key) === String(key)); if (!row || row[name] === v) return;
@@ -1009,12 +1027,14 @@ export function mount(host, build, o) {
       if (col.fill && col.fill !== was.fill) st.offer = [...new Set([...(st.offer || []).filter((n) => n !== was.name), col.name])];
       if (g.sort && g.sort.column === was.name) g.sort.column = col.name;
       g.columns[i] = col;
+      if (g.replies) keepReplies(g, was.name, col.name);
       st.build.rows = C.reshapeRows(st.build.rows || [], g.columns);
       delete col.from; st.editing = null; touch();
     },
     removeColumn(i) {
       const g = grid(); if (g.columns.length <= 1) { say('A table keeps at least one column.', 'error'); return; }
       const [gone] = g.columns.splice(i, 1); if (g.sort && g.sort.column === gone.name) delete g.sort;
+      if (g.replies) keepReplies(g);
       st.build.rows = C.reshapeRows(st.build.rows || [], g.columns); st.editing = null; touch();
     },
     setItem(bi, i, done) { st.build.spec.blocks[bi].items[i].done = done; typedNow(true); },
@@ -1581,7 +1601,7 @@ export function mount(host, build, o) {
   void run_initial();
   async function run_initial() {
     st.reading = true; paintHead();
-    const out = await refresh(st.build, o, { withApps: false, draft: st.draft });
+    const out = await refresh(st.build, o, { withApps: false, draft: st.draft, replies: st.draft || !st.build.id });
     st.data = out.data; st.readError = out.gridError; st.reading = false;
     showFigures();
     if (root.isConnected || !host.isConnected) draw();

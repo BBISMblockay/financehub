@@ -35,7 +35,13 @@ const MUTATIONS = {
   // A block may name any source, not only the build's own.
   anysource: ['/silo-builds.mjs', "    if (CHART[b.type]) return ids.has(b.source) && sources.find((s) => s.id === b.source).kind === 'sql';", "    if (CHART[b.type]) return true;"],
   // Opening a build reads the connected app by itself.
-  appondraw: ['/silo-builds.mjs', "    const out = await refresh(st.build, o, { withApps: false, draft: st.draft });", "    const out = await refresh(st.build, o, { withApps: true });"],
+  appondraw: ['/silo-builds.mjs', "    const out = await refresh(st.build, o, { withApps: false, draft: st.draft, replies: st.draft || !st.build.id });", "    const out = await refresh(st.build, o, { withApps: true });"],
+  // Whoever opens a shared build searches their own mailbox into it.
+  otherbox: ['/silo-builds.mjs', "(!build.created_by || build.created_by === o.userId)", "true"],
+  // A renamed column is no longer the one replies go in.
+  replyrename: ['/silo-builds.mjs', "keepReplies(g, was.name, col.name)", "keepReplies(g)"],
+  // A mailbox that could not be searched reads as checked.
+  replysilent: ['/silo-builds.mjs', "if (out.unsearched) return", "if (0) return"],
   // The first read of a change drops the rows it no longer finds, notes and all.
   draftread: ['/silo-builds.mjs', "      if (draft) {", "      if (0) {"],
   // Reopening a chat takes the place of what was typed and not saved.
@@ -1309,6 +1315,60 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     tk = await openTrack(TRACK({ created_by: OTHER, shared: true }), { body: {} });
     await tk.click('[data-build-instructions]');
     R.eq([await tk.$$eval('[data-build-line]', (all) => all.every((t) => t.readOnly)), await tk.locator('[data-lines-preview]').count()], [true, 0]);
+    await tk.close();
+
+    // ── Replies about each row ──────────────────────────────────────────
+    const LATESQL = 'select po_name, sent_to, sent_at from late_pos';
+    const LATE = (over = {}) => ({ id: 'bbbbbbbb-0000-4000-8000-000000000077', company_entity_id: CO.id, created_by: USER, title: 'Late orders', version: 1, shared: false, schedule: { cadence: 'weekdays', at: '07:00', mode: 'refresh' },
+      spec: { kind: 'tracker', sources: [{ id: 'R1', kind: 'sql', sql: LATESQL }], blocks: [{ type: 'grid', title: 'Late orders', source: 'R1', key: 'po_name',
+        columns: [{ name: 'PO', type: 'text', field: 'po_name' }, { name: 'Sent to', type: 'text', field: 'sent_to' }, { name: 'Sent', type: 'date', field: 'sent_at' }, { name: 'Vendor said', type: 'text' }, { name: 'New date', type: 'date' }],
+        replies: { connection: 'Gmail', to: 'Sent to', name: 'PO', since: 'Sent', words: 'Vendor said', date: 'New date' } }] },
+      rows: [{ _key: 'PO-7', PO: 'PO-7', 'Sent to': 'mia@harbor.example', Sent: '2026-12-20T10:00:00Z', 'Vendor said': '', 'New date': '' }], ...over });
+    const ANSWERED = { body: { ok: true, structured: { threads: [{ messages: [{ subject: 'Re: PO-7', snippet: 'PO-7 arrives Jan 19', sender: 'mia@harbor.example', date: '2026-12-22T10:00:00Z' }] }] } } };
+    const openLate = async (build, edge) => {
+      const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [build] }, { cachedCompany: CO, ready: READY, edge: { 'silo-action-run': edge },
+        rpc: { ...RPC, chat_run_readonly_query: (a) => String((a && a.query) || '').includes('late_pos') ? [{ po_name: 'PO-7', sent_to: 'mia@harbor.example', sent_at: '2026-12-20T10:00:00Z' }] : [],
+          silo_builds_shared: () => window.__FIXTURE_TABLES__.silo_builds.filter((b) => b.shared) } });
+      await keeps(p);
+      await p.getByRole('button', { name: 'Workflows', exact: true }).click(); await p.getByRole('button', { name: 'Boards', exact: true }).click();
+      await p.getByRole('button', { name: build.title, exact: true }).first().click();
+      await until(p, () => !!document.querySelector('[data-build-grid] tbody tr') && !!document.querySelector('[data-build-run]:not(:disabled)'));
+      return p;
+    };
+
+    R.test('Refresh looks for each order\'s answer in the mailbox, puts it on its row, and says what came', async () => {});
+    tk = await openLate(LATE(), ANSWERED);
+    R.eq((await edges(tk, 'silo-action-run')).length, 0, 'opening it searches nothing');
+    R.ok('the mailbox is one of the places it reads', /Gmail/.test(await text(tk, '.sb-pills')));
+    await tk.click('[data-build-run]');
+    await until(tk, () => (document.querySelector('[data-row="PO-7"] [aria-label="Vendor said"]') || {}).value === 'PO-7 arrives Jan 19');
+    const [search] = await edges(tk, 'silo-action-run');
+    R.eq([search.connection, search.tool, /^from:\(mia@harbor\.example\) "PO-7" after:\d+$/.test(search.arguments.query)], ['Gmail', 'search_threads', true]);
+    R.ok('it says one changed', /1 changed/.test(await text(tk, '[data-build-checked]')));
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version > 1);
+    R.eq([(await stored(tk)).rows[0]['New date'], (await stored(tk)).spec.blocks[0].replies.words], ['2027-01-19', 'Vendor said']);
+    await tk.close();
+
+    R.test('a reply column goes on being filled under its new name', async () => {});
+    tk = await openLate(LATE(), ANSWERED);
+    await tk.click('th[data-col="Vendor said"] [data-col-edit]');
+    await tk.fill('[data-col-menu] [aria-label="Column name"]', 'They said'); await tk.click('[data-col-apply]');
+    await tk.click('[data-build-run]');
+    await until(tk, () => (document.querySelector('[data-row="PO-7"] [aria-label="They said"]') || {}).value === 'PO-7 arrives Jan 19');
+    await tk.close();
+
+    R.test('a mailbox that cannot be searched is said, and the rows stay', async () => {});
+    tk = await openLate(LATE(), { body: { ok: false, error: 'Gmail needs a new sign-in' } });
+    await tk.click('[data-build-run]');
+    await until(tk, () => /could not be searched/.test((document.querySelector('[data-build-checked]') || {}).textContent || ''));
+    R.eq(await tk.locator('[data-row="PO-7"]').count(), 1);
+    await tk.close();
+
+    R.test('someone else\'s shared build never has the reader\'s own mailbox searched into it', async () => {});
+    tk = await openLate(LATE({ created_by: OTHER, shared: true }), ANSWERED);
+    await tk.click('[data-build-run]');
+    await until(tk, () => !!document.querySelector('[data-build-checked]'));
+    R.eq((await edges(tk, 'silo-action-run')).length, 0);
     await tk.close();
 
     R.test('leaving right after typing still saves it, and the list opens it as typed', async () => {});

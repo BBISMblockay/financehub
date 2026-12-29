@@ -227,3 +227,22 @@ test('only a read that answered as expected says so: an empty list does, a missi
   assert.deepEqual(of({ ...gmail.structured, nextPageToken: '' }, 'threads'), [2, true]);
   assert.deepEqual(of({ threads: [{ id: 't1', title: 'x' }] }, 'threads'), [1, false], 'rows without the fields asked for');
 });
+
+// ── Replies about each row ────────────────────────────────────────────────
+test('a grid looks for replies only through a mailbox search that ran here; a change keeps it, renames and all', () => {
+  const reads = [{ id: 'C1', connection: 'Gmail', tool: 'search_threads', arguments: { query: 'x' }, structured: {} }, { id: 'C2', connection: 'Drive', tool: 'list_files', arguments: {}, structured: {} }];
+  const ask = { source: 'C1', to: 'Sent to', name: 'PO', since: 'Sent', words: 'Vendor said', date: 'New date' };
+  const cols = [{ name: 'PO', field: 'po_name' }, { name: 'Sent to', field: 'sent_to' }, { name: 'Sent', type: 'date', field: 'sent_at' }, { name: 'Vendor said' }, { name: 'New date', type: 'date' }];
+  const of = (replies, appReads = reads, columns = cols, more = {}) => { const left = []; const b = cleanBuild({ title: 'Late', blocks: [{ type: 'grid', source: more.context ? 'S1' : 'R1', key: 'po_name', columns, ...(replies === undefined ? {} : { replies }) }] },
+    { queryLog: [{ result_id: 'R1', ok: true }], queriesRun: ['select po_name, sent_to, sent_at from late_pos'], appReads, leftOut: left, ...more }); return [b.spec, left.length]; };
+  const [spec, none] = of(ask);
+  const { source: _s, ...names } = ask;
+  assert.deepEqual([spec.blocks[0].replies, none], [{ connection: 'Gmail', ...names }, 0]);
+  assert.deepEqual(spec.sources.map((s) => s.kind), ['sql'], 'the search itself is not one of its sources');
+  for (const bad of [{ ...ask, source: 'C2' }, { ...ask, source: 'C9' }, { ...ask, words: 'PO' }, { ...ask, to: 'Vendor said' }]) { const [x, left] = of(bad); assert.deepEqual([x.blocks[0].replies, left], [undefined, 1]); }
+  const context = cleanBuildContext({ title: 'Late', mode: 'revise', id: 'aaaaaaaa-0000-4000-8000-000000000001', version: 2, spec, rows: [] });
+  const renamed = cols.map((c) => c.name === 'Vendor said' ? { name: 'They said', from: 'Vendor said' } : c);
+  assert.equal(of(undefined, [], renamed, { context })[0].blocks[0].replies.words, 'They said');
+  assert.deepEqual([of({ off: true }, [], cols, { context })[0].blocks[0].replies], [undefined]);
+  assert.deepEqual([of(undefined, [], cols.filter((c) => c.name !== 'Sent'), { context })].map(([x, n]) => [x.blocks[0].replies, n]), [[undefined, 1]]);
+});
