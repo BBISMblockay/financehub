@@ -40,6 +40,10 @@ const MUTATIONS = {
   draftread: ['/silo-builds.mjs', "      if (draft) {", "      if (0) {"],
   // Reopening a chat takes the place of what was typed and not saved.
   heldlost: ['/today-canvas.js', "        var held = ", "        var held = 0 && "],
+  // A row taken out in a chat takes what was typed in it since.
+  heldrow: ['/today-canvas.js', "!((made.removed_rows || []).length) && ", ""],
+  // Two reads that name their key alike are taken for one read.
+  keyonly: ['/silo-builds.mjs', "sorted({ ...read, arguments: read.arguments || {}, key: g.key })", "[read.kind, g.key]"],
   // A save goes past edits still held on that build.
   heldtwin: ['/silo-builds.mjs', "...(!held && sameRows(", "...(sameRows("],
   // A build of other rows takes the place of one that shares its name.
@@ -408,6 +412,16 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq(/Not saved/.test(await back.locator('[data-build-row="b-9"]').innerText()), false);
     await back.close();
 
+    R.test('a change that takes a row out does not take what was typed in it since', async () => {});
+    back = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), ...CHAT({ ...DUE, removed_rows: ['t1'] }), silo_builds: [{ ...HELD, id: 'b-9', version: 4 }] }, { cachedCompany: CO, ready: READY, rpc: RPC });
+    await boards(); await back.click('[data-build-row="b-9"] .sb-open');
+    await until(back, () => !!document.querySelector('.tc-private-build [data-silo-build="b-9"]'));
+    await back.fill('[aria-label="Notes"]', 'typed since'); await back.dispatchEvent('[aria-label="Notes"]', 'change');
+    await back.click('[data-chats-toggle]'); await back.click('[data-chat="c-1"]');
+    await until(back, () => /changes not saved yet/.test(document.body.innerText) || !!document.querySelector('[data-ask="done"] [data-silo-build]'));
+    R.eq(await shown(back), { id: 'b-9', save: 'Save', due: false, note: 'typed since' });
+    await back.close();
+
     R.test('where a change cannot go on top of what was typed, what was typed opens', async () => {});
     const STEPS = { ...HELD, id: 'b-9', version: 4, schedule: null, spec: { kind: 'tracker', sources: [], blocks: [{ type: 'grid', title: 'Steps', columns: [{ name: 'Step', type: 'text' }, { name: 'Notes', type: 'text' }] }] },
       rows: [{ _key: 'r1', _manual: true, Step: 'Call supplier', Notes: 'typed' }] };
@@ -511,14 +525,15 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await eve.close();
 
     R.test('a second build of the same name is only the person\'s choice', async () => {});
-    const twin = async (pick) => {
-      const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [{ ...HELD, id: 'b-9', version: 4 }] }, { cachedCompany: CO, ready: READY, rpc: RPC,
+    const twin = async (pick, saved = HELD) => {
+      const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [{ ...saved, id: 'b-9', version: 4 }] }, { cachedCompany: CO, ready: READY, rpc: RPC,
         edge: { 'silo-chat': { body: { answer: 'Here is your build.', queries_run: [], canvas_build: { ...DUE, revision: undefined, rows: [{ _key: 't8', _source: 'C1', Subject: 'Later', From: 'x' }] } } } } });
       await askIt(p, 'track mail from Brett');
       await until(p, () => !!document.querySelector('[data-ask="done"] [data-build-save]'));
       await p.click('[data-build-save]');
       await until(p, () => !!document.querySelector('[data-build-question]'));
       R.eq((await writes(p, 'silo_builds', 'insert')).length, 0);
+      if (!pick) { const offered = await p.locator('[data-build-answer]').evaluateAll((e) => e.map((x) => x.dataset.buildAnswer)); await p.close(); return offered; }
       await p.click('[data-build-answer="' + pick + '"]');
       await until(p, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && (q._op === 'update' || q._op === 'insert')));
       const out = [await writes(p, 'silo_builds', 'insert'), await writes(p, 'silo_builds', 'update')];
@@ -528,6 +543,9 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const [made0, put0] = await twin('update');
     R.eq([made0.length, put0[0].filters.find((f) => f.col === 'id').val, put0[0].patch.rows.map((r) => r._key + (r.Notes || ''))], [0, 'b-9', ['t8', 't1typed']], 'Update it keeps its rows');
     R.eq((await twin('new'))[0].length, 1);
+    for (const [what, change] of [['search', { arguments: { query: 'from:carrier' } }], ['account', { connection: 'Other mail' }], ['part of the result', { rows_path: 'archived' }]]) {
+      R.eq(await twin(null, { ...HELD, spec: { ...HELD.spec, sources: [{ ...GMAIL, ...change }] } }), ['new'], 'the same field of another ' + what + ' is not the same record');
+    }
     const LIST = { ...STEPS, rows: [{ _key: 'r1', _manual: true, Step: 'Call supplier', Notes: 'confirmed Friday' }] };
     const other = async (answer, first) => {
       const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [LIST] }, { cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: { answer: 'Here is your build.', queries_run: [], canvas_build: answer } } } });

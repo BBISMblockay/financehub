@@ -4569,10 +4569,11 @@
         catch (e) { was = null; }
         if (S.ask !== a) return;
         // Edits not saved yet are the person's: the change goes on top of them
-        // where they only filled in rows; otherwise they are what opens.
+        // where they only filled in rows; otherwise they are what opens. A
+        // change that takes rows out could take what was typed in them since.
         var is = was && (was.saved || was.moved || was.base);
         var held = is && unsavedBuilds().filter(function (s) { return buildOf(s).id === is.id; })[0];
-        if (held && was.base && B.sameDesign(was.base, buildOf(held))) was.base = buildOf(held);
+        if (held && was.base && !((made.removed_rows || []).length) && B.sameDesign(was.base, buildOf(held))) was.base = buildOf(held);
         else if (held) { status('“' + clip(is.title, 60) + '” has changes not saved yet. Save or discard them first.', 'warn', 8000); S.ask = null; resumeBuild(held); return; }
         if (!was || was.saved || was.moved) {
           res.build = res.tiles = null;

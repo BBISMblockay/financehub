@@ -209,12 +209,16 @@ const readOf = (build, grid) => {
 };
 
 /** Whether two builds of one name can know each other's rows: both written by
- *  hand, or both the same kind of read, keyed by the same field. */
+ *  hand, or both from exactly the same read, keyed by the same field. A record
+ *  numbered 42 in one read is not the 42 of another. */
 export function sameRows(a, b) {
   const of = (x) => {
     const g = x.spec.blocks.find((n) => n.type === 'grid');
     const s = g && x.spec.sources.find((n) => n.id === g.source);
-    return !g ? null : JSON.stringify(s ? [s.kind, s.connection || null, s.tool || null, g.key || Math.random()] : []);
+    if (!g) return null;
+    if (!s) return 'written';
+    const { id: _id, title: _title, ...read } = s;
+    return g.key ? JSON.stringify(sorted({ ...read, arguments: read.arguments || {}, key: g.key })) : NaN;
   };
   const x = of(a), y = of(b);
   return x === null || y === null || x === y;
