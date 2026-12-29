@@ -8,7 +8,15 @@ import { renderQueryResult, QUERY_ROW_CAP } from './evidence-scope.mjs';
 const week = (start, net, units) => net.map((n, i) => ({ day_date: `${start}-${String(i + 7).padStart(2, '0')}`, net_sales: n, units_sold: units[i] }));
 const NOW = week('2031-03', [2410.5, 1980.25, 1705.1, 1522.4, 4890.75, 4911.2, 1604.8], [310, 295, 188, 141, 652, 709, 193]);
 const THEN = week('2030-03', [3512.4, 2975.6, 2610.9, 2288.15, 3402.7, 3395.3, 3010.45], [418, 389, 352, 301, 387, 449, 398]);
-const results = [NOW, THEN].map((rows) => ({ sql: 'select 1', rows }));
+// The shape of a real report: two sums made apart, then joined by day.
+const REPORT = `with sales as materialized (
+ select day_date, sum(total_net_sales) net_sales, sum(total_quantity_sold)::bigint units_sold from silo_sales_day_v where day_date between date '2031-03-07' and date '2031-03-13' group by 1
+), ord as materialized (
+ select day_date, sum(orders)::bigint orders from silo_orders_day_v where not is_cancelled group by 1
+)
+select coalesce(s.day_date,o.day_date) day_date, round(s.net_sales,2) net_sales,s.units_sold,o.orders
+from sales s full join ord o using(day_date) order by 1`;
+const results = [NOW, THEN].map((rows) => ({ sql: REPORT, rows }));
 const of = (...sets) => ({ results: sets.map((rows) => ({ rows })) });
 const miss = (text, o = {}) => F.unmatchedFigures(text, { results, ...o });
 
@@ -38,7 +46,7 @@ test('a follow-up is held to what was said before it, tables included', () => {
 });
 
 test('totals go with the rows, for columns that add and results that are whole', () => {
-  assert.deepEqual(F.columnTotals('', THEN), { net_sales: 21195.5, units_sold: 2694 });
+  assert.deepEqual(F.columnTotals(REPORT, THEN), { net_sales: 21195.5, units_sold: 2694 });
   assert.deepEqual(F.columnTotals('', [{ sku: '1001', order_id: 7, aov: 40, margin_pct: 3, unit_cost: 2, units: 5, note: 'a' }, { sku: '1002', order_id: 8, aov: 41, margin_pct: 4, unit_cost: 3, units: null, note: 'b' }]), { units: 5 });
   for (const none of [null, {}, [], [{ a: 1 }], [1, 2], [{ a: 'x' }, { a: 'y' }]]) assert.equal(F.columnTotals('', none), null);
   const sent = (rows) => JSON.parse(renderQueryResult('select * from sales_by_day', rows, new Map(), {}));
@@ -69,9 +77,38 @@ test('what may be counted twice has no total, sent or accepted', () => {
   assert.deepEqual(F.columnTotals('', [{ day: '2031-03-01', orders: 1500 }, { day: '2031-03-02', orders: 1300 }]), { orders: 2800 });
 });
 
+test('a column is judged by what it is worked out from, not by its name', () => {
+  const rows = (k) => [{ store: 'A', [k]: 1100 }, { store: 'B', [k]: 2100 }];
+  for (const [sql, k] of [
+    ['select store, max(net_sales) as peak_sales from s group by store', 'peak_sales'],
+    ['select store, round(avg(s.net_sales), 2) typical_sales from s group by store', 'typical_sales'],
+    ['select store, sum(net_sales) / count(*) as sales from s group by store', 'sales'],
+    ['with d as (select store, day, max(net_sales) as m from s group by 1, 2) select store, sum(m) as net_sales from d group by store', 'net_sales'],
+    ['with d as (select store, max(net_sales) as net_sales from s group by 1) select * from d', 'net_sales'],
+    ['select store, (select sum(net_sales) from s) as net_sales from t', 'net_sales'],
+    ['select store, total_of(x) from s', 'net_sales'],
+  ]) {
+    assert.equal(F.columnTotals(sql, rows(k)), null, sql);
+    assert.deepEqual(F.unmatchedFigures('It came to $3,200.', { results: [{ sql, rows: rows(k) }] }), ['$3,200'], sql);
+    assert.deepEqual(F.unmatchedFigures('B had $2,100, $1,000 more than A.', { results: [{ sql, rows: rows(k) }] }), [], sql);
+  }
+  for (const sql of ['select store, sum(net_sales) as net_sales, max(day) as last_day from s group by store', 'select t.store, t.net_sales from s t', 'select * from s',
+    'with x as (select store, sum(units * price)::numeric(12,2) amt from s group by 1) select x.store, coalesce(round(x.amt, 2), 0) "net_sales" from x order by 2']) assert.deepEqual(F.columnTotals(sql, rows('net_sales')), { net_sales: 3200 }, sql);
+});
+
+test('a first page has no total, sent or accepted; its rows still count', () => {
+  const page = Array.from({ length: QUERY_ROW_CAP }, (_, i) => ({ sku: `s${i}`, net_sales: 1000 + i }));
+  const given = { results: [{ sql: 'select sku, net_sales from s', rows: page }] };
+  assert.equal(F.columnTotals('select sku, net_sales from s', page), null);
+  assert.deepEqual(F.unmatchedFigures('Sales came to $1,499,500 in all.', given), ['$1,499,500']);
+  assert.deepEqual(F.unmatchedFigures('The best made $1,999.', given), []);
+  const whole = { results: [{ ...given.results[0], rows: page.slice(1) }] };
+  assert.deepEqual(F.unmatchedFigures('Sales came to $1,498,500 in all.', whole), []);
+});
+
 test('a count is read with or without its comma; years and names are not counts', () => {
-  for (const [text, want] of [['You sold 3694 units.', '3694'], ['Units fell from 3694 to 2488.', '3694'], ['| Units | 3694 |', '3694'], ['**3694** orders', '3694'], ['We sold 2031 units', '2031']]) assert.deepEqual(miss(text), [want], text);
-  for (const ok of ['You sold 2694 units.', 'units sold in 2029', 'Sales in 2029 units', 'PO 48213 has 412 units', 'order 48213 shipped', 'Dec 2029 orders', 'opened at 1400']) assert.deepEqual(miss(ok), [], ok);
+  for (const [text, want] of [['You sold 3694 units.', '3694'], ['Units fell from 3694 to 2488.', '3694'], ['| Units | 3694 |', '3694'], ['**3694** orders', '3694'], ['We sold 2031 units', '2031'], ['Total orders: 3694.', '3694'], ['**Total orders:** 3694', '3694'], ['Orders 3694', '3694'], ['- Units sold: 3694', '3694']]) assert.deepEqual(miss(text), [want], text);
+  for (const ok of ['You sold 2694 units.', 'units sold in 2029', 'Sales in 2029 units', 'PO 48213 has 412 units', 'order 48213 shipped', 'order #3694', 'PO 3694 for units', 'Order: 48213 has units', 'Dec 2029 orders', 'opened at 1400']) assert.deepEqual(miss(ok), [], ok);
 });
 
 test('a date on the wrong weekday is named, and a right one is not', () => {

@@ -14,7 +14,7 @@
 // wrong figure can match some difference by chance. A clean answer has passed
 // this check and nothing more.
 
-import { denoise } from './evidence-scope.mjs';
+import { QUERY_ROW_CAP, denoise } from './evidence-scope.mjs';
 
 /** Columns whose sum means nothing, whatever else the name says. */
 const NOT_ADDED = /(?:^|_)(?:id|ids|year|month|week|day|dow|hour|quarter|rank|position|rate|pct|percent|percentage|ratio|share|avg|average|mean|median|aov|roas|ctr|cpc|cpa|cpm|price|min|max|number|no|per|margin|running|cumulative|cum|ytd|mtd|rolling|prior|previous|balance|unit_cost|weeks|days|unique|distinct)(?:_|$)/;
@@ -45,6 +45,42 @@ function numericColumns(rows, read) {
 }
 const labelsOf = (rows, cols) => [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((k) => !cols.some((c) => c.key === k));
 
+/** What each output name in a statement is worked out from: every SELECT list,
+ *  the inner ones too, as name -> expressions. @param {string} text denoised */
+function definitions(text) {
+  const out = new Map();
+  for (const m of text.matchAll(/\bselect\b/g)) {
+    let depth = 0; let item = ''; const items = [];
+    for (let i = m.index + 6; i < text.length; i += 1) {
+      const ch = text[i];
+      if (ch === '(') depth += 1;
+      if (ch === ')' && (depth -= 1) < 0) break;
+      if (depth === 0 && (ch === ';' || (/\W/.test(text[i - 1]) && /^(?:from|where|group|order|limit)\b/.test(text.slice(i, i + 6))))) break;
+      if (depth === 0 && ch === ',') { items.push(item); item = ''; } else item += ch;
+    }
+    for (const it of [...items, item]) {
+      const named = /(?:"([^"]+)"|([a-z_]\w*))\s*$/.exec(it);
+      const name = named ? named[1] ?? named[2] : it.trim();
+      const from = named && it.slice(0, named.index).replace(/\bas\s*$/, '').trim();
+      // "t.net_sales" is that column and nothing more.
+      out.set(name, [...(out.get(name) ?? []), !from || /^[\w"]+\.$/.test(from) ? '' : from]);
+    }
+  }
+  return out;
+}
+/** A largest, an average, a ratio or another query's answer: its rows have no
+ *  sum, whatever it was named. */
+const NOT_A_SUM = /\b(?:max|min|avg|median|mode|percentile\w*|stddev\w*|variance|var_\w+|greatest|least|any_value|first_value|last_value|array_agg|select)\b|\//;
+/** Whether a column is, as far down as the statement shows, an amount added up
+ *  or read as it is. @param {Map<string, string[]>} defs @param {string} name
+ *  @param {Set<string>} [seen] */
+function isAdded(defs, name, seen = new Set()) {
+  if (seen.has(name)) return true;
+  seen.add(name);
+  return (defs.get(name) ?? []).every((e) => !NOT_A_SUM.test(e)
+    && (e.match(/[a-z_]\w*/g) ?? []).every((ref) => isAdded(defs, ref, seen)));
+}
+
 /** Which columns may be added down these rows. Yes only where the column is an
  *  amount AND nothing suggests one row already counts another; in doubt the
  *  total is left for the query to return.
@@ -53,7 +89,11 @@ const labelsOf = (rows, cols) => [...new Set(rows.flatMap((r) => Object.keys(r))
  *  @param {(key: string) => boolean} [money] columns known to be money
  *  @returns {Set<string>} */
 function additive(rows, cols, sql, money = () => false) {
-  if (rows.length < 2 || MAY_OVERLAP.test(denoise(sql).text)) return new Set();
+  const { text } = denoise(sql);
+  // A result as long as the cap is a first page: its sum is a sum of nothing.
+  if (rows.length < 2 || rows.length >= QUERY_ROW_CAP || MAY_OVERLAP.test(text)) return new Set();
+  const defs = definitions(text);
+  const everything = !text.trim() || [...defs.keys()].some((k) => /(?:^|\.)\*$/.test(k));
   const labels = labelsOf(rows, cols);
   // A row with no name of its own, or one that calls itself a total.
   if (labels.some((k) => rows.some((r) => r[k] == null || r[k] === '' || A_TOTAL.test(String(r[k]))))) return new Set();
@@ -62,6 +102,7 @@ function additive(rows, cols, sql, money = () => false) {
   const byDay = labels.length === 1 && rows.every((r) => /^\d{4}-\d{2}-\d{2}/.test(String(r[labels[0]])));
   return new Set(cols.filter(({ key, values }) => {
     const name = key.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+    if (!(everything || defs.has(key.toLowerCase())) || !isAdded(defs, key.toLowerCase())) return false;
     if (NOT_ADDED.test(name) || !(ADDED.test(name) || money(key) || (byDay && ADDED_BY_DAY.test(name)))) return false;
     // The same figure on every row, or on every row of a group, is that
     // group's total written out again.
@@ -79,10 +120,10 @@ function additive(rows, cols, sql, money = () => false) {
 
 /** The sum of each column that can be added, or null where there is none or the
  *  rows are only part of the result.
- *  @param {string} sql @param {unknown} rows @param {number} cap a result this long was cut off
+ *  @param {string} sql @param {unknown} rows
  *  @returns {Record<string, number> | null} */
-export function columnTotals(sql, rows, cap = Infinity) {
-  if (!Array.isArray(rows) || rows.length < 2 || rows.length >= cap || !rows.every(isRow)) return null;
+export function columnTotals(sql, rows) {
+  if (!Array.isArray(rows) || rows.length < 2 || !rows.every(isRow)) return null;
   // JSON numbers only: text made of digits is a code, not a quantity.
   const cols = numericColumns(rows, (v) => (typeof v === 'number' ? v : null));
   const adds = additive(rows, cols, sql);
@@ -127,7 +168,7 @@ const SCALE = { k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, b: 1e9, billion: 1e
 const COUNTED = '(?:units?|orders?|pieces|items|sales|sold|customers|sessions|visits|visitors|clicks|impressions|conversions|registrations|sign-?ups|leads|refunds|returns|transactions|shipped|received|ordered|on hand|in stock)';
 const COUNTED_NEXT = new RegExp(`^[*\\s]{0,4}(?:\\w+ )?${COUNTED}\\b`, 'i');
 const COUNTED_NEAR = new RegExp(`\\b${COUNTED}\\b`, 'i');
-const A_NAME = /(?:#|\b(?:PO|SKU|order|orders|invoice|bill|id|no|number|ref|style|item))[\s#:.]*$/i;
+const A_NAME = /(?:#|\b(?:PO|SKU|order|invoice|bill|id|no|number|ref|style|item))[\s#:.]*$/i;
 /** Whether digits with no comma or sign state a quantity. An id read off a
  *  result is found there by its digits, so only years and names need leaving out.
  *  @param {string} prose @param {number} at @param {string} digits */
@@ -196,7 +237,7 @@ function knownValues({ results = [], texts = [] }) {
     const adds = additive(rows, cols, sql, (k) => Boolean(money?.has(k)));
     for (const { key, values } of cols) {
       const total = sum(values);
-      values.forEach(add); add(total / rows.length); add(rows.length);
+      values.forEach(add); if (rows.length < QUERY_ROW_CAP) { add(total / rows.length); add(rows.length); }
       const pool = pools.get(key) ?? { adds: true, values: [] };
       pools.set(key, pool);
       if (rows.length <= SHORT) pool.values.push(...values);

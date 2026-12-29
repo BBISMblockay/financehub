@@ -699,7 +699,7 @@ export function renderQueryResult(sql, rows, catalogIndex, meta = {}) {
   const rels = relationsInStatement(sql);
   if (!rels.length) return JSON.stringify(rows);
   const scope = describeEvidenceScope(sql, catalogIndex, { ...meta, rowCount });
-  const totals = columnTotals(sql, rows, QUERY_ROW_CAP);
+  const totals = columnTotals(sql, rows);
   return JSON.stringify({ evidence_scope: scope, ...(totals ? { column_totals: totals } : {}), rows });
 }
 
