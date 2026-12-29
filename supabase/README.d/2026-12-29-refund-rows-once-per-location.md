@@ -6,9 +6,9 @@ again after its location was mapped therefore left its refund under both tags.
 
 `shopify_drop_retagged_refunds(company, shop, source, refunds)` removes the old
 copy after each write. It proves a copy by recomputing the hash with the order
-id, never by day, SKU and amount, and removes nothing unless the current row is
-present. `shopify_refund_row_hash()` must match `buildRefundRow()` in
+id, never by day, SKU and amount, and removes nothing unless every current row
+is present. `shopify_refund_row_hash()` must match `buildRefundRow()` in
 `scripts/lib/shopify-sync-core.mjs`. The migration also removes the copies that
-already existed.
+already existed, where Shopify's refund total for the order proves the extra row.
 
 Tests: `scripts/tests/shopify-refund-retag-database.test.mjs`.

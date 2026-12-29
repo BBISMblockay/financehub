@@ -5196,7 +5196,7 @@ jobs:
       - name: Refund rows once per location (real PostgreSQL)
         run: |
           node scripts/tests/shopify-refund-retag-database.test.mjs
-          for m in nokeep anyorder otherloc samefetch nowatermark norebuildcall nohistorycall noedgecall swallow; do
+          for m in nokeep anykeep anyorder otherloc timestamponly staletotal orderlevel nowatermark norebuildcall nohistorycall noedgecall swallow; do
             out="$(REFUND_RETAG_MUTATION="$m" node scripts/tests/shopify-refund-retag-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ] || printf '%s' "$out" | grep -q 'matched nothing'; then
               echo "::error::mutation $m did not fail the suite for its own reason"

@@ -880,7 +880,7 @@ export function buildRefundRow({
  * The rows hold no order id, so which row is an old copy is decided in the
  * database by recomputing the hash with this order's id and the row's own tag
  * (shopify_drop_retagged_refunds, 20261229170000). Called AFTER the rows are
- * written; it never removes a refund whose current copy is not there.
+ * written; it removes nothing unless every current row of the refund is there.
  */
 export async function dropRetaggedRefunds(supabase, connection, refundKeys = []) {
   let dropped = 0;
