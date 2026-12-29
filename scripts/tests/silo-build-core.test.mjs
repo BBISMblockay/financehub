@@ -168,11 +168,15 @@ test('choices make a choice column, whatever the answer called it', () => {
 });
 
 test('which typed lines are about the open build', async () => {
-  const { changeOf } = await import('../../v2/silo-builds.mjs');
+  const { changeOf, mayChange } = await import('../../v2/silo-builds.mjs');
+  for (const q of ['Have SILO fill Action Item', 'add a due date column']) assert.equal(mayChange(q), true, q);
+  for (const q of ['open sales week', 'how did hoodies do', 'set it to what?']) assert.equal(mayChange(q), false, q);
   const b = made([SUBJ, NOTE, { name: 'Action Item' }], []);
-  for (const q of ['Make Status a dropdown: New, Waiting, Done', 'please add a due date column', 'put overdue rows on top', 'add a chart of rows by owner', 'make Status a dropdown in this tracker', 'please add a column to the tracker']) assert.equal(changeOf(q, b), 'change', q);
-  for (const q of ['add the description or notes containing the actual email content', 'change this to weekly', 'make a tracker of open POs', 'show me a table of late shipments', 'add another tracker for Jenny']) assert.equal(changeOf(q, b), 'maybe', q);
-  for (const q of ['add a task for Jenny to call the factory', 'what is overdue in the tracker?', 'which rows are late', 'create a purchase order']) assert.equal(changeOf(q, b), '', q);
+  for (const q of ['Make Status a dropdown: New, Waiting, Done', 'please add a due date column', 'put overdue rows on top', 'add a chart of rows by owner', 'make Status a dropdown in this tracker', 'please add a column to the tracker',
+    'Have SILO fill Action Item from each email, and start Status as New.', 'start Action Item blank']) assert.equal(changeOf(q, b), 'change', q);
+  for (const q of ['add the description or notes containing the actual email content', 'change this to weekly', 'make a tracker of open POs', 'show me a table of late shipments', 'add another tracker for Jenny',
+    'SILO should write the Action Item', 'Write notes for the ops call']) assert.equal(changeOf(q, b), 'maybe', q);
+  for (const q of ['add a task for Jenny to call the factory', 'what is overdue in the tracker?', 'which rows are late', 'create a purchase order', 'have SILO email Jenny', 'write an email about the status', "Write an action item list for Monday's meeting"]) assert.equal(changeOf(q, b), '', q);
 });
 
 // ── Trackers that fill themselves ─────────────────────────────────────────
@@ -274,4 +278,80 @@ test('what was typed is laid over what was saved meanwhile, cell by cell', async
   const out = laidOver(base, mine, now);
   assert.deepEqual(out.rows.map((r) => [r._key, r.Subject, r.Notes, r.Owner]), [['n', 'New', '', ''], ['a', 'A2', 'typed', 'Jen'], ['m2', '', 'added', '']],
     'the run\'s rows and values, their typing, their added row, their removed row; one the run took away stays away');
+});
+
+const MAIL = (over = {}) => ({ title: 'Mail', schedule: null, spec: {
+  sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 'search_threads', arguments: { query: 'from:brett newer_than:2d', max: 25 } }],
+  blocks: [{ type: 'grid', source: 'C1', sort: { column: 'Due', dir: 'asc' }, columns: [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'Due', type: 'date' },
+    { name: 'Action', type: 'text', fill: 'What to do next.' }, { name: 'Status', type: 'choice', options: ['New', 'Done'], start: 'New' }] }], ...over } });
+const said = (b) => Object.fromEntries(C.linesOf(b).map((l) => [l.key, l.text]));
+
+test('a build with no words of its own says what it does, from its design', () => {
+  assert.deepEqual(said(MAIL()), { purpose: '', reads: 'Gmail: from brett, the last 2 days.', shows: 'Subject, Due, Action and Status.', writes: 'Action: What to do next.',
+    order: 'Due, earliest on top. Finished rows last.', runs: 'When you press Refresh. New rows start with Status New.' });
+  const b = { ...MAIL({ sources: [{ id: 'S1', kind: 'sql', sql: 'with recent as (select * from public.silo_sales_v2) select * from recent join bank_balances_v b on true' }],
+    blocks: [{ type: 'kpi', title: 'Cash', source: 'S1' }] }), schedule: { cadence: 'weekdays', at: '07:00', mode: 'append' } };
+  assert.deepEqual(said(b), { purpose: '', reads: 'SILO: sales and bank balances.', shows: 'Cash.', runs: 'Every weekday at 7:00 AM. Adds new rows.' });
+});
+
+test('a search SILO cannot put wholly into words is shown as it is', () => {
+  const reads = (query) => { const b = MAIL(); b.spec.sources[0].arguments.query = query; return said(b).reads; };
+  assert.equal(reads('is:unread newer_than:1d subject:"past due"'), 'Gmail: about "past due", the last day, unread.');
+  for (const q of ['from:brett -label:done', 'from:(brett OR dana)', 'samples from:brett']) assert.equal(reads(q), 'Gmail: ' + q + '.');
+});
+
+test('a line stands while its part does, and says what the part is once it changed another way', () => {
+  const b = C.stampWords(MAIL({ words: { purpose: 'Nothing from Brett is missed.', reads: 'Emails from Brett, the last two days.', order: 'Most urgent first.', nope: 'x', runs: 7 } }));
+  assert.deepEqual(Object.keys(b.spec.words), ['purpose', 'reads', 'order']);
+  assert.equal(said(b).order, 'Most urgent first.');
+  b.spec.blocks[0].sort = { column: 'Subject', dir: 'asc' };
+  C.stampWords(b);
+  assert.deepEqual([said(b).order, said(b).reads, said(b).purpose], ['Subject, A to Z. Finished rows last.', 'Emails from Brett, the last two days.', 'Nothing from Brett is missed.']);
+  b.spec.blocks[0].sort = { dir: 'asc', column: 'Due' };
+  assert.equal(said(b).order, 'Most urgent first.', 'back as it was, its words are true again');
+});
+
+test('a change: the person\'s own words stay word for word; the rest move only with their part', () => {
+  const base = C.stampWords(MAIL({ words: { purpose: 'P', reads: 'Brett\'s mail', shows: 'The table', order: 'Soonest first' } }));
+  const made = MAIL({ words: { purpose: 'P reworded', reads: 'Mail from Dana', shows: 'A table', order: 'By date' } });
+  made.spec.sources[0].arguments.query = 'from:dana';
+  assert.deepEqual(said(C.wordsAfter(base, made, { edited: { reads: 'whatever Dana sends' } })), { ...said(base), reads: 'whatever Dana sends' });
+  const talked = MAIL({ words: { reads: 'Mail from Dana', shows: 'A table' } }); talked.spec.sources[0].arguments.query = 'from:dana';
+  assert.deepEqual([said(C.wordsAfter(base, talked)).reads, said(talked).shows], ['Mail from Dana', 'The table']);
+  const not = MAIL(); C.wordsAfter(base, not, { edited: { reads: 'my bank' }, undone: ['reads'] });
+  assert.equal(said(not).reads, 'Brett\'s mail', 'what could not be done is not kept as if it were');
+});
+
+test('an order by choice is another order when the choices are put in another order', () => {
+  const b = MAIL({ words: { order: 'High first.' } }), g = b.spec.blocks[0];
+  g.columns.push({ name: 'Priority', type: 'choice', options: ['High', 'Low'] }); g.sort = { column: 'Priority', dir: 'asc' };
+  C.stampWords(b);
+  assert.equal(said(b).order, 'High first.');
+  g.columns.at(-1).options = ['Low', 'High'];
+  assert.equal(said(b).order, 'Priority, first choice on top. Finished rows last.');
+});
+
+test('a fill counts the rows it read and found nothing in, never one it could not read or a person filled', () => {
+  const cols = [{ name: 'A', type: 'text', fill: 'x' }], due = (k, A = '') => ({ _key: k, A, _due: { n: 0 } });
+  const r = C.applyFill([due('a'), due('b'), due('c'), due('d', 'typed'), due('e')], cols, { a: { cells: { A: 'Pay' } }, b: { cells: {} }, c: { n: 1, why: 'gone' }, d: { cells: {} } });
+  assert.deepEqual([r.filled, r.empty], [1, 1]);
+});
+
+test('a line with every column\'s own instruction is kept whole', () => {
+  const columns = Array.from({ length: 24 }, (_, i) => ({ name: 'Column number ' + i, type: 'text', fill: 'x'.repeat(300) }));
+  const b = { spec: { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 't' }], blocks: [{ type: 'grid', source: 'C1', columns }] } };
+  const line = C.linesOf(b).find((l) => l.key === 'writes').text;
+  assert.ok(line.length > 7000);
+  assert.equal(C.cleanWords({ writes: line }).writes.t, line);
+});
+
+test('dates made live leave a line about that read as it was written', async () => {
+  const { liveDates, normalise } = await import('../../v2/silo-builds.mjs');
+  globalThis.SiloReportDateFreeze = { forAutoSave: () => ({ plan: { queries: ['q'], parameters: [] } }) };
+  globalThis.SiloReportParams = { substitute: () => ({ sql: 'select live' }) };
+  try {
+    const b = liveDates(normalise({ title: 'S', spec: { words: { reads: 'Daily sales this month.' }, sources: [{ id: 'R1', kind: 'sql', sql: "select 1 where d > '2026-12-01'" }], blocks: [{ type: 'line', title: 'Sales', source: 'R1' }] } }), 'sales this month');
+    assert.equal(b.spec.sources[0].sql, 'select live');
+    assert.equal(C.linesOf(b).find((l) => l.key === 'reads').text, 'Daily sales this month.');
+  } finally { delete globalThis.SiloReportDateFreeze; delete globalThis.SiloReportParams; }
 });

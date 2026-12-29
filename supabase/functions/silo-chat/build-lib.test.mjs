@@ -196,3 +196,34 @@ test('a grid with no source has nothing for SILO to fill from', () => {
   const b = cleanBuild({ title: 'Steps', blocks: [{ type: 'grid', columns: [{ name: 'Step' }, { name: 'A', fill: 'x' }, { name: 'S', type: 'choice', options: ['New'], start: 'New' }], rows: [{ Step: 'Call' }] }] }, { leftOut: left });
   assert.deepEqual([b.spec.blocks[0].columns[1].fill, b.rows[0].S, b.rows[0]._due, left.length], [undefined, 'New', undefined, 1]);
 });
+
+test('the person\'s own instructions: sent as the change, kept out of the design, and what is not done is said', () => {
+  const raw = { title: 'Mail', mode: 'revise', id: 'aaaaaaaa-0000-4000-8000-000000000001', version: 2, instructions: { reads: 'Brett\'s mail', order: 'Soonest first', nope: 'x' }, edited: { reads: 'Dana\'s mail', runs: 'Never' }, rows: [],
+    spec: { words: { purpose: { t: 'SECRET' } }, sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 'search_threads', arguments: {} }], blocks: [{ type: 'grid', source: 'C1', key: 'id', columns: [{ name: 'Subject', type: 'text', field: 'subject' }] }] } };
+  const context = cleanBuildContext(raw);
+  assert.deepEqual([context.instructions, context.edited, context.spec.words], [{ reads: 'Brett\'s mail', order: 'Soonest first' }, { reads: 'Dana\'s mail', runs: 'Never' }, undefined]);
+  const asked = buildContextMessage(context);
+  assert.ok(asked.includes(JSON.stringify(context.edited)) && asked.includes('undone'));
+  assert.ok(!buildContextMessage(cleanBuildContext({ ...raw, edited: undefined })).includes('undone'));
+  assert.equal(cleanBuildContext({ ...raw, mode: 'fork' }).edited, undefined);
+  const input = { title: 'Mail', blocks: [{ type: 'grid', source: 'S1', key: 'id', columns: [{ name: 'Subject', field: 'subject' }] }], schedule: { off: true },
+    instructions: { reads: 'Dana\'s mail', shows: 'Subject' }, undone: [{ line: 'reads', why: 'Gmail was not read.' }, { line: 'order', why: 'never asked' }] };
+  const b = cleanBuild(input, { context });
+  assert.deepEqual([b.spec.words.shows, b.edited, b.undone, b.schedule], [{ t: 'Subject' }, context.edited, [{ line: 'reads', why: 'Gmail was not read.' }], null]);
+  const fresh = cleanBuild({ ...input, blocks: [{ type: 'grid', columns: [{ name: 'Step' }] }] }, {});
+  assert.deepEqual([fresh.edited, fresh.undone, fresh.schedule], [undefined, undefined, undefined]);
+});
+
+test('only a read that answered as expected says so: an empty list does, a missing or wrong path does not', () => {
+  const grid = (path) => ({ title: 'Mail', blocks: [{ type: 'grid', source: 'C1', key: 'id', ...(path ? { rows_path: path } : {}), columns: [{ name: 'Subject', field: 'subject' }] }] });
+  const of = (structured, path) => { const b = cleanBuild(grid(path), { appReads: [{ ...gmail, structured }] }); return [b.rows.length, b.rows_read === true]; };
+  assert.deepEqual(of(gmail.structured, 'threads'), [2, true]);
+  assert.deepEqual(of({ threads: [] }, 'threads'), [0, true]);
+  assert.deepEqual(of({}, null), [0, true], 'Gmail says no matches with {}');
+  assert.deepEqual(of({ messages: [{ id: 'm1', subject: 'x' }] }, 'threads'), [0, false]);
+  assert.deepEqual(of({ error: 'try later' }, null), [0, false]);
+  assert.deepEqual(of({ ...gmail.structured, nextPageToken: 'p2' }, 'threads'), [2, false], 'one page of several is not all of it');
+  assert.deepEqual(of({ threads: gmail.structured.threads, page_info: { has_next_page: true } }, 'threads'), [2, false]);
+  assert.deepEqual(of({ ...gmail.structured, nextPageToken: '' }, 'threads'), [2, true]);
+  assert.deepEqual(of({ threads: [{ id: 't1', title: 'x' }] }, 'threads'), [1, false], 'rows without the fields asked for');
+});

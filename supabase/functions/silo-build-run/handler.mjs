@@ -66,8 +66,9 @@ function sameRead(spec, schedule, spec2, schedule2, grid) {
   if (!g2 || g2.source !== grid.source) return false;
   const src = (x) => JSON.stringify((x?.sources || []).find((s) => s?.id === grid.source) || null);
   const shape = (g) => JSON.stringify({ columns: g.columns || [], key: g.key || null, rows_path: g.rows_path || null, detail: g.detail || null });
+  const why = (x) => x?.words?.purpose?.t || '';
   const mode = (sc) => (sc?.mode === 'append' ? 'append' : 'refresh');
-  return src(spec) === src(spec2) && shape(grid) === shape(g2) && mode(schedule) === mode(schedule2);
+  return src(spec) === src(spec2) && why(spec) === why(spec2) && shape(grid) === shape(g2) && mode(schedule) === mode(schedule2);
 }
 
 /** The second read and the filled columns, for the rows waiting for them. */
@@ -75,7 +76,7 @@ async function fillFor({ db, build, grid, source, rows, fetchImpl, now, actionsO
   const detail = source.kind === 'app' && actionsOn ? grid.detail || null : null;
   let visible = null;
   return await fillRows({
-    rows, columns: grid.columns, detail, deadline, clock,
+    rows, columns: grid.columns, purpose: build.spec?.words?.purpose?.t, detail, deadline, clock,
     read: async (toolName, args) => {
       visible ||= Promise.resolve(db.rpc('silo_build_owner_connections', { p_build: build.id })).then(check);
       return read({ rows: (await visible) || [], label: source.connection, toolName, args, admin: db, fetchImpl, now, userId: build.created_by });

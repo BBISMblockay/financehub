@@ -378,10 +378,9 @@ const walk = async (page) => {
 };
 // Bring one story into the focus the way a person would: → until it is there.
 const openS = async (page, key) => {
-  if (await page.locator('.tc-back').count()) {
-    await press(page, '.tc-back');
-    await page.waitForFunction(() => !!document.querySelector('[data-head] [data-check]'));
-  }
+  // Escape may already be taking the view back: look and press in one step.
+  await page.evaluate(() => { const b = document.querySelector('.tc-back'); if (b) b.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  await page.waitForFunction(() => !!document.querySelector('[data-head] [data-check]'));
   for (let i = 0; i < 12 && (await focusKey(page)) !== key; i++) await next(page);
   if ((await focusKey(page)) !== key) throw new Error('could not bring ' + key + ' into focus');
 };
