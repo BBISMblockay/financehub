@@ -218,7 +218,14 @@ const held=ui.SiloPayLetter.mount(untitled,async()=>untitled,null,{letter:templa
 assert.equal(all(held).find(el=>el.tag==='button').disabled,true);
 assert.ok(all(held).some(el=>el.textContent.includes('uses a job title')));
 assert.equal(sameLetterFacts({...recorded,benefits:[1]},{...recorded,benefits:[2]}),false,'costs that moved stop a print');
-assert.deepEqual(['DANA WHITLOCK','MARY-ANN FERN','JJ FERN','Fern, Theo A','Kate McFern'].map(ui.SiloPayLetter.firstName),['Dana','Mary-Ann','JJ','Theo','Kate']);
+assert.deepEqual(['DANA WHITLOCK','MARY-ANN FERN','JJ FERN','Fern, Theo A','Kate McFern','JJ FERN, III','DANA FERN, JR.','FERN, JJ III'].map(ui.SiloPayLetter.firstName),['Dana','Mary-Ann','JJ','Theo','Kate','JJ','Dana','JJ']);
+const names={'DANA WHITLOCK':'Dana Whitlock',"MARY-ANN O'FERN":"Mary-Ann O'Fern",'JJ MCFERN III':'JJ McFern III','THEO DE LA FERN JR':'Theo De La Fern Jr','ANA NG':'Ana Ng','MACY FERN':'Macy Fern','FERN, JJ':'Fern, JJ','FERN,JJ':'Fern, JJ','JJ FERN, III':'JJ Fern, III','DANA FERN, JR.':'Dana Fern, Jr.','FERN, JJ III':'Fern, JJ III','FERN JR., JJ':'Fern Jr., JJ','NG, THEO A':'Ng, Theo A','Anna DeFern':'Anna DeFern','THEO A. FERN':'Theo A. Fern'};
+for(const [stored,printed] of Object.entries(names))assert.equal(ui.SiloPayLetter.fullName(stored),printed);
+for(const [stored,printed] of [['FERN, JJ','Fern, JJ'],['JJ FERN, III','JJ Fern, III']]){
+  const initialed=said({...recorded,name:stored},{letter:template});
+  assert.ok(initialed.includes('2027 letter for '+printed) && initialed.includes('Hi JJ,'),stored);
+}
+assert.ok(said({...recorded,name:'DANA WHITLOCK'},{letter:template}).includes('2027 letter for Dana Whitlock'));
 const undecided={...recorded,decision:null}, page=stubNode('article');
 ui.SiloPayLetter.preview(page,undecided,template,lines);
 assert.ok(all(page).some(el=>el.textContent==='Base pay (unchanged)'));
