@@ -40,22 +40,32 @@ const MUTATIONS = {
   anystate: ["return method === 'PATCH' && id.length === 1 && ", 'return true || '],
   anyupsert: ['!/resolution=/.test(prefer) && ', ''],
   anychat: ['if (users.includes(r.created_by)) ours', 'ours'],
+  lookwrites: ["writeTargets(method, url, body) === true", 'true', 'look.mjs'],
+  lookcalls: ["  if (path.startsWith('/functions/v1/')) return false;\n", '', 'look.mjs'],
+  lookuploads: ["(method === 'POST' && path.startsWith('/storage/v1/object/sign/'))", "method === 'POST'", 'look.mjs'],
+  lookloads: ['|:\\/\\//i.test(bare)', '/i.test("")', 'look.mjs'],
+  looklost: ["if (a.join('\\n') !== b.join('\\n'))", 'if (false)', 'look.mjs'],
+  looksmaller: ['c.h < 44 && c.h < p.h', 'false', 'look.mjs'],
+  lookasks: ['if (!asked.has(r)) out', 'if (false) out', 'look.mjs'],
+  lookfaint: ['<= f.ratio)) out', '<= f.ratio) && false) out', 'look.mjs'],
+  lookunguarded: ['  await guard(admin, args.company);\n', '', 'look.mjs'],
   noguard: ['  await guard(admin, args.company);\n', ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
 const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
 mkdirSync(dir, { recursive: true });
-for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs']) copyFileSync(join(BANK, f), join(dir, f));
 writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
   .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 if (mutation) {
-  const [from, to] = MUTATIONS[mutation];
-  const p = join(dir, 'week-run.mjs'); const src = readFileSync(p, 'utf8');
+  const [from, to, file = 'week-run.mjs'] = MUTATIONS[mutation];
+  const p = join(dir, file); const src = readFileSync(p, 'utf8');
   assert.ok(src.includes(from), `mutation ${mutation} no longer matches`);
   writeFileSync(p, src.replace(from, to));
 }
 const W = await import(pathToFileURL(join(dir, 'week-run.mjs')).href);
+const L = await import(pathToFileURL(join(dir, 'look.mjs')).href);
 const { WEEK, PEOPLE, pick, textOf } = await import(pathToFileURL(join(dir, 'week.mjs')).href);
 const { fill } = await import(pathToFileURL(join(dir, 'scenarios.mjs')).href);
 const runner = readFileSync(join(dir, 'week-run.mjs'), 'utf8');
@@ -255,4 +265,49 @@ test('the task card a quick answer carries is known, as a slow one is, so its ow
   const src = readFileSync(new URL('../beacon-bank/week-run.mjs', import.meta.url), 'utf8');
   const listens = new RegExp(src.match(/if \(\/(silo_chat_responses\|.*?)\/\.test/)[1]);
   for (const u of ['/rest/v1/silo_chat_responses', '/functions/v1/silo-chat', '/functions/v1/silo-action-run']) assert.ok(listens.test(u), u);
+});
+
+test('a look reads and nothing else', () => {
+  const at = (p) => `https://x.supabase.co${p}`;
+  for (const [m, p] of [['GET', '/rest/v1/silo_builds?select=id'], ['POST', '/rest/v1/rpc/chat_run_readonly_query'], ['GET', '/storage/v1/object/a/b.pdf'], ['POST', '/storage/v1/object/sign/a/b.pdf'], ['GET', '/auth/v1/user']])
+    assert.equal(L.mayRead(m, at(p), '{}'), true, `${m} ${p}`);
+  for (const [m, p] of [['POST', '/functions/v1/silo-chat'], ['POST', '/functions/v1/silo-action-run'], ['POST', '/rest/v1/beacon_chats'], ['PATCH', '/rest/v1/silo_builds?id=eq.11111111-1111-4111-8111-111111111111'],
+    ['POST', '/rest/v1/payment_requests'], ['POST', '/rest/v1/rpc/beacon_save_record'], ['POST', '/rest/v1/rpc/silo_today_read_claim'], ['DELETE', '/rest/v1/silo_builds'], ['POST', '/storage/v1/object/a/b.pdf']])
+    assert.equal(L.mayRead(m, at(p), '{}'), false, `${m} ${p}`);
+  const src = readFileSync(join(dir, 'look.mjs'), 'utf8');
+  assert.ok(src.indexOf('await guard(admin, args.company)') > 0 && src.indexOf('await guard(admin, args.company)') < src.indexOf("await roleUser("), 'the workspace has to allow it first');
+});
+
+test('a stylesheet that could fetch anything is refused', () => {
+  assert.equal(L.safeSheet('/* see https://a.test */ .a { color: var(--b); }'), '/* see https://a.test */ .a { color: var(--b); }');
+  for (const css of ['', '  ', '.a{background:url(//x)}', '.a{background:URL ("x")}', '@import "x";', '.a{background:image-set("https://x" 1x)}', '.a{background:\\75rl(x)}', '.a::after{content:"https://x"}'])
+    assert.throws(() => L.safeSheet(css), /look:/, css);
+});
+
+test('a look says when a control is lost, renamed, moved or shrunk, and when the page asks for more', () => {
+  const c = (name, h = 40, off = false) => ({ what: 'button', name, off, w: 80, h });
+  const s = (x = {}) => ({ reached: true, controls: [c('Save'), c('Share')], requests: ['GET /a'], faint: [{ on: 'x', text: 'old', ratio: 4 }], sideways: false, ...x });
+  const phone = { phone: true };
+  assert.deepEqual(L.differences(s(), s({ controls: [c('Save', 44), c('Share')] }), phone), []);
+  assert.deepEqual(L.differences(s(), s({ controls: [c('Save', 32), c('Share')] })), [], 'a mouse needs no finger-sized press');
+  for (const [now, says] of [[{ controls: [c('Save')] }, /number 2.*Share.*none/], [{ controls: [c('Share'), c('Save')] }, /number 1/], [{ controls: [c('Save', 40, true), c('Share')] }, /\(off\)/],
+    [{ controls: [c('Save'), c('Share'), c('New')] }, /number 3: none is now.*New/], [{ controls: [c('Save', 32), c('Share')] }, /smaller press/], [{ requests: ['GET /a', 'GET /b'] }, /new request: GET \/b/],
+    [{ requests: [] }, /request gone/], [{ faint: [{ on: 'x', text: 'old', ratio: 3 }] }, /too faint/], [{ faint: [{ on: 'y', text: 'new', ratio: 4.4 }] }, /too faint/], [{ sideways: true }, /sideways/], [{ reached: false }, /no longer opens/]])
+    assert.match(L.differences(s(), s(now), phone).join('; '), says);
+  assert.deepEqual(L.differences(s(), s({ faint: [] }), phone), [], 'easier to read is not a fault');
+});
+
+test('two visits that ask the same thing are the same requests', () => {
+  const k = (id, at) => L.requestKey('POST', `https://x.supabase.co/rest/v1/rpc/f?t=eq.${encodeURIComponent(at)}`, JSON.stringify({ id, at, n: 1 }));
+  assert.equal(k('11111111-1111-4111-8111-111111111111', '2026-12-29T07:00:01.123Z'), k('22222222-1111-4111-8111-111111111111', '2026-12-29T07:09:00+00:00'));
+  assert.notEqual(L.requestKey('GET', 'https://x.co/rest/v1/a?limit=1'), L.requestKey('GET', 'https://x.co/rest/v1/a?limit=2'));
+});
+
+test('the preview takes one stylesheet by its full commit, and never plays the week as well', () => {
+  const wf = readFileSync(join(ROOT, '.github/workflows/beacon-week.yml'), 'utf8');
+  const shape = new RegExp(wf.match(/=~ (\^\S+\$) \]\]/)[1]);
+  assert.ok(shape.test(`${'a'.repeat(40)}:v2/canvas-finish.css`));
+  for (const bad of ['main:v2/a.css', `${'a'.repeat(40)}:v2/../x.css`, `${'a'.repeat(40)}:v2/a.js`, `${'a'.repeat(40)}:v2/a.css; ls`]) assert.ok(!shape.test(bad), bad);
+  assert.match(wf, /if: inputs\.look != ''/); assert.match(wf, /name: Play the week\n\s+if: inputs\.look == ''/);
+  assert.ok(wf.indexOf('openssl x509') < wf.indexOf('look.mjs --'), 'an unreadable certificate stops it first');
 });
