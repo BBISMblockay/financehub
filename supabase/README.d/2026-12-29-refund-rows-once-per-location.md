@@ -9,6 +9,7 @@ copy after each write. It proves a copy by recomputing the hash with the order
 id, never by day, SKU and amount, and removes nothing unless every current row
 is present. `shopify_refund_row_hash()` must match `buildRefundRow()` in
 `scripts/lib/shopify-sync-core.mjs`. The migration also removes the copies that
-already existed, where Shopify's refund total for the order proves the extra row.
+already existed, where the older row is certain to have been the whole
+refund (its header lists the four conditions).
 
 Tests: `scripts/tests/shopify-refund-retag-database.test.mjs`.
