@@ -29,6 +29,8 @@ const SHOTS = process.env.V2_SHOT_DIR;
 
 const MUT = process.env.SILO_BOARDS_MUTATION || '';
 const MUTATIONS = {
+  // The canvas letters a board's records its own way: AbC-12 is not ABC-12.
+  shoutedcells: ['/canvas-finish.css', ':is(#grid, .v3-tiles) .dw-table th {', ':is(#grid, .v3-tiles) .dw-table :is(th, td) {'],
   // The canvas draws a board as the plain dashboard page does.
   lookless: ['/dashboard-page.js', 'look: host && host.look', 'look: null'],
   // A row's share is of the biggest row, not of the total.
@@ -143,10 +145,11 @@ const drawn = (page, n) => until(page, (want) => {
   const tiles = [...document.querySelectorAll('#grid .dw')];
   return tiles.length === want && tiles.every((t) => t.querySelector('canvas, table, .dw-kpi-value, .kpi-value, [class*="kpi"]'));
 }, n);
-/** What a reader sees on each tile, charts by the options they were drawn with. */
+/** What a reader sees on each tile, headings as they are written and not as they are lettered, charts by the options they were drawn with. */
 const seen = (page) => page.evaluate(() => [...document.querySelectorAll('#grid .dw')].map((t) => {
   // The canvas adds one column of its own: each row's share of the total.
   for (const x of t.querySelectorAll('.cl-share')) x.hidden = true;
+  for (const h of t.querySelectorAll('th, th *')) h.style.textTransform = 'none';
   const c = t.querySelector('canvas'); const at = c && c.closest('[_echarts_instance_]');
   const o = at && window.echarts.getInstanceByDom(at).getOption();
   return [t.dataset.widgetId, t.innerText.replace(/\s+/g, ' ').trim(), o ? JSON.stringify([o.series.map((s) => [s.type, s.data]), o.dataset]) : ''];
