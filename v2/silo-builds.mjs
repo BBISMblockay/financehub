@@ -15,7 +15,8 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=5';
+import * as C from './silo-build-core.mjs?v=7';
+import * as R from './silo-reply-match.mjs?v=3';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
 const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
@@ -40,7 +41,7 @@ function whatItReads(b) {
   const n = b && b.spec ? normalise({ ...b, rows: [] }) : null;
   if (!n) return null;
   const g = n.spec.blocks.find((x) => x.type === 'grid') || {};
-  return JSON.stringify(sorted({ sources: n.spec.sources, source: g.source || null, key: g.key || null, path: g.rows_path || null, fields: (g.columns || []).filter((c) => c.field).map((c) => [c.field, c.type || null]), mode: (b.schedule && b.schedule.mode) || 'refresh' }));
+  return JSON.stringify(sorted({ sources: n.spec.sources, source: g.source || null, key: g.key || null, path: g.rows_path || null, fields: (g.columns || []).filter((c) => c.field).map((c) => [c.field, c.type || null]), ...(g.replies ? { replies: g.replies } : {}), mode: (b.schedule && b.schedule.mode) || 'refresh' }));
 }
 const checkedKey = (id) => 'silo-build-checked:' + id;
 function checkedAt(b) {
@@ -60,13 +61,15 @@ export function runTrouble(b) {
 export function readWords(before, out, build) {
   const errors = Object.values(out.data).filter((d) => d.error).length + (out.gridError && !Object.values(out.data).some((d) => d.error) ? 1 : 0);
   if (errors) return { ok: false, words: errors < build.spec.sources.length ? 'Some of it could not be read' : 'Could not be read' };
+  if (out.unsearched) return { ok: false, words: out.unsearched };
   const g = build.spec.blocks.find((b) => b.type === 'grid');
   if (!g || !g.source) return { ok: true, words: '' };
-  const was = new Map(before.map((r) => [String(r._key), JSON.stringify(r)])), now = new Map((build.rows || []).map((r) => [String(r._key), JSON.stringify(r)]));
+  // When a row was last looked for is no change in it.
+  const of = (rows) => new Map((rows || []).map(({ _look, ...r }) => [String(r._key), JSON.stringify(r)])), was = of(before), now = of(build.rows);
   const fresh = [...now.keys()].filter((k) => !was.has(k)).length, gone = [...was.keys()].filter((k) => !now.has(k)).length;
   const changed = [...now].filter(([k, r]) => was.has(k) && was.get(k) !== r).length;
   const said = [fresh && fresh + (fresh === 1 ? ' new row' : ' new rows'), changed && changed + ' changed', gone && gone + ' gone'].filter(Boolean);
-  return { ok: true, words: said.join(', ') || 'nothing new' };
+  return { ok: true, words: [said.join(', ') || 'nothing new', out.waiting].filter(Boolean).join(', ') };
 }
 const CADENCE_LABEL = { weekdays: 'Weekdays', daily: 'Every day', monday: 'Mondays', month_first: '1st of month' };
 const KIND_LABEL = { tracker: 'Tracker', tech_pack: 'Tech pack', brief: 'Brief', plan: 'Plan', comparison: 'Comparison',
@@ -112,7 +115,7 @@ export function normalise(raw) {
       if (grid || !Array.isArray(b.columns) || (b.source && !ids.has(b.source))) return false;
       grid = true;
       b.columns = b.columns.map(C.cleanColumn).filter(Boolean).slice(0, C.COLUMNS_MAX);
-      for (const [k, v] of [['sort', C.cleanSort(b.sort, b.columns)], ['detail', C.cleanDetail(b.detail)]]) if (v) b[k] = v; else delete b[k];
+      for (const [k, v] of [['sort', C.cleanSort(b.sort, b.columns)], ['detail', C.cleanDetail(b.detail)], ['replies', C.cleanReplies(b.replies, b.columns)]]) if (v) b[k] = v; else delete b[k];
       return b.columns.length > 0;
     }
     if (b.type === 'checklist') return Array.isArray(b.items);
@@ -380,6 +383,8 @@ export function whatChanged(base, made, names = new Map(), edited = {}, undone =
     }
     if (now.sort && JSON.stringify(now.sort) !== JSON.stringify(was.sort)) said.push('In order of ' + now.sort.column);
     if (now.detail && JSON.stringify(now.detail) !== JSON.stringify(was.detail)) said.push('Each new row is read in full');
+    if (now.replies && JSON.stringify(now.replies) !== JSON.stringify(was.replies)) said.push('Looks for replies in ' + now.replies.connection);
+    if (was.replies && !now.replies) said.push('No longer looks for replies');
     const rows = base.rows || [], has = new Map((made.rows || []).map((r) => [String(r._key), r]));
     const kept = rows.filter((r) => has.has(String(r._key))).length, fresh = (made.rows || []).length - kept;
     if (rows.length) out.rows = kept === rows.length ? (kept === 1 ? 'The row kept' : 'All ' + kept + ' rows kept') : kept + ' of ' + rows.length + ' rows kept';
@@ -461,13 +466,17 @@ export function laidOver(base, mine, now) {
   const was = new Map(((base && base.rows) || []).map((r) => [String(r._key), r])), here = new Map((mine.rows || []).map((r) => [String(r._key), r]));
   const own = g.columns.filter((c) => !c.field).map((c) => c.name);
   const mg = mine.spec.blocks.find((b) => b.type === 'grid') || {};
+  const answer = (n) => !!g.replies && [g.replies.words, g.replies.date, g.replies.link].includes(n);
+  const sameReplies = !!g.replies && JSON.stringify(sorted(mg.replies || null)) === JSON.stringify(sorted(g.replies));
   const sameAsk = fillAsk(mine) === fillAsk(now), same = (a, b) => JSON.stringify(sorted(a ?? null)) === JSON.stringify(sorted(b ?? null));
   out.rows = (out.rows || []).filter((r) => here.has(String(r._key)) || !was.has(String(r._key))).map((r) => {
     const m = here.get(String(r._key)), w = was.get(String(r._key)) || C.newRow({ _key: r._key }, g.columns, g.detail || null);
     if (!m) return r;
-    const row = { ...r };
-    for (const n of own) if (n in m && String(m[n] ?? '') !== String(w[n] ?? '')) {
+    // Reply cells go by which side looked last, not by which was typed in.
+    const row = sameReplies ? R.laterReplies(r, m, w, g.replies) : { ...r };
+    for (const n of own) if (!(sameReplies && answer(n)) && n in m && String(m[n] ?? '') !== String(w[n] ?? '')) {
       if (!C.siloWrote(m, n)) { row[n] = m[n]; continue; }
+      if (answer(n)) continue;
       // What SILO wrote goes only where a fill may: a cell still blank, for the same instruction.
       if (sameAsk && (row[n] ?? '') === '') { row[n] = m[n]; row._ai = { ...row._ai, [n]: m[n] }; }
     }
@@ -482,7 +491,7 @@ export function laidOver(base, mine, now) {
   // wrote in it for another instruction does not, and it waits for the new one.
   const added = (mine.rows || []).filter((r) => !was.has(String(r._key)) && !there.has(String(r._key)) && (r._manual || sameRead)).map((r) => {
     if (r._manual || sameAsk) return r;
-    const { _ai, _full, _due, _miss, ...row } = r;
+    const { _ai, _full, _due, _miss, _look, ...row } = r;
     for (const n of Object.keys(_ai || {})) if (C.siloWrote(r, n)) row[n] = '';
     return C.newRow(row, g.columns, g.detail || null);
   });
@@ -501,7 +510,7 @@ export function sameDesign(a, b) {
 export function contextOf(build, mode, edited) {
   const { asks: _asks, words: _words, ...spec } = clone(build.spec);
   const instructions = Object.fromEntries(C.linesOf(build).filter((l) => l.text).map((l) => [l.key, l.text]));
-  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
+  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, _look, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
 }
 
 /* What is stored. */
@@ -541,13 +550,13 @@ function fillFor(o, build, grid, source, due) {
  * their own connection when `withApps`. Returns how many grid rows were new.
  * A `draft` is a change nobody has saved yet: a row someone typed in stays
  * though the read no longer finds it, and a row the change removed stays out. */
-export async function refresh(build, o, { withApps = false, grid: withGrid = true, draft = false } = {}) {
+export async function refresh(build, o, { withApps = false, grid: withGrid = true, draft = false, replies = withApps } = {}) {
   const data = {};
   await Promise.all(build.spec.sources.filter((s) => s.kind === 'sql').map((s) =>
     readSql(o, s.sql).then((rows) => { data[s.id] = { rows }; }, (e) => { data[s.id] = { error: String(e && e.message || e) }; })));
   const grid = build.spec.blocks.find((b) => b.type === 'grid');
   const src = grid && grid.source ? build.spec.sources.find((s) => s.id === grid.source) : null;
-  let added = 0, gridError = null;
+  let added = 0, gridError = null, unsearched = '', waiting = '';
   if (withGrid && src && (src.kind === 'sql' || withApps)) {
     try {
       const incoming = src.kind === 'sql'
@@ -562,9 +571,18 @@ export async function refresh(build, o, { withApps = false, grid: withGrid = tru
       }
       build.rows = merged.rows.slice(0, C.ROWS_MAX);
       added = merged.added;
+      if (grid.replies) {
+        // Its owner's mailbox and nobody else's: what is found is stored for all who open it.
+        const looked = replies && (!build.created_by || build.created_by === o.userId)
+          ? await R.lookForReplies({ rows: build.rows, replies: grid.replies, read: (tool, args) => readApp(o, { connection: grid.replies.connection, tool, arguments: args }) }) : null;
+        build.rows = R.applyReplies(build.rows, grid.replies, looked).rows;
+        const said = (x) => R.repliesWords(x, grid.replies.connection).replace(/\.$/, '');
+        if (looked && looked.unread) unsearched = said({ unread: looked.unread });
+        else if (looked && looked.waiting) waiting = said({ waiting: looked.waiting });
+      }
     } catch (e) { gridError = String(e && e.message || e); }
   }
-  return { data, added, gridError };
+  return { data, added, gridError, ...(unsearched ? { unsearched } : {}), ...(waiting ? { waiting } : {}) };
 }
 
 /* ------------------------------------------------------------ drawing */
@@ -575,6 +593,8 @@ function sourcePills(build) {
     const n = s.kind === 'sql' ? 'SILO' : s.connection;
     if (!names.includes(n)) names.push(n);
   }
+  const g = build.spec.blocks.find((b) => b.type === 'grid');
+  if (g && g.replies && !names.includes(g.replies.connection)) names.push(g.replies.connection);
   return names;
 }
 
@@ -950,6 +970,12 @@ export function mount(host, build, o) {
   /** Typing: kept by itself on a build already saved. */
   const typedNow = (redraw) => { markDirty(); if (redraw) draw(); soon(); };
 
+  /** Where its columns are still there to hold them, a grid goes on looking for replies. */
+  function keepReplies(g, was, name) {
+    const next = C.cleanReplies(Object.fromEntries(Object.entries(g.replies).map(([k, v]) => [k, k !== 'connection' && v === was ? name : v])), g.columns);
+    if (next) g.replies = next; else delete g.replies;
+  }
+
   const ctl = {
     setCell(key, name, v) {
       const g = grid(), row = (st.build.rows || []).find((x) => String(x._key) === String(key)); if (!row || row[name] === v) return;
@@ -1009,12 +1035,14 @@ export function mount(host, build, o) {
       if (col.fill && col.fill !== was.fill) st.offer = [...new Set([...(st.offer || []).filter((n) => n !== was.name), col.name])];
       if (g.sort && g.sort.column === was.name) g.sort.column = col.name;
       g.columns[i] = col;
+      if (g.replies) keepReplies(g, was.name, col.name);
       st.build.rows = C.reshapeRows(st.build.rows || [], g.columns);
       delete col.from; st.editing = null; touch();
     },
     removeColumn(i) {
       const g = grid(); if (g.columns.length <= 1) { say('A table keeps at least one column.', 'error'); return; }
       const [gone] = g.columns.splice(i, 1); if (g.sort && g.sort.column === gone.name) delete g.sort;
+      if (g.replies) keepReplies(g);
       st.build.rows = C.reshapeRows(st.build.rows || [], g.columns); st.editing = null; touch();
     },
     setItem(bi, i, done) { st.build.spec.blocks[bi].items[i].done = done; typedNow(true); },
@@ -1581,7 +1609,7 @@ export function mount(host, build, o) {
   void run_initial();
   async function run_initial() {
     st.reading = true; paintHead();
-    const out = await refresh(st.build, o, { withApps: false, draft: st.draft });
+    const out = await refresh(st.build, o, { withApps: false, draft: st.draft, replies: st.draft || !st.build.id });
     st.data = out.data; st.readError = out.gridError; st.reading = false;
     showFigures();
     if (root.isConnected || !host.isConnected) draw();

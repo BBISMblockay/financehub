@@ -17,18 +17,24 @@
 //     filled (silo-build-fill.mjs), at most FILL_LIMIT a run, only in blank
 //     cells. That never holds the rows back: without it they are stored as
 //     they came and wait for the next run.
+//   * a grid that looks for replies has the owner's own mailbox searched for
+//     an answer about each row (silo-reply-match.mjs), which goes only in its
+//     reply columns. A mailbox that cannot be searched never holds rows back.
 // Nothing here writes a business record or sends anything.
 // Bundles _shared/silo-build-core.mjs and silo-build-fill.mjs: a merge that changes only the shared
 // file deploys nothing, so a change there touches this folder too (last:
-// 2026-12-29, signatures with nothing marking them).
+// 2026-12-29, builds that look for replies).
 import { mergeRows, rowsFromSource, appResultRows, requireRowArray, needsFill, applyFill } from '../_shared/silo-build-core.mjs';
 import { fillRows, fillWords } from '../_shared/silo-build-fill.mjs';
+import { lookForReplies, applyReplies, repliesWords, readState } from '../_shared/silo-reply-match.mjs';
 import { readVisibleConnection, Refusal } from '../silo-action-run/handler.mjs';
 
 export const RUN_BUDGET_MS = 100000;
 export const ROOM_MS = 30000;
 // How long one build may take to read and fill its new rows.
 export const FILL_MS = 45000;
+// And to look for its replies.
+export const REPLIES_MS = 25000;
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -68,7 +74,7 @@ function sameRead(spec, schedule, spec2, schedule2, grid) {
   const g2 = (spec2?.blocks || []).find((b) => b?.type === 'grid' && b.source);
   if (!g2 || g2.source !== grid.source) return false;
   const src = (x) => JSON.stringify((x?.sources || []).find((s) => s?.id === grid.source) || null);
-  const shape = (g) => JSON.stringify({ columns: g.columns || [], key: g.key || null, rows_path: g.rows_path || null, detail: g.detail || null });
+  const shape = (g) => JSON.stringify({ columns: g.columns || [], key: g.key || null, rows_path: g.rows_path || null, detail: g.detail || null, replies: g.replies || null });
   const why = (x) => x?.words?.purpose?.t || '';
   const mode = (sc) => (sc?.mode === 'append' ? 'append' : 'refresh');
   return src(spec) === src(spec2) && why(spec) === why(spec2) && shape(grid) === shape(g2) && mode(schedule) === mode(schedule2);
@@ -85,6 +91,19 @@ async function fillFor({ db, build, grid, source, rows, fetchImpl, now, actionsO
       return read({ rows: (await visible) || [], label: source.connection, toolName, args, admin: db, fetchImpl, now, userId: build.created_by });
     },
     ai: { ...ai, db, fetchImpl, companyId: build.company_entity_id, userId: build.created_by, sourceRef: build.id },
+  });
+}
+
+/** The answers in the owner's mailbox about these rows. */
+async function repliesFor({ db, build, grid, rows, fetchImpl, now, actionsOn, read = readVisibleConnection, deadline, clock }) {
+  let visible = null;
+  return await lookForReplies({
+    rows, replies: grid.replies, room: () => clock() < deadline, at: clock(),
+    read: async (toolName, args) => {
+      if (!actionsOn) throw new Refusal('Connected apps are not switched on for this workspace.', 403);
+      visible ||= Promise.resolve(db.rpc('silo_build_owner_connections', { p_build: build.id })).then(check);
+      return read({ rows: (await visible) || [], label: grid.replies.connection, toolName, args, admin: db, fetchImpl, now, userId: build.created_by });
+    },
   });
 }
 
@@ -119,7 +138,7 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
   const mode = build.schedule?.mode === 'append' ? 'append' : 'refresh';
   let current = { rows: build.rows, version: build.version };
   // Found once and laid over whatever the rows are when they are stored.
-  let fill = null;
+  let fill = null, looked = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const merged = mergeRows(current.rows, fresh, grid.columns, mode, grid.detail || null);
     let words = '';
@@ -129,9 +148,17 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
       merged.rows = applyFill(merged.rows, grid.columns, fill.patches).rows;
       words = fillWords(fill, merged.rows.filter((r) => r._due).length);
     }
-    const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, words].filter(Boolean).join(' ');
-    const stored = check(await store(merged.rows, 'ok', note, merged.added, current.version));
-    if (stored === true) return 'ok';
+    let answers = '';
+    if (grid.replies) {
+      looked ||= await repliesFor({ db, build, grid, rows: merged.rows, fetchImpl, now, actionsOn, read, deadline: Math.min(deadline - ROOM_MS / 2, clock() + REPLIES_MS), clock });
+      const laid = applyReplies(merged.rows, grid.replies, looked);
+      merged.rows = laid.rows;
+      answers = repliesWords({ ...looked, fresh: laid.fresh }, grid.replies.connection);
+    }
+    const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, answers, words].filter(Boolean).join(' ');
+    const outcome = looked?.unread ? 'partial' : 'ok';
+    const stored = check(await store(merged.rows, outcome, note, merged.added, current.version));
+    if (stored === true) return outcome;
     // The owner saved meanwhile: read the build again and merge into that.
     const again = check(await db.from('silo_builds').select('rows,version,spec,schedule').eq('id', build.id).maybeSingle());
     if (!again) return 'failed';
@@ -140,6 +167,11 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
     // Otherwise this read is stale; the next run reads the build as it is now.
     if (!sameRead(spec, build.schedule, again.spec, again.schedule, grid)) {
       await store(null, 'skipped', 'The build changed while it ran; it will read again next time.', 0);
+      return 'skipped';
+    }
+    // Read and searched again since this began: the newer reading stands.
+    if (grid.replies && readState(again.rows, grid.columns, grid.replies) !== readState(build.rows, grid.columns, grid.replies)) {
+      await store(null, 'skipped', 'It was refreshed while this ran; the newer one was kept.', 0);
       return 'skipped';
     }
     current = { rows: again.rows, version: again.version };

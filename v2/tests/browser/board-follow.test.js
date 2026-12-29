@@ -28,7 +28,7 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('board-follow');
 const SHOTS = process.env.V2_SHOT_DIR;
 const MUT = process.env.BOARD_FOLLOW_MUTATION || '';
-const W = '/board-work.mjs', V = '/board-replies.mjs';
+const W = '/board-work.mjs', V = '/board-replies.mjs', Q = '/silo-reply-match.mjs';
 const MUTATIONS = {
   // The button that leads is not what the record is waiting for.
   anyfirst: ['/board-work.mjs', 'main = next || can[0];', 'main = can[0];'],
@@ -42,11 +42,11 @@ const MUTATIONS = {
   // Nobody answered, and it never comes back.
   neverback: [W, 'else if (w.overdue && !about.length)', 'else if (false)'],
   // Anyone's email about it reads as the vendor's answer.
-  anysender: [V, '!from.has(address(sender)) || ', ''],
+  anysender: [Q, '!from.has(address(sender)) || ', ''],
   // An email from before SILO asked is the answer.
-  oldmail: [V, '!(at > since) || ', ''],
+  oldmail: [Q, '!(at > since) || ', ''],
   // PO-70's answer is taken for PO-7's.
-  anypo: [V, '!(w.names || []).some((n) => names(said, n))', 'false'],
+  anypo: [Q, '!(w.names || []).some((n) => names(said, n))', 'false'],
   // Two orders in one email: the date is given to both.
   bothdates: [V, 'namesAnother(reply.words, w.names, known)) reply.date', 'false) reply.date'],
   // The seventh thing waited on cannot be reached.
