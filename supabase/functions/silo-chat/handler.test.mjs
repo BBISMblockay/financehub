@@ -4064,6 +4064,9 @@ await test('no credit for the full model: the person still never reads that an e
   const back = say('Net sales were $9. My last answer was not verified.');
   installModel([back]);
   eq((await askMetered(BASIC, refuse(), QUICK)).json.answer, 'Net sales were $9.', 'ordinary answer');
+  const caveat = "My last answer was wrong: the new query shows 7. Sales were $40. I haven't checked refunds, so that is gross.";
+  installModel([say(caveat)]);
+  eq((await askMetered(BASIC, refuse(), QUICK)).json.answer, caveat, 'a correction and a limit stand');
   // Refused once already, then out of rounds: the forced final answer.
   const model = installModel([...Array.from({ length: 28 }, (_, i) => toolRound(i)), back]);
   const { json } = await askMetered(BASIC, refuse(), QUICK);
