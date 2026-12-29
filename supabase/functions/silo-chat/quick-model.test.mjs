@@ -85,7 +85,7 @@ test('an earlier answer called unchecked is set aside; a real correction and a s
 
 test('a question that doubts the last answer starts on the full model', () => {
   const why = (question) => Q.startsQuick({ on: true, question }).reason;
-  for (const t of ['are you sure', 'r u sure?', 'is that right?', "that's wrong, there are three", "that doesn't look right", 'where did you get that number', 'where are you getting these', 'where is that from', 'how do you know', 'can you double check', 'No what sold fast', 'Those are not fast sellers'])
+  for (const t of ['are you sure', 'r u sure?', 'is that right?', "that's wrong, there are three", "that doesn't look right", 'where did you get that number', 'where are you getting these', 'where is that from', 'how do you know', 'can you double check', 'Can you verify that number?', 'whats the source for that', 'confirm those totals', 'No what sold fast', 'Those are not fast sellers'])
     assert.equal(why(t), 'challenges_answer', t);
   for (const t of ['where is PO 1009', 'which of those are open', 'how many are on hand in Chicago', 'where are those shipping to', 'what is the correct unit cost for BANK-1'])
     assert.equal(why(t), 'question', t);
@@ -103,9 +103,11 @@ test('any doubt about an earlier answer is the full model\'s, right or wrong', (
     "Net sales were $10. That covers June.\n\nThose claims aren't supported by a real lookup.",
     "There are 24.\n\nThe list of five was not from a real look-up.", "There are 24.\n\nThose details are unsupported.",
     "There are 24.\n\nI didn't check the account connections in this session.", "There are 24.\n\nI can't confirm the dates, so please disregard them.",
+    'My earlier answer gave the March number.\n\nIt was not verified. April net sales were $10.', 'My last answer gave March.\n\nThat was wrong. April was $10.',
   ]) assert.equal(Q.handOverReason({ text: t, looked: 2 }), 'takes_back', t);
   for (const t of ["There are 12 open. I haven't checked QuickBooks.", "BANK-1 is still open, as in my last answer.\n\nNo refunds are in this figure, and I haven't checked them.",
     'The correct total is 7.', 'Orders were wrong-sized twice in May.', 'The previous month was $40, so this is up 4%.',
+    "My last answer gave March; April net sales were $10.\n\nI haven't checked refunds, so April is gross.", 'As in my last answer, two are open.\n\nThey are not paid.',
     'These figures cover May and are not final.', 'Those two bills are not approved.', 'The earlier figures cover May; June is $40.']) assert.equal(Q.handOverReason({ text: t, looked: 2 }), null, t);
 });
 
