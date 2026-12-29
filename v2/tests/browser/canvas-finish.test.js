@@ -37,6 +37,9 @@ const MUTATIONS = {
   nowords: [CSS, "content: attr(title) / '';", 'content: none;'],
   // The polish reaches the page it was not made for.
   leaks: [CSS, '#silo-app .tc-preview-beacon .tc-cmd { border-color', '#silo-app .tc-cmd { border-color'],
+  // An answer's link is the browser's own blue, and its table breaks words.
+  rawlink: [CSS, '.tc-beacon-answer a:not([class]) { color:', '.tc-beacon-answer a.none { color:'],
+  brokenwords: [CSS, '.tc-beacon-answer :is(th, td) { overflow-wrap: break-word; }', '.tc-beacon-answer :is(th, td) { }'],
   // It fetches something.
   loads: [CSS, '#silo-app .tc-preview-beacon .sf-pic--photo > .sf-thumb { background: none; }', '#silo-app .tc-preview-beacon .sf-pic--photo > .sf-thumb { background: url(//x.test/a.png); }'],
 };
@@ -101,6 +104,14 @@ const VIEWS = [['desktop', 1440, 900], ['laptop', 1120, 720], ['narrow', 800, 90
     const p = await open('?canvas=beacon');
     await p.waitForSelector('.tc-beacon-queue-row');
     await both(p, 'home');
+    const words = await p.evaluate(() => {
+      const box = document.createElement('div'); box.className = 'tc-beacon-answer'; box.style.width = '240px';
+      box.innerHTML = '<a href="#x">Requests</a><table><tr>' + ['Invoice', 'For', 'Amount', 'Due', 'Status', 'Approved'].map((w) => `<th style="padding:8px">${w}</th>`).join('') + '</tr></table>';
+      document.querySelector('.tc-preview-beacon').append(box);
+      const link = getComputedStyle(box.querySelector('a')).color; const tall = [...box.querySelectorAll('th')].some((t) => t.scrollHeight > 45);
+      const wide = box.scrollWidth > 240; box.remove(); return [link === 'rgb(0, 0, 238)' ? 'raw link' : '', tall ? 'broken words' : '', wide ? 'too wide' : ''].join('');
+    });
+    R.eq(words, '', 'an answer reads: its link in our blue, its table in whole words');
     R.ok('the header names its pictures', (await p.evaluate(() => getComputedStyle(document.querySelector('.tc-chats-toggle'), '::after').content)).startsWith('"Chats"'));
     await p.click('.tc-workflows-open');
     await p.getByRole('button', { name: 'Boards', exact: true }).click();

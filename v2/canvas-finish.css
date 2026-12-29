@@ -71,6 +71,12 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
   #silo-app .tc-preview-beacon .sb-actions > [data-build-save]:disabled { padding-inline: 6px; }
 }
 
+/* --------------------------------------------------------------- an answer */
+/* A link in the page's blue, readable in the dark; a table keeps its words
+ * whole and scrolls, as it already may. */
+#silo-app .tc-preview-beacon .tc-beacon-answer a:not([class]) { color: color-mix(in oklab, var(--bcn-accent) 84%, var(--bcn-ink)); text-underline-offset: 2px; }
+#silo-app .tc-preview-beacon .tc-beacon-answer :is(th, td) { overflow-wrap: break-word; }
+
 /* ------------------------------------------------------------- the library */
 /* Its tab already says what is listed under it. */
 #silo-app .tc-preview-beacon #tc-workflows-dialog .tc-workflow-panel > .tc-muted { display: none; }
