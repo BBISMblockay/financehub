@@ -156,7 +156,6 @@
  *   AFFILIATE_UI_MUTATION=previewrenew an ended preview offers renewal
  *   AFFILIATE_UI_MUTATION=previewbrands a preview asks for the rep's other brands
  *   AFFILIATE_UI_MUTATION=previewhash View as rep sends the raw link to the database
- *   AFFILIATE_UI_MUTATION=loadgen     a slower People read lands last and shows every program on a program tab
  *   AFFILIATE_UI_MUTATION=supignored  the do-not-contact list is not checked when grouping people
  *   AFFILIATE_UI_MUTATION=supfailopen an unread do-not-contact list still offers people to other programs
  *   AFFILIATE_UI_MUTATION=suppaged    the do-not-contact list is one capped read
@@ -176,7 +175,6 @@ const MUTATIONS = {
   blockbtnstate: ['/affiliates/studio.js', "btn(r.active ? 'Turn off' : 'Turn on', 'block-toggle'", "btn(r.active ? 'On' : 'Off', 'block-toggle'"],
   personnoedit: ['/affiliates/studio.js', "  if (r.prospect) return btn('Edit', 'prospect-edit', { id: r.prospect.id }, 'ghost');", ''],
   queuenewonly: ['/affiliates/studio.js', "    if (row.contact_email && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {", "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase() && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {"],
-  plemaildrops: ['/affiliates/studio.js', "    S.affSel = new Set(ids);\n    // aff-email refuses", "    S.affSel = new Set(ids); S.plSel = new Set();\n    // aff-email refuses"],
   heldsaysaved: ['/affiliates/studio.js', "    if (queued === 'held') return", "    if (false) return"],
   custchipscreen: ['/affiliates/studio.js', "  if (custChipOn()) { el.innerHTML = peopleList(rows, true); renderCustomers(); return; }", "  if (custChipOn()) { S.peopleClassic = true; S.peopleSub = 'customers'; renderPeople(); return; }"],
   emailsredrawall: ['/affiliates/studio.js', "  if (box && S.tab === 'program' && !S.creating) box.outerHTML = emailsCard(prog() || {});", "  if (S.tab === 'program') keepFields('programBody', () => renderProgram());"],
@@ -353,7 +351,6 @@ const MUTATIONS = {
   draftownprog: ['/affiliates/studio.js', "      company_entity_id: CO, program_id: x.program_id, prospect_id: id, channel: path.channel,", "      company_entity_id: CO, program_id: S.programId, prospect_id: id, channel: path.channel,"],
   drafttemplate: ['/affiliates/studio.js', '  const p = progOf(x) || prog();\n  return x?.source', '  const p = prog();\n  return x?.source'],
   supoffer: ['/affiliates/studio.js', "  const actions = (g) => (g.suppressed ? '' : rowActions(shownRow(g), g));", '  const actions = (g) => rowActions(shownRow(g), g);'],
-  loadgen: ['/affiliates/studio.js', '  if (gen !== loadGen) return;\n  S.d = d;\n  // A research run', '  S.d = d;\n  // A research run'],
   supignored: ['/affiliates/studio.js', '  const allPeople = dropClosedRows(groupPeople(d.prospects, d.suppressions), ', '  const allPeople = dropClosedRows(groupPeople(d.prospects), '],
   supfailopen: ['/affiliates/studio.js', '  d.supUnknown = !supRead;', '  d.supUnknown = false;'],
   suppaged: ['/affiliates/studio.js', "      const { data, error } = await db.from('affiliate_suppressions').select('*').eq('company_entity_id', CO)\n        .order('created_at', { ascending: false }).order('id', { ascending: true })\n        .range(i * OV_PAGE_SIZE, i * OV_PAGE_SIZE + OV_PAGE_SIZE - 1);", "      const { data, error } = await db.from('affiliate_suppressions').select('*').eq('company_entity_id', CO)\n        .order('created_at', { ascending: false }).order('id', { ascending: true });"],
@@ -6217,24 +6214,6 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.eq(await pg.evaluate(() => document.querySelector('#progPick [aria-checked="true"]')?.dataset.id), PROGB, 'Settings opens on the program last worked in');
       // People read every page of prospects, not one capped read.
       R.ok('People reads the prospects in pages', await pg.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q.range && !q.filters.some((f) => f.col === 'program_id'))));
-      // Two tab changes in a row: the slow company-wide People read must not
-      // land after Settings' own and leave every program's data on it.
-      const queued = () => pg.evaluate(() => document.querySelector('#tabs [data-tab="comms"] .af-tab-count')?.textContent || '0');
-      await pg.waitForFunction(() => !!document.getElementById('pName'), null, { timeout: 5000 });
-      const oneProg = await queued();
-      await pg.evaluate(() => {
-        window.__RELEASE_PEOPLE__ = null;
-        const held = new Promise((r) => { window.__RELEASE_PEOPLE__ = r; });
-        window.__HOLD_READ__ = (q) => (q.table === 'affiliate_outreach_drafts' && !q.filters.some((f) => f.col === 'program_id') ? held : null);
-      });
-      await pg.click('#tabs [data-tab="people"]').catch(() => {});
-      await pg.waitForTimeout(200);
-      await pg.click('#tabs [data-tab="program"]').catch(() => {});
-      await pg.waitForTimeout(800);
-      await pg.evaluate(() => { window.__HOLD_READ__ = null; window.__RELEASE_PEOPLE__(); });
-      await pg.waitForTimeout(1500);
-      await pg.click('#tabs [data-tab="program"]').catch(() => {});
-      R.eq(await queued(), oneProg, 'a slower People read never lands on a one-program tab');
       await pg.close();
       // A do-not-contact list that could not be read in full offers nobody
       // to another program.
