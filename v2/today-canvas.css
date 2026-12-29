@@ -1206,7 +1206,8 @@ table.bcn-table.tc-tile-table th.tc-n, table.bcn-table.tc-tile-table td.tc-n { t
 .sb-more { position: relative; }
 .sb-more-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 6; display: flex; flex-direction: column; gap: 2px; min-width: 150px; padding: 6px; }
 .sb-more-menu[hidden] { display: none; }
-.sb-more-menu > .bcn-btn { justify-content: flex-start; border-color: transparent; }
+.sb-more-menu .bcn-btn { justify-content: flex-start; width: 100%; }
+.sb-more-menu .sb-once { justify-content: flex-start; max-width: 220px; }
 .sb-panel { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; }
 .sb-panel .bcn-field { width: auto; }
 .sb-versions table.bcn-table { width: 100%; }
@@ -1240,7 +1241,7 @@ table.bcn-table.sb-table td { padding: 2px 6px; vertical-align: middle; }
 /* What a change did, with its own Save and Discard. */
 .sb-change { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 9px 12px; background: var(--bcn-sunken); border: 1px solid var(--bcn-border); border-radius: 8px; font-size: 13px; color: var(--bcn-ink-2); }
 .sb-change b { color: var(--bcn-ink); }
-.sb-gap { flex: 1 1 0; }
+.sb-change-ends { display: inline-flex; gap: 6px; margin-left: auto; }
 .tc-preview-beacon .tc-ask-board .tc-beacon-answer.tc-build-said { font-size: 13px; padding: 0; color: var(--bcn-ink-2); }
 /* A heading orders; its dots change the column. */
 .sb-col-more { appearance: none; border: 0; background: none; padding: 2px 4px; margin-left: 2px; color: var(--bcn-ink-3); cursor: pointer; opacity: .45; }
@@ -1249,10 +1250,10 @@ table.bcn-table.sb-table th:hover .sb-col-more, .sb-col-more:focus-visible, .sb-
 table.bcn-table.sb-table tr.sb-over td, tr.sb-over .sb-cell { color: var(--bcn-ink-3); }
 /* What SILO wrote, until a person changes it. */
 .sb-by-silo { display: flex; align-items: center; gap: 4px; }
-.sb-by-silo > .sb-cell { flex: 1; }
+.sb-by-silo > .sb-cell { flex: 1; min-width: 0; }
 .sb-silo[hidden] { display: none; }
 .sb-silo { font: 700 10px var(--bcn-font); color: var(--bcn-accent); }
-.sb-filled { min-width: 200px; resize: none; field-sizing: content; line-height: 1.35; font-family: var(--bcn-font); }
+table.bcn-table.sb-table textarea.sb-filled { width: 100%; min-width: 0; height: auto; min-height: 0; resize: none; field-sizing: content; line-height: 1.35; font-family: var(--bcn-font); }
 /* One row in full, beside the grid. */
 .sb-row-open { appearance: none; border: 0; background: none; padding: 4px 0; font: inherit; font-weight: 600; color: var(--bcn-ink); text-align: left; cursor: pointer; }
 .sb-row-open:hover, .sb-row-open[aria-expanded="true"] { color: var(--bcn-accent); }

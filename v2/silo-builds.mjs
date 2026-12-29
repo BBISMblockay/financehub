@@ -883,7 +883,7 @@ export function mount(host, build, o) {
 
   const ctl = {
     setCell(key, name, v) {
-      const g = grid(), row = (st.build.rows || []).find((x) => String(x._key) === String(key)); if (!row) return;
+      const g = grid(), row = (st.build.rows || []).find((x) => String(x._key) === String(key)); if (!row || row[name] === v) return;
       const over = settled(row, g.columns);
       row[name] = v;
       const c = g.columns.find((x) => x.name === name) || {}, pick = c.type === 'choice' || c.type === 'checkbox';
@@ -900,6 +900,8 @@ export function mount(host, build, o) {
     openRow(key) {
       st.open = key == null ? null : String(key); draw();
       const row = st.open != null && (st.build.rows || []).find((r) => String(r._key) === st.open);
+      // Under a long table, or on a phone, it opens below what is on screen.
+      const side = root.querySelector('[data-row-side]'); if (side) side.scrollIntoView({ block: 'nearest' });
       if (row && !row._full && !row._miss) void ctl.readRow(key);
     },
     reading: (row) => st.reads[String(row._key)],
@@ -1144,12 +1146,13 @@ export function mount(host, build, o) {
     }
     const more = (label, on) => { const x = btn(label, 'bcn-btn--ghost', on); x.setAttribute('data-build-fill', ''); box.appendChild(x); };
     if (n && mine()) more('Fill the ' + rowsSaid(n) + ' already here', () => {
-      st.build.rows = C.askFill(st.build.rows, g.columns, offer).rows; st.dirty = true; st.seq++; void fillNew();
+      st.build.rows = C.askFill(st.build.rows, g.columns, offer).rows; st.offer = null; if (d) d.offer = [];
+      st.dirty = true; st.seq++; void fillNew();
     });
     else if (left && mine() && f) more('Fill ' + Math.min(left, C.FILL_LIMIT) + ' more', () => void fillNew());
     if (d && mine()) {
-      box.appendChild(el('span', 'sb-gap'));
-      const sv = btn(st.saving ? 'Saving…' : 'Save', 'bcn-btn--primary', () => { void save(); }); sv.setAttribute('data-build-save', ''); sv.disabled = st.saving; box.appendChild(sv);
+      const ends = el('span', 'sb-change-ends'); box.appendChild(ends);
+      const sv = btn(st.saving ? 'Saving…' : 'Save', 'bcn-btn--primary', () => { void save(); }); sv.setAttribute('data-build-save', ''); sv.disabled = st.saving; ends.appendChild(sv);
       if (st.base) {
         const drop = btn('Discard', 'bcn-btn--ghost', () => {
           if (st.touched && drop.textContent === 'Discard') { drop.textContent = 'Discard your edits too'; return; }
@@ -1159,7 +1162,7 @@ export function mount(host, build, o) {
           if (!held) { kept(); if (o.onSaved) o.onSaved(clone(back)); }
           draw(); void readFigures(); say('The change is gone', 'pos');
         });
-        drop.setAttribute('data-build-discard-change', ''); box.appendChild(drop);
+        drop.setAttribute('data-build-discard-change', ''); ends.appendChild(drop);
       }
     }
     return box;
@@ -1343,7 +1346,7 @@ export function mount(host, build, o) {
       const open = btn('More', 'bcn-btn--ghost', () => { st.more = !st.more; menu.hidden = !st.more; open.setAttribute('aria-expanded', String(st.more)); if (st.more) menu.querySelector('button').focus(); });
       open.setAttribute('data-build-more', ''); open.setAttribute('aria-expanded', String(!!st.more));
       const shut = () => { st.more = false; menu.hidden = true; open.setAttribute('aria-expanded', 'false'); };
-      more.addEventListener('keydown', (e) => { if (e.key === 'Escape' && st.more) { shut(); open.focus(); } });
+      more.addEventListener('keydown', (e) => { if (e.key === 'Escape' && st.more) { e.stopPropagation(); shut(); open.focus(); } });
       more.addEventListener('focusout', (e) => { if (e.relatedTarget && !more.contains(e.relatedTarget)) shut(); });
       const sh = btn(b.shared ? 'Unshare' : 'Share', 'bcn-btn--ghost', () => { shut(); void setShared(!b.shared); });
       sh.setAttribute('data-build-share', '');
