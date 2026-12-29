@@ -11,7 +11,8 @@ name: Auto-apply migrations
 #
 # This workflow closes it. On a push to main it catches up ONLY migrations
 # added since the last successful release, in version order, each in its own
-# transaction, then deploys ONLY the edge functions changed in that range.
+# transaction, then deploys ONLY the edge functions whose bundled source
+# changed in that range, a file borrowed from another function included.
 #
 # What it deliberately does not do:
 #   * It never scans the migration directory for unrecorded history. It only
@@ -19,7 +20,7 @@ name: Auto-apply migrations
 #     Early migrations predating tracking must never be replayed.
 #   * It never re-runs a version already in schema_migrations, so a migration
 #     applied by hand before the merge is reported as skipped and left alone.
-#   * It never deploys a function this push did not change.
+#   * It never deploys a function whose bundled source did not change.
 #
 # Failure is a full stop, not a partial apply: a file goes to the database as
 # ONE request, so Postgres' implicit transaction rolls the whole file back on
@@ -59,6 +60,8 @@ on:
       - 'scripts/pick-migration-base.mjs'
       - 'scripts/report-release-queue.mjs'
       - 'scripts/deploy-edge-functions.sh'
+      - 'scripts/functions-to-deploy.mjs'
+      - 'scripts/lib/functions-to-deploy.mjs'
       - '.github/workflows/auto-apply-migrations.yml'
 
 permissions:
@@ -148,26 +151,10 @@ jobs:
           git diff --name-only --no-renames --diff-filter=A "$base" "$HEAD_SHA" -- supabase/migrations/ > added-files.txt
           { grep -E '^supabase/migrations/[^/]+\.sql$' added-files.txt || true; } | sort > new-migrations.txt
 
-          # Changed function directories. A file sitting directly in
-          # supabase/functions (CLAUDE.md) belongs to no function, and a slug
-          # starting with _ or . is shared code, not a deployable function.
+          # The changed functions, and every function that bundles a changed
+          # file from another directory (scripts/lib/functions-to-deploy.mjs).
           git diff --name-only --diff-filter=ACMR "$base" "$HEAD_SHA" -- supabase/functions/ > touched-files.txt
-          awk -F/ 'NF >= 4 { print $3 }' touched-files.txt | sort -u > touched-dirs.txt
-          : > deploy-functions.txt
-          while read -r slug; do
-            [ -n "$slug" ] || continue
-            case "$slug" in _*|.*) echo "note: shared directory $slug changed; deploying nothing for it" ; continue ;; esac
-            if [[ ! "$slug" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
-              echo "::warning::skipping $slug -- not a function slug"
-              continue
-            fi
-            # A function deleted in this push has nothing to deploy.
-            if [ ! -f "supabase/functions/$slug/index.ts" ]; then
-              echo "note: $slug has no index.ts at this commit; skipping"
-              continue
-            fi
-            echo "$slug" >> deploy-functions.txt
-          done < touched-dirs.txt
+          node scripts/functions-to-deploy.mjs touched-files.txt > deploy-functions.txt
 
           echo "New migrations:"; cat new-migrations.txt || true
           echo "Functions to deploy:"; cat deploy-functions.txt || true

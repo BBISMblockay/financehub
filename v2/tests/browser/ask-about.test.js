@@ -159,6 +159,9 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     R.has(sent.canvas_about.sql, 'LATE', 'with the statement behind them');
     R.test('2. the answer is beside the board', async () => {});
     R.has(await beside(page), 'Harbor slipped a week.');
+    // What the signed-in check reads as the answer: the answer, and not the question over it.
+    const { answerShown } = await import('../../../scripts/beacon-bank/live/ask-about.mjs'), read = await page.evaluate(answerShown);
+    R.ok('the live check reads the answer alone', read.includes('Harbor slipped a week.') && !read.includes('You asked'));
     R.eq(await page.locator('#grid').isVisible(), true, 'the board is still there');
     const side = await page.evaluate(() => { const a = document.querySelector('[data-beside]:not([hidden])').getBoundingClientRect(), b = document.querySelector('[data-board-host]').getBoundingClientRect(); return a.left >= b.right - 1; });
     R.ok('to its right', side);

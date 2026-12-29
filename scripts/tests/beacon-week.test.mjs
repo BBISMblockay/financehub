@@ -65,6 +65,13 @@ const MUTATIONS = {
   liveunguarded: ['  await guard(admin, args.company);\n', '', 'live.mjs'],
   livefiles: ["if (!/^[a-z][a-z-]{0,40}$/.test(a.play)) throw", 'if (false) throw', 'live.mjs'],
   livehalfpaid: ["h.status === 'settled' && ", '', 'live.mjs'],
+  livewrites: ["(rpc && READS.has(rpc)) || (table && OWN_STATE.has(table)) ? writeTargets(method, url, body, self, prefer) : false", 'writeTargets(method, url, body, self, prefer)', 'live.mjs'],
+  liveweek: ['const targets = writeTargetsLive(', 'const targets = writeTargets(', 'live.mjs'],
+  liveelsewhere: ['of.length !== 1 || ', '', 'live.mjs'],
+  liveresets: ["await person(admin, args.company, script.who", "await roleUser(admin, args.company, script.who", 'live.mjs'],
+  livelate: ["  const second = await person(", "  await startClean(admin, args.company, [me.id], args.reset, script.makes || OWNED);\n  const second = await person(", 'live.mjs'],
+  livekeptonly: ['right && there[i][1]', 'right', 'live/ask-about.mjs'],
+  livefailedread: ['!theirs.error && Array.isArray(theirs.data) && theirs.data.length === 0', '!(theirs.data || []).length', 'live/tracker-views.mjs'],
   livewide: ['OWNED.filter((x) => tables.includes(x))', 'OWNED'],
   livetwice: ['holds.length === ids.length && ', '', 'live.mjs'],
   noguard: ['  await guard(admin, args.company);\n', ''],
@@ -72,10 +79,11 @@ const MUTATIONS = {
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
 const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
-mkdirSync(dir, { recursive: true });
-for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+mkdirSync(join(dir, 'live'), { recursive: true });
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs']) copyFileSync(join(BANK, f), join(dir, f));
 writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
   .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
+writeFileSync(join(dir, 'live/tracker-views.mjs'), readFileSync(join(dir, 'live/tracker-views.mjs'), 'utf8').replaceAll("'../../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 if (mutation) {
   const [from, to, file = 'week-run.mjs'] = MUTATIONS[mutation];
   const p = join(dir, file); const src = readFileSync(p, 'utf8');
@@ -408,7 +416,7 @@ test('a play that names what it makes leaves the rest of that user\'s records al
 });
 
 test('the tracker play holds what is drawn against what its emails say', async () => {
-  const T = await import(pathToFileURL(join(BANK, 'live/tracker-views.mjs')).href);
+  const T = await import(pathToFileURL(join(dir, 'live/tracker-views.mjs')).href);
   const now = new Date('2026-12-30T05:00:00Z'), list = T.emails(now);
   assert.equal(T.day(0, now), '2026-12-29', 'the page\'s own day, not the server\'s');
   assert.equal(T.day(3, now), '2027-01-01');
@@ -418,4 +426,56 @@ test('the tracker play holds what is drawn against what its emails say', async (
   for (const w of ['$27,838', '$15,439', '', '$15.5K']) assert.equal(T.reads(w, 15437.6), false, w);
   assert.deepEqual([T.reads('—', null), T.reads('$0', null)], [true, false], 'nothing stated is not nought');
   assert.deepEqual(T.makes, ['silo_builds']);
+});
+
+test('the page of a live play may save its own state and no business record', () => {
+  const at = (p) => `https://x.supabase.co/rest/v1/${p}`, id = '549324ed-6e36-45c9-bf7b-b9dbb253d6fc', T = (m, p, b) => V.writeTargetsLive(m, at(p), b && JSON.stringify(b), [], '');
+  assert.deepEqual([T('GET', 'payment_requests'), T('POST', 'rpc/chat_run_readonly_query', {}), T('POST', 'silo_builds', {}), T('PATCH', `silo_builds?id=eq.${id}`, {})], [true, true, true, [id]]);
+  assert.deepEqual(W.writeTargets('POST', at('payment_requests'), '{"workflow_status":"new"}'), [], 'the week may');
+  for (const [m, p, b] of [['POST', 'payment_requests', { workflow_status: 'new' }], ['POST', 'rpc/beacon_create_record', { p_capability: 'x' }], ['POST', 'rpc/beacon_save_record', { p_mode: 'create' }], ['PATCH', `payment_requests?id=eq.${id}`, {}], ['DELETE', `silo_builds?id=eq.${id}`], ['POST', 'entities', {}]])
+    assert.equal(T(m, p, b), false, `${m} ${p}`);
+  assert.match(readFileSync(join(dir, 'live.mjs'), 'utf8'), /const targets = writeTargetsLive\(/);
+});
+
+test('a live play finds its users and changes nobody', async () => {
+  const db = (profile, homes) => ({ from: (t) => {
+    const q = { select: () => q, eq: () => q, limit: async () => ({ data: t === 'profiles' ? profile : homes, error: null }) };
+    for (const w of ['update', 'insert', 'upsert', 'delete']) q[w] = () => { throw new Error(`wrote ${t}`); };
+    return q;
+  } });
+  const me = [{ id: 'u', department: PEOPLE.brand.department }], here = { entity_id: 'co' };
+  assert.deepEqual(await V.person(db(me, [here]), 'co', 'brand', 'e.com'), { email: 'bank-brand@e.com', id: 'u' });
+  await assert.rejects(V.person(db([], [here]), 'co', 'brand', 'e.com'), /has no brand user/);
+  await assert.rejects(V.person(db(me, []), 'co', 'brand', 'e.com'), /no other/);
+  await assert.rejects(V.person(db(me, [here, { entity_id: 'two' }]), 'co', 'brand', 'e.com'), /no other/);
+  await assert.rejects(V.person(db([{ id: 'u', department: 'finance' }], [here]), 'co', 'brand', 'e.com'), /no longer in/);
+  assert.ok(!readFileSync(join(dir, 'live.mjs'), 'utf8').includes('roleUser'));
+});
+
+test('a read that failed is not a colleague who can read nothing', async () => {
+  const { nothingRead } = await import(pathToFileURL(join(dir, 'live/tracker-views.mjs')).href);
+  const me = { data: [{ id: 'u' }], error: null };
+  assert.equal(nothingRead(me, { data: [], error: null }), true);
+  for (const [a, b] of [[me, { data: null, error: { message: 'x' } }], [me, { data: [{}], error: null }], [{ data: [], error: null }, { data: [], error: null }], [{ data: null, error: {} }, { data: [], error: null }]]) assert.equal(nothingRead(a, b), false);
+});
+
+test('an answer that was kept right and drawn wrong is wrong', async () => {
+  const { bothSay, says } = await import(pathToFileURL(join(dir, 'live/ask-about.mjs')).href);
+  const answers = (a) => [['the amount is right', says(a, 1890.55)], ['the count is right', /two/.test(a)]];
+  const said = 'They are $1,890.55 over two bills.';
+  assert.deepEqual(bothSay(answers, said, said).map((x) => x[1]), [true, true]);
+  assert.deepEqual(bothSay(answers, said, 'They are $1,250.40 over two bills.').map((x) => x[1]), [false, true]);
+  assert.deepEqual(bothSay(answers, said, '').map((x) => x[1]), [false, false], 'an answer that never came');
+  assert.deepEqual(bothSay(answers, '', said).map((x) => x[1]), [false, false]);
+});
+
+test('nothing is cleared until both people of a live play are known to be right', async () => {
+  const world = (bad) => { const cleared = []; const users = { 'bank-brand@e.com': { id: 'b', department: PEOPLE.brand.department } };
+    const other = Object.keys(PEOPLE).find((w) => w !== 'brand'); users[`bank-${other}@e.com`] = { id: 'o', department: PEOPLE[other].department };
+    if (bad) users[bad === 'me' ? 'bank-brand@e.com' : `bank-${other}@e.com`].department = 'elsewhere';
+    return { cleared, from: (t) => { const f = {}; const q = { select: () => q, eq: (k, v) => { f[k] = v; return q; }, in: () => q, or: () => q, order: () => q, delete: () => { cleared.push(t); return q; },
+      limit: () => q, then: (a, b) => Promise.resolve({ data: t === 'profiles' ? [users[f.email]].filter(Boolean) : t === 'entity_memberships' ? [{ entity_id: 'co' }] : cleared.includes(t) ? [] : [{ id: 'old', created_by: 'b' }], error: null }).then(a, b) }; return q; } }; };
+  const args = { company: 'co', emailDomain: 'e.com', reset: true }, script = { who: 'brand', makes: ['silo_builds'] };
+  for (const bad of ['me', 'second']) { const w = world(bad); await assert.rejects(V.begin(w, args, script), /no longer in/); assert.deepEqual(w.cleared, [], bad); }
+  const w = world(); await V.begin(w, args, script); assert.deepEqual([...new Set(w.cleared)], ['silo_builds']);
 });

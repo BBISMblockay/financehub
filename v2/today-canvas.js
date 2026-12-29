@@ -3372,7 +3372,25 @@
       if (!there) opening.back();
       else if (opening.q.length) submitCanvasQuestion(opening.said());
     };
-    void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).catch(function () { return null; }).then(function (m) {
+    // The copy already on screen, opened or in an answer, can be typed in while
+    // it is read again: that is saved first and read after, and a read older
+    // than what is on screen never takes its place.
+    var shown = function () { return [S.siloBuild, S.ask].filter(function (s, i, all) { return s && all.indexOf(s) === i && s.buildCtl && s.buildCtl.root.isConnected && s.buildCtl.build.id === id; }); };
+    var ahead = function (m) { return shown().filter(function (s) { return (s.buildCtl.build.version || 0) > (m.version || 0); })[0]; };
+    var fetched = async function () {
+      for (var tries = 0; ; tries++) {
+        var m = await window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id);
+        if (!latest() || !m) return m;
+        var at = document.activeElement, going = shown();
+        if (at && at.blur && going.some(function (s) { return s.buildCtl.root.contains(at); })) at.blur();
+        going = going.filter(function (s) { return s.buildCtl.saving; });
+        await Promise.all(going.map(function (s) { return s.buildCtl.settle(); }));
+        if (tries > 4 || (!going.length && !ahead(m))) return m;
+      }
+    };
+    void fetched().catch(function () { return null; }).then(function (m) {
+      var kept = m && latest() && (unsavedBuilds().filter(function (s) { return s.buildCtl.build.id === id; })[0] || ahead(m));
+      if (kept) { resumeBuild(kept); typed(true); return; }
       if (!latest() || !m) { if (latest()) status('That build could not be opened.', 'error'); typed(false); return; }
       openSiloBuild(m);
       // It is drawn a moment after it is opened, and takes a line only then.

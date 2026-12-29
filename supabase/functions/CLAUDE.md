@@ -3,7 +3,7 @@
 Per-function behaviour, secrets and history: [`docs/agents/edge-functions.md`](../../docs/agents/edge-functions.md).
 
 ## Deploying
-- **Merging to `main` deploys the functions that merge changed** (`auto-apply-migrations.yml`, which
+- **Merging to `main` deploys the functions that merge changed, and any that import a file it changed** (`auto-apply-migrations.yml`, which
   runs `scripts/deploy-edge-functions.sh` in the same job, after that merge's migrations applied).
   A function the merge did not touch is never redeployed. **Agents still do not deploy by hand
   without Blake's explicit approval in the session**, and the only route either way is the "Deploy

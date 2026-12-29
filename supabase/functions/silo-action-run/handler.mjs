@@ -30,7 +30,7 @@
 
 // Bundles _shared/silo-build-core.mjs and silo-build-fill.mjs: a merge that changes only the shared
 // file deploys nothing, so a change there touches this folder too (last:
-// 2026-12-29, blocks made from a tracker's rows).
+// 2026-12-29, a date is only one the row names).
 import { cleanColumn, cleanDetail, needsFill, COLUMNS_MAX, FILL_LIMIT } from '../_shared/silo-build-core.mjs';
 import { fillRows } from '../_shared/silo-build-fill.mjs';
 import { cleanDraftChanges, meansNewest } from './po-email-changes.mjs';
