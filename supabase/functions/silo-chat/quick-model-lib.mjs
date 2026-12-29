@@ -46,7 +46,11 @@ export const quickTools = (tools) => [...tools.filter((t) => t.input_schema), HA
 export const QUICK_RULE = `YOU ANSWER QUESTIONS FROM SILO'S DATA. You make no changes, open no reviews and build nothing: for any of those, or when you would end up saying you cannot help, call hand_over instead of replying.
 - Answer the period that was asked. "Last year" is the whole previous calendar year, "last month" the whole previous month; a year-to-date or same-dates comparison is a different figure and is never the answer to it.
 - Before you give a figure for a period, compare the first and last dates the data really has with the period. If the data starts late, stops early or has a gap inside it, say so with the date in the same sentence as the figure.
-- If two figures in a result cannot both be right, say which one you would not rely on.`;
+- If two figures in a result cannot both be right, say which one you would not rely on.
+- Your earlier answers in this conversation came from real look-ups you can no longer see. Never say they were not run, were assumed or cannot be backed up. Correct one only when a figure you looked up now disagrees with it for the same period, and give both figures.
+- "By" or "each" something means every row, in a table, up to 25, then how many are left. A subtotal covers all the rows it names and no others.
+- Before you say something does not exist, look a second way: a shorter word or an abbreviation, and the names one level down (an ad set or an ad under a campaign, a variant under a product).
+- Say which locations a stock figure covers, and never call an item out of stock from one location's count.`;
 
 // A request to DO something, by its words. Read only outside a plain question:
 // "did anyone enter that invoice" is a look-up. Wrong in one direction costs
@@ -54,6 +58,10 @@ export const QUICK_RULE = `YOU ANSWER QUESTIONS FROM SILO'S DATA. You make no ch
 const DOES = /\b(?:do an?|creat\w*|mak(?:e|ing)|youmake|build|draft|write|compose|generate|design|set|add|enter|file|log|record|upload|attach|import|put|turn|chang\w*|updat\w*|edit|fix|correct|rename|move|push|bump|shift|delay|slip\w*|reschedul\w*|extend|switch|mark|assign|reassign|send|email|reply|forward|post|publish|submit|approve|reject|pay|void|cancel|close|reopen|delete|remove|archive|pause|undo|revert|remember|save|share|invite|grant|connect|schedule|remind|watch|invoice (?:them|him|her)|give (?!me\b)|should be|instead|dashboards?|trackers?|(?:is|are) .{1,30} now)\b/i;
 const ASKS = /^\s*(?:(?:hey|hi|so|ok(?:ay)?|and|k|um)[\s,]+)*(?:what|whats|what's|which|how|hows|when|where|wheres|who|whos|why|did|does|do we|is|are|r we|was|were|has|have|any|can (?!you|u\b|we\b|i\b))/i;
 const WHAT_IF = /\bwhat[\s-]?if\b/i;
+// Weighing things up, finding a cause, or telling what a person has been doing:
+// each needs several records read together. Replayed 2026-12-29, the small
+// model stopped at the first one and answered from it.
+const WEIGHS = /\b(?:should(?! be\b)|recommend\w*|advice|advise|suggest\w*|why|worth (?:it|\w+ing)|better off|(?:do|did|would) (?:you|u) think|think (?:this|that|it) is|buy more|priorit\w*|strateg\w*|gaps?|work(?:ing|ed) on|been up to)\b/i;
 // A bare go-ahead means whatever the last answer offered, which may be a change.
 const GO_AHEAD = /^\s*(?:y|yes|yep|yeah|ya|sure|ok(?:ay)?|k|go|go ahead|do (?:it|that|both|them|all)|please|please do|sounds good|perfect|correct|confirm(?:ed)?|the (?:first|second|third|last|other) one|both|all of them|[0-9]{1,2})(?:\s+(?:please|thanks))?\s*[.!]*\s*$/i;
 const MAILBOX = /\b(?:g?mail|e-?mails?|inbox|mailbox|calendar)\b/i;
@@ -75,6 +83,7 @@ export function startsQuick({ on = false, question = '', connectionLabels = [], 
   const words = new Set(text.toLowerCase().split(/[^a-z0-9]+/));
   if (connectionLabels.some((l) => { const w = String(l || '').toLowerCase().split(/[^a-z0-9]+/)[0]; return w.length >= 3 && words.has(w); })) return no('connected_app');
   if (!ASKS.test(text) && DOES.test(text)) return no('does_something');
+  if (WEIGHS.test(text)) return no('weighs_up');
   return { quick: true, reason: 'question' };
 }
 
