@@ -11,6 +11,9 @@
 //   play(ctx)            does the work, once per view
 //   makes                optional: the only tables it writes, so what the user
 //                        has in any other is neither in its way nor deleted
+//   may(rpc, body, ids)  optional: database calls of its own the page may make,
+//                        given { users, ours }: the two test users, and the
+//                        player's own bills as they are at that moment
 //
 // The same limits as the week (week-run.mjs): only a workspace that allows the
 // bank, only the asking and preparing server calls, only the page's own state
@@ -60,6 +63,14 @@ export function writeTargetsLive(method, url, body, self, prefer) {
   return (rpc && READS.has(rpc)) || (table && OWN_STATE.has(table)) ? writeTargets(method, url, body, self, prefer) : false;
 }
 
+/** A database call the week refuses, which this play says it makes. */
+export async function mayAlso(script, admin, company, users, method, url, body) {
+  const [, rpc] = new URL(url).pathname.match(/\/rest\/v1\/rpc\/(\w+)$/) || [];
+  if (!script.may || !rpc || method !== 'POST') return false;
+  const ours = await must(admin.from('payment_requests').select('id').eq('company_entity_id', company).eq('created_by', users[0]).limit(1000), 'read the test\'s bills');
+  return script.may(rpc, JSON.parse(body || '{}'), { users, ours: ours.map((r) => r.id) }) === true;
+}
+
 /** One of the bank's users as it stands. A live play changes nobody: a user
  *  who is missing, belongs to another workspace as well or no longer has the
  *  department played stops it. */
@@ -90,7 +101,7 @@ export async function receipt(admin, company, requestId, { tries = 20, wait = 30
 }
 
 /** One view: a fresh sign-in, the guards, and the play. */
-async function view(browser, name, { args, admin, url, anon, person: me, other, script, checks }) {
+async function view(browser, name, { args, admin, url, anon, person: me, second, other, script, checks }) {
   const auth = await session(url, anon, admin, me.email, args.company);
   const { dark: _dark, ...opts } = VIEWS[name];
   const ctx = await browser.newContext({ ...opts, deviceScaleFactor: 2, timezoneId: 'America/Los_Angeles', serviceWorkers: 'block' });
@@ -102,7 +113,8 @@ async function view(browser, name, { args, admin, url, anon, person: me, other, 
     const r = route.request();
     if (r.method() === 'OPTIONS') return route.continue();
     const targets = writeTargetsLive(r.method(), r.url(), r.postData(), [args.company, me.id], r.headers().prefer);
-    const ok = Array.isArray(targets) ? await allOurs(admin, args.company, [me.id], targets).catch(() => false) : targets;
+    const ok = Array.isArray(targets) ? await allOurs(admin, args.company, [me.id], targets).catch(() => false)
+      : targets || await mayAlso(script, admin, args.company, [me.id, second.id], r.method(), r.url(), r.postData()).catch(() => false);
     if (ok) return route.continue();
     seen.refused.push(new URL(r.url()).pathname); return route.abort();
   });
@@ -134,7 +146,7 @@ async function view(browser, name, { args, admin, url, anon, person: me, other, 
     return page;
   };
   try {
-    await script.play({ page, visit, admin, company: args.company, userId: me.id, view: name, check, shot, other, asks: seen.asks, receipt: (id) => receipt(admin, args.company, id) });
+    await script.play({ page, visit, admin, company: args.company, userId: me.id, view: name, check, shot, other, otherId: second.id, asks: seen.asks, receipt: (id) => receipt(admin, args.company, id) });
   } catch (e) {
     await shot('stopped');
     check('played to the end', false, String(e.message).slice(0, 600));
@@ -174,7 +186,7 @@ async function main() {
   const browser = await chromium.launch();
   try {
     await script.seed({ admin, company: args.company, userId: me.id });
-    for (const name of ['desktop', 'phone']) views[name] = await view(browser, name, { args, admin, url, anon, person: me, other, script, checks });
+    for (const name of ['desktop', 'phone']) views[name] = await view(browser, name, { args, admin, url, anon, person: me, second, other, script, checks });
   } finally {
     await browser.close();
     const left = await clear(admin, args.company, [me.id], await owned(admin, args.company, [me.id], makes));
