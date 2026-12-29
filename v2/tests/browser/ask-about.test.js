@@ -59,9 +59,9 @@ const MUTATIONS = {
   loosepanel: ['/ask-about.mjs', 'called(r[p.panel.field]) === called(p.panel.value)', 'same(r[p.panel.field], p.panel.value)'],
   // A typed value goes with the place, not the row.
   typedbyplace: ['/ask-about.mjs', 'if (block.byPlace && PLACE.test(String(row._key))) continue;', ''],
-  mispaired: ['/silo-builds.mjs', 'if (pairedByPlace(now)) now.rows = saved;', ''],
+  mispaired: ['/silo-builds.mjs', 'if (byPlace) now.rows = saved;', ''],
   // An app's saved rows are called current.
-  savedascurrent: ['/silo-builds.mjs', 'pairedByPlace(now) || fromApp(now)', 'false'],
+  savedascurrent: ['/silo-builds.mjs', 'byPlace || fromApp(now)', 'false'],
   // What the screen shows is said to be read again.
   shownascurrent: ['/ask-about.mjs', 'as_shown: true', 'as_shown: false'],
   // The turn after one about a build no longer says it was private.
@@ -70,7 +70,7 @@ const MUTATIONS = {
   figureslost: ['/ask-about.mjs', "      if (x.view && ['kpi'", "      if (false && ['kpi'"],
   // The answer has the new figure and the build beside it the old one.
   oldbeside: ['/silo-builds.mjs', '{ st.data = next; showFigures(); }', '{}'],
-  oldrowbeside: ['/silo-builds.mjs', '{ st.build.rows = clone(now.rows); draw(); }', '{}'],
+  oldrowbeside: ['/silo-builds.mjs', '{ st.build.rows = rows; draw(); }', '{}'],
   // A read that failed takes the figures off the page.
   failedshown: ['/silo-builds.mjs', '...Object.fromEntries(failed.filter((k) => had[k]).map((k) => [k, had[k]]))', ''],
   // One source that failed keeps every other figure old.
@@ -80,7 +80,17 @@ const MUTATIONS = {
   // A slow read lays its older rows over a note typed and saved meanwhile.
   slowread: ['/silo-builds.mjs', 'if (still() && now.version === version && !out.gridError', 'if (!out.gridError'],
   // A slow read's figure stands over a later one's.
-  slowfigure: ['/silo-builds.mjs', 'if (st.turn === turn && st.data === shown && same(', 'if (same('],
+  slowfigure: ['/silo-builds.mjs', 'if (st.asking === turn && st.data === shown && same(', 'if (same('],
+  // A question takes the turn of a fill under way, which then never ends.
+  fillkilled: ['/silo-builds.mjs', 'const turn = st.asking = {};', 'const turn = st.asking = st.turn = {};'],
+  // Saved again since it was opened, the page stops being shown what moved.
+  newerold: ['/silo-builds.mjs', 'const letGo = () => { st.turn = null;', 'const letGo = () => { st.turn = st.asking = null;'],
+  // Rows known by their place go back to what was last saved.
+  placeold: ['/silo-builds.mjs', 'clone(fresh).map(', 'clone(now.rows).map('],
+  // An email opened while the question is read closes again.
+  textlost: ['/silo-builds.mjs', '(full.has(String(r._key)) ? { ...r, _full: full.get(String(r._key)) } : r)', 'r'],
+  // Rows that could not be read are left old without a word.
+  rowsunsaid: ['/silo-builds.mjs', 'if (out.gridError && (st.build.rows || []).length) old.push(', 'if (false) old.push('],
   // Money that moved reads as a bare number.
   baremoney: ['/today-canvas.js', 'm.money && !isNaN(Number(v))', 'false'],
   // A price is added up.
@@ -307,6 +317,10 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     await bl.evaluate(() => { window.__BILLS_DOWN__ = true; });
     await ask(bl, 'still?'); await bl.waitForTimeout(1500);
     R.has(await total(), '$3,851', 'a read that failed leaves what is there');
+    R.has(await bl.$eval('#status', (e) => e.innerText), 'By vendor, Bills could not be read just now', 'the rows are said too');
+    await bl.evaluate(() => { window.__BILLS_DOWN__ = false; window.__SLATE__ = 2700; const b = window.__FIXTURE_TABLES__.silo_builds[0]; b.version = 4; });
+    await ask(bl, 'after it ran on its own?'); await until(bl, () => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').length >= 3 && !!document.querySelector('[data-beside]:not([hidden]) [data-ask="done"]')); await bl.waitForTimeout(500);
+    R.has(await total(), '$3,950', 'saved again since, the figure is the answer\'s all the same'); R.has(await slate(), '2,700', 'and its row');
     await bl.close();
 
     R.test('a slow read for a question never undoes a note, nor a later figure; one failed source holds back only itself', async () => {});
@@ -314,6 +328,7 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     NOTED.spec.sources.push({ id: 'R2', kind: 'sql', sql: 'select ORDERS from sales' }); NOTED.spec.blocks.unshift({ type: 'kpi', title: 'Orders', source: 'R2', value: 'orders' });
     const slow = { ...RPC, chat_run_readonly_query: (args) => {
       const q = String(args && args.query);
+      if (/ORDERS/.test(q) && window.__ORDERS_SLOW__) { const ms = window.__ORDERS_SLOW__; window.__ORDERS_SLOW__ = 0; return { __delay: ms, rows: [{ orders: 41 }] }; }
       if (/ORDERS/.test(q)) return window.__ORDERS_DOWN__ ? { __error: { message: 'canceling statement', code: '57014' } } : [{ orders: window.__ORDERS__ || 41 }];
       if (!/BILLS/.test(q)) return [];
       const rows = [{ bill_id: 'x1', vendor: 'Harbor', amount_due: 1250 }, { bill_id: 'x2', vendor: 'Slate', amount_due: window.__SLATE__ || 2310.7 }], ms = window.__SLOW__; window.__SLOW__ = 0;
@@ -346,6 +361,43 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     await ask(nt, 'quick one?'); await nt.waitForTimeout(3500);
     R.has(await figures(), '$4,050', 'the later question\'s figure stays');
     await nt.close();
+
+    R.test('rows known only by their place stay as read when the build opened', async () => {});
+    const PLACED = JSON.parse(JSON.stringify(BILLS)); delete PLACED.spec.blocks[1].key; PLACED.spec.blocks[1].columns.push({ name: 'Notes', type: 'text' });
+    PLACED.rows = [{ _key: '#1', _source: 'R1', Vendor: 'Harbor', Amount: 1100, Notes: '' }, { _key: '#2', _source: 'R1', Vendor: 'Slate', Amount: 2000, Notes: '' }];
+    const pl = await suite.open(CANVAS, { ...TABLES(), silo_builds: [PLACED] }, { ...opts(), rpc: billed });
+    const cells = () => pl.$eval('[data-build-grid] tbody', (e) => e.innerText + [...e.querySelectorAll('input')].map((i) => i.value).join(' '));
+    await ask(pl, 'open open bills'); await until(pl, () => /2,310/.test((document.querySelector('[data-build-grid] tbody') || {}).innerText || ''));
+    await ask(pl, 'what is the total?'); await answered(pl, 1); await pl.waitForTimeout(500);
+    R.has(await cells(), '2,310', 'not what was last saved'); R.eq(/2,000/.test(await cells()), false);
+    await pl.close();
+
+    R.test('a question neither ends a fill under way nor closes an email opened meanwhile', async () => {});
+    const MAIL = TRACKER(); MAIL.spec.sources.push({ id: 'R2', kind: 'sql', sql: 'select ORDERS from sales' }); MAIL.spec.blocks.unshift({ type: 'kpi', title: 'Orders', source: 'R2', value: 'orders' });
+    MAIL.spec.blocks[1].columns.push({ name: 'Action', type: 'text', fill: 'What they ask for' });
+    const ml = await suite.open(CANVAS, { ...TABLES(), silo_builds: [MAIL] }, { ...opts(), rpc: slow });
+    await ml.evaluate(() => {
+      const real = window.fetch; window.__FILLS__ = 0;
+      window.fetch = (url, init) => {
+        const body = /silo-action-run/.test(String(url)) && JSON.parse(init.body), said = (x, ms) => new Promise((ok) => setTimeout(() => ok(new Response(JSON.stringify({ ok: true, ...x }), { status: 200 })), ms));
+        if (body && body.mode === 'fill') { window.__FILLS__++; return said({ patches: { t3: { full: 'Send the list.', cells: { Action: 'Send the list' } } }, unread: 0, stopped: null }, 2500); }
+        if (body && body.tool === 'search_threads') return said({ structured: { threads: [{ id: 't1', subject: 'Invoice INV-20418' }, { id: 't2', subject: 'Samples due' }, { id: 't3', subject: 'Size list' }] } }, 0);
+        return real(url, init);
+      };
+    });
+    await ask(ml, 'open vendor emails'); await until(ml, () => document.querySelectorAll('[data-silo-build] input[data-ask-row]').length === 2 && !!document.querySelector('[data-build-figures] .dw-kpi')); await ml.waitForTimeout(300);
+    await ml.click('[data-build-run]'); await until(ml, () => window.__FILLS__ === 1);
+    await ask(ml, 'anything new?'); await answered(ml, 1);
+    await until(ml, () => !!document.querySelector('[data-build-filled]')).catch(() => {});
+    R.eq(await ml.evaluate(() => [!!document.querySelector('[data-build-filling]'), (document.querySelector('[data-build-filled]') || {}).textContent]), [false, 'Filled on 1 of 1 row'], 'the fill ends as it would have');
+    await ml.waitForTimeout(1500);
+    await ml.evaluate(() => { window.__ORDERS_SLOW__ = 2500; });
+    await ask(ml, 'and orders?'); await ml.waitForTimeout(300);
+    await ml.click('[data-build-grid] tr[data-row="t1"] [data-row-open]'); await until(ml, () => /INV-20418 by Friday/.test((document.querySelector('[data-row-full]') || {}).textContent || ''));
+    R.eq((await calls(ml)).length, 1, 'the read is still out when the email opens');
+    await ml.focus('.tc-cmd input[name="q"]'); await answered(ml, 2); await ml.waitForTimeout(500);
+    R.has(await ml.$eval('[data-row-side]', (e) => e.innerText), 'INV-20418 by Friday', 'the email stays open');
+    await ml.close();
 
     R.test('names: which row is which', async () => {});
     const m = await suite.open(CANVAS, TABLES(), opts());
