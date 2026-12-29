@@ -855,33 +855,6 @@ jobs:
               echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
             fi
           done
-
-  # The second half of the board's guards. One job for both reached its 60
-  # minute limit again on 2026-12-29, on main too, with nothing failing.
-  guards-today-canvas:
-    name: Today canvas guards
-    needs: scope
-    # `needs.scope.result != 'success'` is the fail-safe: a Scope job that
-    # errors runs these rather than skipping them.
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.board == 'true') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: v2/tests/package.json
-      # Every other job in this workflow installs this way, and it is the one
-      # that works: v2/tests carries a package.json and NO lock file, so
-      # `npm ci` there refuses before it installs anything.
-      - name: Install test dependencies
-        working-directory: v2/tests
-        run: npm install --no-audit --no-fund
-      - name: Install Chromium
-        working-directory: v2/tests
-        run: npx playwright install --with-deps chromium
       # What SILO found by itself, the ring as its control center, and a bill
       # an older story names, opened where it is named.
       - name: What SILO found, on Today
