@@ -1,0 +1,76 @@
+/* The SILO canvas, finished: weight, spacing and tone over canvas-design.css.
+ * Presentation only. It is linked after every other stylesheet, reads Beacon's
+ * tokens, uses flat color, and every rule is scoped to the canvas root. It hides no control,
+ * moves none, and asks for nothing. To take the look back, remove its one
+ * line from today.html. */
+
+/* ------------------------------------------------------------- one surface */
+/* One hairline and one corner on everything that holds something. */
+#silo-app .tc-preview-beacon :is(.sf-card, .sf-first, .tc-onyou, .sb-grid, .tc-cmd) { border-color: var(--bcn-border); border-radius: calc(var(--bcn-radius) * 2); }
+/* A photo, a page or an icon rests on neutral gray; blue is kept for news and presses. */
+#silo-app .tc-preview-beacon :is(.sf-photo-side, .sf-thumb, .sf-pic--photo, .sf-glyph, .tc-rec-glyph, .tc-review-mark, .cl-stand-top img),
+:is(#silo-app .tc-preview-beacon, .v3-fs) .tc-bill-paper { background: var(--bcn-sunken); }
+#silo-app .tc-preview-beacon .sf-pic--photo > .sf-thumb { background: none; }
+
+/* ----------------------------------------------------------------- the head */
+@media (min-width: 761px) {
+  #silo-app .tc-preview-beacon .tc-bar-top { min-height: 60px; }
+  #silo-app .tc-preview-beacon .tc-header-title { font-size: 24px; font-weight: 800; letter-spacing: -.03em; }
+}
+/* The two pictures say their names where the line has room for them. */
+@media (min-width: 1100px) {
+  #silo-app .tc-preview-beacon .tc-bar-r > :is(.tc-chats-toggle, .tc-workflows-open) { display: inline-flex; align-items: center; gap: 7px; width: auto; padding-inline: 9px; font: 600 14px var(--bcn-font); }
+  #silo-app .tc-preview-beacon .tc-bar-r > :is(.tc-chats-toggle, .tc-workflows-open)::after { content: attr(title) / ''; }
+}
+
+/* ------------------------------------------------------------ the ask box */
+#silo-app .tc-preview-beacon .tc-cmd { border-color: var(--bcn-accent); }
+@media (min-width: 761px) {
+  /* As wide as the work it is about. */
+  #silo-app .tc-preview-beacon:not(.tc-beacon-at-home) :is(.tc-bottom, .tc-cmd) { max-width: none; }
+  #silo-app .tc-preview-beacon:not(.tc-beacon-at-home) .tc-cmd { width: 100%; min-height: 52px; border-width: 2px; }
+}
+
+/* ---------------------------------------------------- a board's or tracker's name */
+#silo-app .tc-preview-beacon .sb-title { font-size: 28px; font-weight: 800; letter-spacing: -.03em; }
+#silo-app .tc-preview-beacon .sb-head-top { gap: 4px 14px; }
+/* Where it reads and when it runs are facts, so they are words, not boxes. */
+#silo-app .tc-preview-beacon .sb-pills { gap: 4px 14px; }
+#silo-app .tc-preview-beacon .sb-pills .bcn-pill:not(.sb-unsaved, .sb-bad, .bcn-pill--warn, .bcn-pill--neg) {
+  padding: 0; border: 0; color: var(--bcn-ink-2); font: 500 13px var(--bcn-font); letter-spacing: 0; text-transform: none;
+}
+#silo-app .tc-preview-beacon :is(.sb-actions, .sb-actions > .sb-more) > .bcn-btn--ghost { color: var(--bcn-ink); background: transparent; border-color: transparent; font-size: 14px; font-weight: 600; }
+#silo-app .tc-preview-beacon :is(.sb-actions, .sb-actions > .sb-more) > .bcn-btn--ghost:not(:disabled):hover { background: var(--bcn-sunken); }
+#silo-app .tc-preview-beacon .sb-actions > [data-build-save]:disabled { color: var(--bcn-ink-2); background: transparent; border-color: transparent; font-weight: 500; }
+/* A step toward ink: the accent itself is a shade too light to read on the page. */
+#silo-app .tc-preview-beacon .sb-actions > .bcn-btn--ghost[data-build-schedule] { color: color-mix(in oklab, var(--bcn-accent) 84%, var(--bcn-ink)); }
+
+/* --------------------------------------------------------------- the tables */
+#silo-app .tc-preview-beacon :is(table.sb-table, table.sb-list-table, table.tc-table, table.tc-tile-table) th,
+#silo-app .tc-preview-beacon table.sb-table .sb-col-name,
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table th {
+  color: var(--bcn-ink-2); font-family: var(--bcn-mono); font-size: 11.5px; font-weight: 500; letter-spacing: .03em; text-transform: uppercase;
+}
+/* A browser gives a button its own letters; a heading that sorts keeps the heading's. */
+#silo-app .tc-preview-beacon :is(table.sb-table, table.sb-list-table, .dw-table) th button { font-family: inherit; letter-spacing: inherit; text-transform: inherit; }
+#silo-app .tc-preview-beacon table.sb-table td:first-child:not(.tc-row-cell) :is(.sb-cell, .tc-row-open),
+#silo-app .tc-preview-beacon table.sb-table td:first-child:not(.tc-row-cell) { font-weight: 600; }
+@media (min-width: 761px) {
+  #silo-app .tc-preview-beacon table.sb-table td:not(.tc-row-cell) { height: 44px; font-size: 14px; }
+  #silo-app .tc-preview-beacon table.sb-table td:not(.tc-row-cell) :is(.sb-cell, .bcn-mono, .bcn-num) { font-size: 14px; }
+}
+
+@media (max-width: 760px) {
+  /* The narrower letters of a heading take nothing from a thumb. */
+  #silo-app .tc-preview-beacon table.sb-table .sb-col-name { min-width: 44px; text-align: inherit; }
+  #silo-app .tc-preview-beacon table.sb-table .sb-col-more { min-width: 24px; min-height: 24px; }
+  body #silo-app .tc-preview-beacon :is(.sb-title, .tc-board-host > .bcn-header h1) { font-size: 24px; font-weight: 800; letter-spacing: -.03em; }
+  /* The quiet presses start at the page's own edge and share one line. */
+  #silo-app .tc-preview-beacon .sb-actions { gap: 0; margin-inline: -6px; }
+  #silo-app .tc-preview-beacon :is(.sb-actions, .sb-actions > .sb-more) > .bcn-btn--ghost,
+  #silo-app .tc-preview-beacon .sb-actions > [data-build-save]:disabled { padding-inline: 6px; }
+}
+
+/* ------------------------------------------------------------- the library */
+/* Its tab already says what is listed under it. */
+#silo-app .tc-preview-beacon #tc-workflows-dialog .tc-workflow-panel > .tc-muted { display: none; }

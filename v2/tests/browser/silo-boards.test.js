@@ -143,13 +143,13 @@ const drawn = (page, n) => until(page, (want) => {
   const tiles = [...document.querySelectorAll('#grid .dw')];
   return tiles.length === want && tiles.every((t) => t.querySelector('canvas, table, .dw-kpi-value, .kpi-value, [class*="kpi"]'));
 }, n);
-/** What a reader sees on each tile, charts by the options they were drawn with. */
+/** What a reader sees on each tile, whichever case its page draws a heading in, charts by the options they were drawn with. */
 const seen = (page) => page.evaluate(() => [...document.querySelectorAll('#grid .dw')].map((t) => {
   // The canvas adds one column of its own: each row's share of the total.
   for (const x of t.querySelectorAll('.cl-share')) x.hidden = true;
   const c = t.querySelector('canvas'); const at = c && c.closest('[_echarts_instance_]');
   const o = at && window.echarts.getInstanceByDom(at).getOption();
-  return [t.dataset.widgetId, t.innerText.replace(/\s+/g, ' ').trim(), o ? JSON.stringify([o.series.map((s) => [s.type, s.data]), o.dataset]) : ''];
+  return [t.dataset.widgetId, t.innerText.replace(/\s+/g, ' ').trim().toLowerCase(), o ? JSON.stringify([o.series.map((s) => [s.type, s.data]), o.dataset]) : ''];
 }));
 const status = (page) => page.$eval('#status', (e) => (e.hidden ? '' : e.textContent));
 const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700); await page.screenshot({ path: `${SHOTS}/${name}.png` }); } };
