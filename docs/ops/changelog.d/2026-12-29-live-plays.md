@@ -1,0 +1,3 @@
+## 2026-12-29 — One canvas feature, tried on the live page by a test user
+
+`beacon-week.yml` takes `live: <name>` and plays `scripts/beacon-bank/live/<name>.mjs` on the live canvas, on a desktop and then a phone, signed in as one of the bank's own users of a workspace that allows it. `ask-about` tries "Ask about this" on a chart point, two rows and a whole build; `tracker-views` has SILO make figures, a chart and cards from ten invented emails and holds each cell and total against what they say. The same limits as the week, plus silo-action-run mode `fill`. What was seen leaves only encrypted; the test user's own records are deleted at the end, and a play that names the tables it makes leaves their others alone.

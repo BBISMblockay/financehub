@@ -21,7 +21,7 @@ const MUTATIONS = {
   clearall: [".delete().eq('company_entity_id', company).in('created_by', users).in('id', ids)", ".delete().eq('company_entity_id', company).in('id', ids)"],
   clearanywhere: [".delete().eq('company_entity_id', company)", '.delete()'],
   clearunlisted: [".in('id', ids);", ';'],
-  halfreset: ['  if (Object.keys(await owned(admin, company, users)).length) throw', '  if (false) throw'],
+  halfreset: ['  if (Object.keys(await owned(admin, company, users, tables)).length) throw', '  if (false) throw'],
   resetalways: ['  if (!reset) throw', '  if (false) throw'],
   anybuild: ["  if (added.length) return { ok: false, why: 'made_another' };\n", ''],
   anyversion: ["last.version !== now.version", 'false'],
@@ -60,13 +60,20 @@ const MUTATIONS = {
   lookasks: ['if (!asked.has(r)) out', 'if (false) out', 'look.mjs'],
   lookfaint: ['<= f.ratio)) out', '<= f.ratio) && false) out', 'look.mjs'],
   lookunguarded: ['  await guard(admin, args.company);\n', '', 'look.mjs'],
+  livefillany: [" && body.mode === 'fill' && !body.action_id", '', 'live.mjs'],
+  livecalls: ['if (!mayCallLive(r.url(), body))', 'if (false)', 'live.mjs'],
+  liveunguarded: ['  await guard(admin, args.company);\n', '', 'live.mjs'],
+  livefiles: ["if (!/^[a-z][a-z-]{0,40}$/.test(a.play)) throw", 'if (false) throw', 'live.mjs'],
+  livehalfpaid: ["h.status === 'settled' && ", '', 'live.mjs'],
+  livewide: ['OWNED.filter((x) => tables.includes(x))', 'OWNED'],
+  livetwice: ['holds.length === ids.length && ', '', 'live.mjs'],
   noguard: ['  await guard(admin, args.company);\n', ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
 const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
 mkdirSync(dir, { recursive: true });
-for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs']) copyFileSync(join(BANK, f), join(dir, f));
 writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
   .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 if (mutation) {
@@ -76,6 +83,7 @@ if (mutation) {
   writeFileSync(p, src.replace(from, to));
 }
 const W = await import(pathToFileURL(join(dir, 'week-run.mjs')).href);
+const V = await import(pathToFileURL(join(dir, 'live.mjs')).href);
 const L = await import(pathToFileURL(join(dir, 'look.mjs')).href);
 const { WEEK, PEOPLE, pick, textOf } = await import(pathToFileURL(join(dir, 'week.mjs')).href);
 const { fill } = await import(pathToFileURL(join(dir, 'scenarios.mjs')).href);
@@ -361,4 +369,53 @@ test('a sample stands in only for a list that came back empty, and only where it
   assert.equal(L.filled(at(`dashboard_widgets_v?dashboard_id=eq.${board}&order=sort_order.asc`), [], all).length, 2);
   for (const [p, got] of [['silo_builds?created_by=eq.me', [{ id: 1 }]], ['silo_builds?created_by=eq.you', []], ['silo_builds?id=eq.other', []], ['payment_requests?select=*', []], ['silo_builds?id=in.(other)', []], ['silo_builds?select=*&company_entity_id=eq.co&spec=cs.{"asks":["r1"]}&limit=1', []], ['silo_builds?schedule=not.is.null', []], ['silo_builds?or=(id.eq.x)', []], ['silo_builds', null]])
     assert.equal(L.filled(at(p), got, all), null, p);
+});
+
+test('a live play: the week\'s calls and a fill, nothing else', () => {
+  assert.equal(V.mayCallLive(fn('silo-action-run'), { mode: 'fill', connection: 'x' }), true);
+  assert.equal(V.mayCallLive(fn('silo-chat'), { question: 'hi' }), true);
+  for (const body of [{ mode: 'call' }, { mode: 'fill', action_id: 'a' }, { action_id: 'a' }, {}, null]) assert.equal(V.mayCallLive(fn('silo-action-run'), body), false, JSON.stringify(body));
+  for (const name of ['send-email', 'silo-build-run', 'silo-action-run-2']) assert.equal(V.mayCallLive(fn(name), { mode: 'fill' }), false, name);
+  const src = readFileSync(join(dir, 'live.mjs'), 'utf8');
+  assert.match(src, /if \(!mayCallLive\(r\.url\(\), body\)\) \{[^}]*return route\.abort\(\)/, 'and the page is held to it');
+  assert.match(src, /const admin = createClient[^\n]*\n {2}await guard\(admin, args\.company\);/, 'before anything else is read');
+});
+
+test('a live play is named, never a path', () => {
+  const co = '549324ed-6e36-45c9-bf7b-b9dbb253d6fc';
+  assert.equal(V.parseArgs(['--company', co, '--email-domain', 'example.com', '--play', 'ask-about', '--reset']).reset, true);
+  for (const bad of ['../week', 'a/b', 'x.mjs', 'A']) assert.throws(() => V.parseArgs(['--company', co, '--email-domain', 'e.com', '--play', bad]), /name of a file/);
+});
+
+test('a question is paid for once: every hold there, closed and priced', async () => {
+  const hold = (id, more) => ({ id, user_id: 'u', model: id, status: 'settled', held_micros: 0, provider_cost_micros: 25_000, ...more });
+  const of = (ids, holds) => ({ from: (t) => { const c = { select: () => c, eq: () => c, in: () => c, limit: () => c, then: (ok) => ok({ data: t === 'silo_chat_audit_log' ? [{ diagnostics: { context: { credit_requests: ids } } }] : holds, error: null }) }; return c; } });
+  const ask = (ids, holds) => V.receipt(of(ids, holds), 'co', 'r', { tries: 1 });
+  const good = await ask(['a', 'b'], [hold('a'), hold('b')]);
+  assert.equal(good.settled, true); assert.equal(good.cents, 5);
+  assert.equal((await ask(['a', 'b'], [hold('a')])).settled, false, 'one is missing');
+  assert.equal((await ask(['a'], [hold('a', { status: 'open' })])).settled, false);
+  assert.equal((await ask(['a'], [hold('a', { held_micros: 5 })])).settled, false);
+  assert.equal((await ask(['a'], [hold('a', { provider_cost_micros: null })])).settled, false);
+});
+
+test('a play that names what it makes leaves the rest of that user\'s records alone', async () => {
+  const kept = fakeAdmin({ payment_requests: ['p1'] });
+  await W.startClean(kept, 'co', ['u1'], false, ['silo_builds']);
+  assert.deepEqual(await W.owned(kept, 'co', ['u1'], ['silo_builds']), {}, 'so it is not deleted at the end');
+  await assert.rejects(W.startClean(kept, 'co', ['u1'], false), /still have 1 payment_requests/);
+  assert.match(readFileSync(join(dir, 'live.mjs'), 'utf8'), /startClean\([^\n]*, makes\);[\s\S]*clear\([^\n]*, makes\)\);/);
+});
+
+test('the tracker play holds what is drawn against what its emails say', async () => {
+  const T = await import(pathToFileURL(join(BANK, 'live/tracker-views.mjs')).href);
+  const now = new Date('2026-12-30T05:00:00Z'), list = T.emails(now);
+  assert.equal(T.day(0, now), '2026-12-29', 'the page\'s own day, not the server\'s');
+  assert.equal(T.day(3, now), '2027-01-01');
+  assert.equal(T.openTotal(list), 15437.6, 'open ones, one balance once');
+  for (const e of list) { if (e.amount !== null) assert.ok(e.body.includes(e.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })), e.k); if (e.due) assert.ok(e.body.includes(e.due), e.k); assert.match(e.from, /\.example$/); }
+  for (const w of ['$15,437.60', '$15,438', '$15.4K']) assert.equal(T.reads(w, 15437.6), true, w);
+  for (const w of ['$27,838', '$15,439', '', '$15.5K']) assert.equal(T.reads(w, 15437.6), false, w);
+  assert.deepEqual([T.reads('—', null), T.reads('$0', null)], [true, false], 'nothing stated is not nought');
+  assert.deepEqual(T.makes, ['silo_builds']);
 });

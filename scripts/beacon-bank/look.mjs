@@ -187,7 +187,7 @@ async function header(page, sel, name) {
   await shown(page, '[data-pal-open]').first().click();
   await shown(page, 'dialog[open] button').filter({ hasText: name }).first().click();
 }
-const library = async (page) => {
+export const library = async (page) => {
   await header(page, '.tc-workflows-open', /^Library/);
   await shown(page, '.tc-workflow-nav button').filter({ hasText: /^Boards$/ }).click();
   await shown(page, '[data-build-list]').first().waitFor({ timeout: 15_000 });
