@@ -711,6 +711,39 @@ export async function buildRefundRow({
   };
 }
 
+/**
+ * Drop the copies of these refunds that an earlier sync filed under another
+ * location.
+ *
+ * A refund row is exempt from the day swap and is written by row_hash, and its
+ * hash carries the location tag. So when a location is mapped or renamed and
+ * the order is fetched again, the refund is INSERTED under the new tag and
+ * nothing removes the old one: it is subtracted twice for ever.
+ *
+ * The rows hold no order id, so which row is an old copy is decided in the
+ * database by recomputing the hash with this order's id and the row's own tag
+ * (shopify_drop_retagged_refunds, 20261229170000). Called AFTER the rows are
+ * written; it never removes a refund whose current copy is not there.
+ */
+export async function dropRetaggedRefunds(supabase, connection, refundKeys = []) {
+  let dropped = 0;
+  for (let i = 0; i < refundKeys.length; i += 500) {
+    const { data, error } = await supabase.rpc('shopify_drop_retagged_refunds', {
+      p_company: connection.company_entity_id,
+      p_shop: connection.shop_domain,
+      p_source: SOURCE,
+      p_refunds: refundKeys.slice(i, i + 500),
+    });
+    // This code is live the moment it merges and the migration applies minutes
+    // later. A function that is not there yet is the old behaviour, not a
+    // failed sync; anything else is loud.
+    if (error?.code === 'PGRST202') return dropped;
+    if (error) throw new Error(`sales_by_day refund cleanup failed: ${error.message}`);
+    dropped += Number(data) || 0;
+  }
+  return dropped;
+}
+
 export function collapseSalesRows(rows) {
   const byHash = new Map();
 
@@ -952,6 +985,19 @@ export async function ordersToSalesRows({
   const domain = connection.shop_domain;
   const dayMap = new Map();
   const refundRows = [];
+  // Every tag THIS fetch files one refund under, so dropRetaggedRefunds() can
+  // tell a copy an earlier sync left behind from a row that belongs.
+  const refundKeys = new Map();
+  const addRefund = async (args) => {
+    const row = await buildRefundRow(args);
+    refundRows.push(row);
+    const id = JSON.stringify([row.day_date, row.sku, row.product_name, String(args.orderId ?? '')]);
+    const key = refundKeys.get(id) || {
+      day: row.day_date, sku: row.sku, product_name: row.product_name, order_id: String(args.orderId ?? ''), keep: [],
+    };
+    if (!key.keep.includes(row.row_hash)) key.keep.push(row.row_hash);
+    refundKeys.set(id, key);
+  };
   let newestOrderStamp = null;
   let newestUpdatedStamp = null;
   const skipped = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0, test_orders: 0 };
@@ -1130,7 +1176,7 @@ export async function ordersToSalesRows({
         const effectiveSku = li?.sku || li?.title || shopifyItemType || 'None';
         const metaSku = (li?.sku && skuMeta.get(li.sku)) || {};
 
-        refundRows.push(await buildRefundRow({
+        await addRefund({
           companyEntityId: connection.company_entity_id,
           locationTag: resolvedLoc.location_tag,
           locationName: resolvedLoc.location_name,
@@ -1149,7 +1195,7 @@ export async function ordersToSalesRows({
           totalDelta: -(subtotal + taxRefund),
           syncedAt,
           batchId,
-        }));
+        });
       }
 
       // Order-level pieces: refunded shipping and refund discrepancies.
@@ -1178,7 +1224,7 @@ export async function ordersToSalesRows({
           skipped.no_location_lines += 1;
         } else {
           if (shippingRefund || shippingTax) {
-            refundRows.push(await buildRefundRow({
+            await addRefund({
               companyEntityId: connection.company_entity_id,
               locationTag: resolvedLoc.location_tag,
               locationName: resolvedLoc.location_name,
@@ -1197,10 +1243,10 @@ export async function ordersToSalesRows({
               totalDelta: -(shippingRefund + shippingTax),
               syncedAt,
               batchId,
-            }));
+            });
           }
           if (discrepancy || discrepancyTax) {
-            refundRows.push(await buildRefundRow({
+            await addRefund({
               companyEntityId: connection.company_entity_id,
               locationTag: resolvedLoc.location_tag,
               locationName: resolvedLoc.location_name,
@@ -1219,7 +1265,7 @@ export async function ordersToSalesRows({
               totalDelta: discrepancy + discrepancyTax,
               syncedAt,
               batchId,
-            }));
+            });
           }
         }
       }
@@ -1228,6 +1274,7 @@ export async function ordersToSalesRows({
 
   return {
     salesRows: collapseSalesRows([...dayMap.values(), ...refundRows]),
+    refundKeys: [...refundKeys.values()],
     newestOrderStamp,
     newestUpdatedStamp,
     skipped,
@@ -1523,7 +1570,7 @@ export async function runHistoryChunk(supabase, connection, {
   // upsert) the complete aggregate written by this one.
   const fetchStart = isoDateOnly(addDays(new Date(`${win.window_start}T00:00:00Z`), -1));
   const orders = await fetchOrdersInWindow(headers, base, fetchStart, win.window_end);
-  const { salesRows, newestOrderStamp } = await ordersToSalesRows({
+  const { salesRows, refundKeys, newestOrderStamp } = await ordersToSalesRows({
     orders,
     connection,
     locationMap: locationContext.dbLocationMap,
@@ -1567,6 +1614,7 @@ export async function runHistoryChunk(supabase, connection, {
   }
 
   const upserted = await upsertInChunks(supabase, 'sales_by_day', keepRows, 'row_hash');
+  await dropRetaggedRefunds(supabase, connection, refundKeys);
   const orderFacts = await upsertOrderFacts(supabase, connection, { orders, skuMeta, syncedAt, batchId });
 
   const nextState = computeBackfillProgress({
@@ -1948,7 +1996,7 @@ export async function runIncrementalSales(supabase, connection, {
     const fetchEnd = isoDateOnly(addDays(new Date(`${run.end}T00:00:00Z`), 1));
     const orders = await fetchOrdersInWindow(headers, base, fetchStart, fetchEnd);
 
-    const { salesRows, skipped } = await ordersToSalesRows({
+    const { salesRows, refundKeys, skipped } = await ordersToSalesRows({
       orders,
       connection,
       locationMap: locationContext.dbLocationMap,
@@ -1978,6 +2026,7 @@ export async function runIncrementalSales(supabase, connection, {
     if (delError) throw new Error(`sales_by_day rebuild delete failed: ${delError.message}`);
 
     rowsUpserted += await upsertInChunks(supabase, 'sales_by_day', keepRows, 'row_hash');
+    await dropRetaggedRefunds(supabase, connection, refundKeys);
     daysRebuilt += Math.round(
       (new Date(`${run.end}T00:00:00Z`) - new Date(`${run.start}T00:00:00Z`)) / 86400000,
     ) + 1;
