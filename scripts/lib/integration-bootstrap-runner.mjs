@@ -277,12 +277,17 @@ export function createRunner({
     // one-job-per-connection check is what prevents a repeat. Do not "fix"
     // that here by matching on company and job_type: a company-wide match
     // would cancel the first sync of its SECOND ad account.
-    if (job.connection_id) {
+    //
+    // `reimport` marks a store that was closed and connected again: it has
+    // history AND a gap, so the import is wanted (20261229230000).
+    if (job.connection_id && job.reimport !== true) {
       const { data: prior, error: priorErr } = await db
         .from('sync_jobs')
         .select('id')
         .eq('connection_id', job.connection_id)
         .neq('job_type', 'test_connection')
+        .neq('job_type', 'inventory_snapshot')
+        .neq('job_type', 'live_day_refresh')
         .lt('created_at', job.created_at)
         .limit(1);
       if (!priorErr && (prior || []).length) {

@@ -31,7 +31,7 @@ vm.runInContext(
 );
 const {
   enrolmentState, describeState, withPauseStamp, withoutPauseStamp, needsEvidence,
-  jobCountsAsQueued, NON_IMPORT_JOB_TYPES,
+  jobCountsAsQueued, NON_IMPORT_JOB_TYPES, everImported,
   pauseConnection, resumeConnection, enrolConnection, stampPause, patchMeta,
 } = sandbox.window.SiloEnrolment;
 
@@ -148,7 +148,25 @@ test('a connection test is not evidence of an import', () => {
   // enrolmentState() is wrong before the rule above ever runs.
   const page = fs.readFileSync(new URL('../../v2/integrations.html', import.meta.url), 'utf8');
   const probe = page.slice(page.indexOf('async function loadEnrolmentEvidence'));
-  assert.match(probe.slice(0, 1200), /neq\('job_type', 'test_connection'\)/);
+  assert.match(probe.slice(0, 1200), /SiloEnrolment\.everImported\(db, \{ connectionId: row\.id/);
+  // The database asks it too, when a store is connected.
+  const sql = fs.readFileSync(new URL('../../supabase/migrations/20261229230000_shopify_connect_starts_import.sql', import.meta.url), 'utf8');
+  assert.ok(sql.includes(`job_type not in (${NON_IMPORT_JOB_TYPES.map((t) => `'${t}'`).join(', ')})`),
+    'shopify_start_first_import() must exclude exactly the same types');
+});
+
+test('everImported: a stock snapshot is not an import, and a failed read is not a no', async () => {
+  const ask = async (rows, error = null) => {
+    const not = [];
+    const q = {
+      select: () => q, eq: () => q, neq: (_c, v) => { not.push(v); return q; },
+      limit: async () => ({ data: error ? null : rows.filter((r) => !not.includes(r.job_type)), error }),
+    };
+    return everImported({ from: () => q }, { connectionId: 'c', companyId: 'co' });
+  };
+  assert.equal(await ask([{ job_type: 'inventory_snapshot' }, { job_type: 'test_connection' }]), false);
+  assert.equal(await ask([{ job_type: 'inventory_snapshot' }, { job_type: 'incremental_sales' }]), true);
+  assert.equal(await ask([], { message: 'timeout' }), null);
 });
 
 // ── Cycle-2 review findings: run the interleavings, don't assert the shape ──

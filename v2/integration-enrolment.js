@@ -129,12 +129,23 @@
 
   /** Job types in sync_jobs that are not evidence of an IMPORT.
    *
-   * A connection test writes a sync_jobs row and imports nothing;
-   * scripts/lib/integration-bootstrap-runner.mjs excludes it from the same
-   * question for the same reason. A legacy store whose only row is a
-   * successful test is stranded, not synced.
+   * A connection test imports nothing; "Sync now" takes a stock snapshot and
+   * a live refresh rereads one day, and neither brings the store's history.
+   * scripts/lib/integration-bootstrap-runner.mjs and
+   * shopify_start_first_import() exclude the same types from the same
+   * question.
    */
-  const NON_IMPORT_JOB_TYPES = ['test_connection'];
+  const NON_IMPORT_JOB_TYPES = ['test_connection', 'inventory_snapshot', 'live_day_refresh'];
+
+  /** Has this connection ever imported anything? true, false, or null when
+   * the read failed -- and null must never be treated as "no". */
+  async function everImported(db, { connectionId, companyId = null }) {
+    let q = db.from('sync_jobs').select('id').eq('connection_id', connectionId);
+    for (const jobType of NON_IMPORT_JOB_TYPES) q = q.neq('job_type', jobType);
+    if (companyId) q = q.eq('company_entity_id', companyId);
+    const { data, error } = await q.limit(1);
+    return error ? null : (data || []).length > 0;
+  }
 
   /** Pin the UPDATE to the import state we just read.
    *
@@ -284,7 +295,7 @@
 
   window.SiloEnrolment = {
     pinImportState, patchMeta, stampPause, pauseConnection, resumeConnection, enrolConnection, PAUSE_STAMP_ATTEMPTS,
-    jobCountsAsQueued, NON_IMPORT_JOB_TYPES,
+    jobCountsAsQueued, NON_IMPORT_JOB_TYPES, everImported,
     enrolmentState, describeState, withPauseStamp, withoutPauseStamp, needsEvidence,
   };
 })();

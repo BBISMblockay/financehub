@@ -1258,7 +1258,7 @@ jobs:
       - name: Those guards, removed, must break it
         run: |
           set -u
-          for m in always-integrations always-billing no-redirect no-link; do
+          for m in always-integrations always-billing no-redirect no-link no-wake; do
             out="$(SHOPIFY_CONTINUE_MUTATION="$m" node v2/tests/browser/shopify-install-continue.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

@@ -48,7 +48,7 @@ function fakeDb({ connection = { id: 'conn-1', is_active: true, sync_enabled: tr
     const self = {
       select() { return self; },
       eq(col, val) { (filters[col] = filters[col] || []).push(val); return self; },
-      neq(col, val) { filters[`not.${col}`] = val; return self; },
+      neq(col, val) { (filters[`not.${col}`] = filters[`not.${col}`] || []).push(val); return self; },
       gt(col, val) { filters[`gt.${col}`] = val; return self; },
       lt(col, val) { filters[`lt.${col}`] = val; return self; },
       limit() { return self; },
@@ -119,8 +119,17 @@ await test('the history check ignores test_connection rows and anything queued a
   // A connection whose only sync_jobs row is the connection test has never
   // synced, and a resumed job writes sync_jobs rows of its own -- counting
   // either would cancel every job on its second attempt.
-  assert.equal(read.filters['not.job_type'], 'test_connection');
+  assert.deepEqual(read.filters['not.job_type'], ['test_connection', 'inventory_snapshot', 'live_day_refresh']);
   assert.equal(read.filters['lt.created_at'], '2026-10-13T06:00:00.000Z');
+});
+
+await test('a store that was closed and connected again is imported, history or not', async () => {
+  const db = fakeDb({ priorSyncJobs: [{ id: 'sj-1' }] });
+  const ran = [];
+  const { runJob } = createRunner({ db, runStage: async (s) => { ran.push(s.stage); return { ok: true }; }, log: silent });
+  const res = await runJob(job({ reimport: true }));
+  assert.equal(res.status, 'done');
+  assert.deepEqual(ran, ['sales_history', 'storefront']);
 });
 
 await test('redo has no connection_id, so the history check is skipped rather than matching every row', async () => {

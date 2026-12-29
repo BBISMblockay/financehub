@@ -1276,6 +1276,15 @@
       renderBootstrapBand();
     }
 
+    // A connect made on the server queues its import there, so no press on
+    // this page asks the worker to start it. Asked once, when the page opens;
+    // the database refuses a second dispatch inside two minutes.
+    async function wakeWaitingImports() {
+      const waiting = _bootstrapJobs.filter((j) => j.integration === 'shopify'
+        && j.status === 'pending' && !j.attempts);
+      for (const job of waiting) await wakeBootstrap(job, job.integration);
+    }
+
     // Queues the server-side first sync for a connection somebody has just
     // finished connecting, and -- where that integration has a deployed
     // per-connection sync function -- runs the quick part NOW so the page has
@@ -1610,7 +1619,7 @@
       probeKlaviyoOauth();
       probeAmazonOauth();
       probeSnapchatOauth();
-      refreshBootstrapJobs();
+      refreshBootstrapJobs().then(wakeWaitingImports);
       loadQboConnection();
       loadStripe();
       loadReconnects();
@@ -1650,7 +1659,7 @@
           // is tested, since its property was already chosen.
           afterAdOauth(oauthPlatform, urlParams.get('connection_id'), urlParams.get('reconnected') === '1');
         } else {
-          setStatus('✓ Shopify store connected — enable sync when ready.', 'pos', 8000);
+          setStatus('✓ Shopify store connected', 'pos', 8000);
           // Guided setup (the onboarding pilot) sent them here. Take them back
           // to the same conversation rather than leaving them on a page they
           // did not choose to be on.
@@ -1721,21 +1730,11 @@
         // probe that errored is retried rather than leaving the store
         // labelled paused for as long as the page stays open.
         if (_everSynced.get(row.id) === true) return;
-        // A connection test writes a sync_jobs row and imports nothing, so
-        // it is not evidence. integration-bootstrap-runner.mjs excludes the
-        // same job_type from the same question; a legacy store whose only
-        // row is a successful test is stranded, not synced.
-        let q = db.from('sync_jobs').select('id')
-          .eq('connection_id', row.id)
-          .neq('job_type', 'test_connection')
-          .limit(1);
-        if (_co?.id) q = q.eq('company_entity_id', _co.id);
-        const { data, error } = await q;
         // sync_jobs_select is `company_entity_id = active_company_id()`, the
         // same scope as the connections query that produced these rows, so a
         // read that is refused returns no connections either and this list is
         // empty. Zero rows here therefore means zero jobs, not no access.
-        _everSynced.set(row.id, error ? null : (data || []).length > 0);
+        _everSynced.set(row.id, await SiloEnrolment.everImported(db, { connectionId: row.id, companyId: _co?.id }));
       }));
     }
 
@@ -1787,10 +1786,9 @@
     // and were reported to us as "the data didn't sync"; they were right.
     //
     // The test is a READ of the store, so it needs nobody's consent and runs
-    // itself. Switching sync on is still the person's press: what this makes
-    // visible is the "Start first import" row, which is the only thing that
-    // enrols a store (v2/integration-enrolment.js on why nothing infers
-    // consent).
+    // itself. It switches nothing on: connecting is what starts a store's
+    // import (shopify_start_first_import), and a store left without one is
+    // offered "Start first import".
     //
     // Once per row per page load, whatever the outcome: retest() writes
     // last_test_status 'ok' or 'error', so a store that cannot be reached is
@@ -2785,10 +2783,27 @@
         // be offered "Start first import" again. Say so instead of reporting
         // a clean pause.
         setStatus('API sync disabled, but the pause could not be recorded. If this store later offers "Start first import", leave it unless you mean to start it.', 'neg', 10000);
+      } else if (enabled) {
+        await importIfNeverImported(connectionId);
       } else {
-        setStatus(enabled ? 'API sync enabled for nightly job' : 'API sync disabled', 'info', 3000);
+        setStatus('API sync disabled', 'info', 3000);
       }
       loadConnections();
+    }
+
+    // Switching Sync on hides "Start first import", so on a store that has
+    // never imported the switch has to start it.
+    async function importIfNeverImported(connectionId) {
+      const imported = await SiloEnrolment.everImported(db, { connectionId, companyId: _co?.id });
+      if (imported === null) {
+        setStatus('Sync is on, but SILO could not check whether this store has been imported. Switch Sync off and on to try again.', 'neg', 10000);
+        return;
+      }
+      if (imported) {
+        setStatus('API sync enabled for nightly job', 'info', 3000);
+        return;
+      }
+      await firstConnectBootstrap('shopify', connectionId, { requeueTerminal: true });
     }
 
     const STORE_TYPES = ['online', 'retail', 'outlet', 'pop_up', 'warehouse', 'wholesale'];

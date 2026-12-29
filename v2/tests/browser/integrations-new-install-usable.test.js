@@ -11,15 +11,20 @@
  * Driven through the real /v2/integrations.html, because what broke was the
  * WIRING between an install and the page that is supposed to finish it.
  *
- * The second half is the line this must not cross: testing a store is a
- * READ and runs itself, but ENROLLING it -- switching the nightly on and
- * queueing the first import -- stays the person's press on "Start first
- * import" (v2/integration-enrolment.js on why nothing infers consent).
+ * The second half is the line this must not cross: the TEST is a READ and
+ * switches nothing on. Connecting is what starts a store's import, on the
+ * server (20261229230000); this page starts the waiting job when it opens,
+ * and starts one itself when Sync is switched on for a store that has never
+ * imported -- because that switch is what hides "Start first import".
  *
  * Mutations (each must fail at least one assertion):
  *   NEW_INSTALL_MUTATION=no-autotest    a new connection is left untested
  *   NEW_INSTALL_MUTATION=autotest-enrols  the auto-test enrols the store too
  *   NEW_INSTALL_MUTATION=retest-forever   a store that fails is retested on every load
+ *   NEW_INSTALL_MUTATION=no-wake-on-open  a waiting import is left for the schedule
+ *   NEW_INSTALL_MUTATION=toggle-queues-nothing  switching Sync on imports nothing
+ *   NEW_INSTALL_MUTATION=toggle-reimports  switching Sync on re-imports a store that has history
+ *   NEW_INSTALL_MUTATION=toggle-guesses    a failed history read passes for "never imported"
  */
 'use strict';
 const { startSuite } = require('../lib/harness');
@@ -41,6 +46,10 @@ const MUTATIONS = {
   // reads -- so the store's one first connect is spent by a press nobody
   // made and no later Re-test can enrol it.
   'autotest-latches': [["...(enrol ? { last_test_success: true } : {}),", 'last_test_success: true,']],
+  'no-wake-on-open': [['refreshBootstrapJobs().then(wakeWaitingImports);', 'refreshBootstrapJobs();']],
+  'toggle-queues-nothing': [['        await importIfNeverImported(connectionId);', "        setStatus('on');"]],
+  'toggle-reimports': [['      if (imported) {', '      if (false) {']],
+  'toggle-guesses': [['      if (imported === null) {', '      if (false) {']],
 };
 const MUT = process.env.NEW_INSTALL_MUTATION || '';
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
@@ -184,6 +193,48 @@ const updates = () => (window.__QUERIES__ || [])
     R.eq(failWrites.some((p) => p && p.sync_enabled === true), false,
       'and a failed test enrols nothing');
     await unreachable.close();
+
+    // ── An import the connect queued is started when the page opens.
+    const waitingJob = { id: 'job-waiting', company_entity_id: CO, integration: 'shopify', connection_id: CONN,
+      status: 'pending', stages: {}, progress: {}, attempts: 0, last_error: null, created_at: new Date().toISOString(), finished_at: null };
+    const wakes = () => (window.__EDGE_CALLS__ || [])
+      .filter((c) => c.name === 'integration-bootstrap-wake').map((c) => c.body && c.body.job_id);
+    const live = { ...justInstalled, sync_enabled: true, last_test_status: 'ok', last_tested_at: new Date().toISOString() };
+    const wakeOk = { status: 202, body: { requested: true, integration: 'shopify' } };
+    const opened = await suite.open('/v2/integrations.html', {
+      shopify_connections: [live],
+      integration_bootstrap_jobs: [waitingJob, { ...waitingJob, id: 'job-other', integration: 'ga4', connection_id: 'x' }],
+    }, { ready, rpc: { is_admin_user: true }, edge: { 'integration-bootstrap-wake': wakeOk } });
+    await opened.waitForTimeout(2500);
+    R.eq(JSON.stringify(await opened.evaluate(wakes)), '["job-waiting"]',
+      'the waiting Shopify import is started once, when the page opens');
+    await opened.close();
+
+    // ── Switching Sync on imports a store that never was, and only that one.
+    const queued = () => (window.__QUERIES__ || [])
+      .filter((q) => q.table === 'integration_bootstrap_jobs' && q._op === 'insert').length;
+    const off = { ...live, sync_enabled: false };
+    const flip = async (syncJobs, extra = {}) => {
+      const p = await suite.open('/v2/integrations.html', { shopify_connections: [off], sync_jobs: syncJobs },
+        { ready, rpc: { is_admin_user: true }, edge: { 'integration-bootstrap-wake': wakeOk }, ...extra });
+      await p.waitForFunction(() => /silo-dev/i.test(document.body.textContent), null, { timeout: 10000 });
+      if (extra.failProbe) {
+        await p.evaluate(() => { window.SiloEnrolment.everImported = async () => null; });
+      }
+      await p.evaluate((id) => toggleSyncEnabled(id, true), CONN);
+      await p.waitForTimeout(500);
+      const out = { inserts: await p.evaluate(queued), status: await p.evaluate(() => document.getElementById('status').textContent) };
+      await p.close();
+      return out;
+    };
+    const job = (job_type) => ({ id: job_type, company_entity_id: CO, connection_id: CONN, job_type });
+    const fresh = await flip([job('inventory_snapshot'), job('test_connection')]);
+    R.eq(fresh.inserts, 1, 'switching Sync on queues the first import of a store that only took a stock snapshot');
+    const had = await flip([job('incremental_sales')]);
+    R.eq(had.inserts, 0, 'a store that has been imported is not imported again');
+    const unknown = await flip([], { failProbe: true });
+    R.eq(unknown.inserts, 0, 'a history read that failed queues nothing');
+    R.has(unknown.status, 'could not check', 'and says so');
 
     R.summary();
     if (R.fail) process.exitCode = 1;

@@ -44,7 +44,7 @@ const INTEG_OK = () => ({ ok: true }); // first-party caller; the gate's own ref
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (p) => readFileSync(join(ROOT, p), 'utf8');
 const mutation = process.env.SHOPIFY_INSTALL_MUTATION || '';
-assert.ok(['', 'no-hmac', 'any-claimer', 'stale-ok', 'loose-consume', 'append-park', 'found-unnamed', 'found-ignores-refusal']
+assert.ok(['', 'no-hmac', 'any-claimer', 'stale-ok', 'loose-consume', 'append-park', 'found-unnamed', 'found-ignores-refusal', 'no-import-id']
   .includes(mutation), `Unknown mutation ${mutation}`);
 
 // Build each function in a temp dir so a mutation never touches the repo.
@@ -75,6 +75,7 @@ if (mutation === 'append-park') installEdits['handler.mjs'] = [
   ["}, { onConflict: 'shop_domain' });", "});"]];
 const claimEdits = {};
 if (mutation === 'any-claimer') claimEdits['handler.mjs'] = [['if (!mayConnect({ profile, profileError, membership, membershipError, companyId: company })) {', 'if (false) {']];
+if (mutation === 'no-import-id') claimEdits['handler.mjs'] = [[".eq('connection_id', connectionId).eq('status', 'pending')", '']];
 if (mutation === 'found-unnamed') claimEdits['handler.mjs'] = [["if (!name) return json({ error: 'Name your workspace' }, 400);", '']];
 if (mutation === 'found-ignores-refusal') claimEdits['handler.mjs'] = [
   ["if (foundErr) return json({ error: foundErr.message || 'Could not create the workspace' }, 400);", '']];
@@ -355,6 +356,32 @@ await test('claim: a good claim calls the RPC with the hash, never the token', a
   const [, name, args] = db.log.find((e) => e[0] === 'rpc');
   assert.equal(name, 'shopify_claim_pending_install');
   assert.deepEqual(args, { p_claim_hash: createHash('sha256').update(CLAIM).digest('hex'), p_company: coA, p_user: 'u1' });
+});
+
+await test('claim and found: the page is told which import to start, and only this store\'s waiting one', async () => {
+  const rows = [
+    { id: 'job-other-store', company_entity_id: coA, integration: 'shopify', connection_id: 'c2', status: 'pending' },
+    { id: 'job-finished', company_entity_id: coA, integration: 'shopify', connection_id: 'c1', status: 'done' },
+    { id: 'job-now', company_entity_id: coA, integration: 'shopify', connection_id: 'c1', status: 'pending' },
+  ];
+  for (const [db, body] of [
+    [claimDb(), { action: 'claim', claim: CLAIM, company_entity_id: coA }],
+    [foundDb(), { action: 'found', claim: CLAIM, company: 'Bat Nutz', timezone: 'America/Los_Angeles', currency: 'USD' }],
+  ]) {
+    db.tables.integration_bootstrap_jobs = rows;
+    const h = createClaimHandler({ checkMfa: MFA_OK, checkIntegration: INTEG_OK, admin: db });
+    assert.equal((await (await h(post(body))).json()).import_job_id, 'job-now', body.action);
+  }
+  const none = createClaimHandler({ checkMfa: MFA_OK, checkIntegration: INTEG_OK, admin: claimDb() });
+  const out = await (await none(post({ action: 'claim', claim: CLAIM, company_entity_id: coA }))).json();
+  assert.equal(out.import_job_id, null);
+  assert.equal(out.outcome, 'connected', 'nothing to start is not a failed connect');
+});
+
+await test('in-app connect: a new or reopened store starts its import through the same function', async () => {
+  const src = readFileSync(new URL('../../supabase/functions/shopify-oauth-callback/index.ts', import.meta.url), 'utf8');
+  assert.match(src, /rpc\('shopify_start_first_import', \{\s*p_connection: saved\.id,\s*p_user: stateRow\.user_id,\s*p_reopened: !!existing && existing\.is_active !== true/);
+  assert.match(src, /select\('id, is_active'\)/, 'reopened is judged from the row as it was before this connect');
 });
 
 // ── 5b. `found`: the App Store merchant who has no workspace at all ──────────
