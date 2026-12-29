@@ -132,6 +132,41 @@ Additionally: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_ADS_DEVELOPE
 
 ---
 
+## Which checks a change runs
+
+`v2 page tests` and `Sync logic tests` start on every pull request with a
+**Scope** job and end with one verdict, **Page checks passed** and **Logic checks
+passed**. The verdict always runs and fails closed (`scripts/lib/ci-passed.mjs`):
+every other job must have passed, or have been skipped while the Scope job
+proved the change cannot reach it. Failed, cancelled and missing are all red.
+They are the two names to require if `main` is ever protected (on 2026-12-29 it
+had no required checks). The other test workflows are path-filtered and answer
+for themselves, so a verdict here says nothing about them.
+
+`scripts/lib/ci-scope.mjs` decides, and narrows only what it can prove:
+
+| Change | Runs |
+|---|---|
+| `supabase/`, any script or library, a manifest, `sync-tests.yml`, an unknown path, a page-folder file of a kind the scope cannot trace (`.wasm`, `.json`; page tests run in full too), a sign-in / permission / money page | every database job |
+| Only ordinary pages, single test files, docs, other workflows | the database jobs whose suites read a changed file |
+| The Beacon shell, a stylesheet many pages load or nothing is seen to load, `pages/config.js`, `mfa.js`, `login.html`, `set-password.html`, the test harness, `v2-inventory-tests.yml` | every page guard |
+| Another script or stylesheet | the guards of every page that loads it, through other scripts |
+| No diff that can be proven, the daily run, a manual run | everything |
+
+The browser suites run whenever the workflow's own path list is touched, and the
+logic Unit job always. A push to `main` is judged on what that push changed.
+Everything runs once a day from about 09:10 UTC.
+
+**Only a newer commit on the same pull request supersedes a run.** `main`, the
+daily run and a dispatch each have their own concurrency group. Sharing one, the
+next merge had cancelled 14 of main's 17 page runs and 22 of its 26 logic runs
+on 2026-12-29.
+
+**Sweeps** ("each guard, removed, must break it") go through
+`scripts/lib/each-guard.sh`, several at once. It first requires the untouched
+suite to pass at the same load. A `v2/tests` run in a sweep ends at its first
+failed assertion (`V2_TEST_STOP_AT_FIRST_FAILURE`); a normal run never does.
+
 ## Release runner queue
 
 A green PR is not proof of deployment. Check job assignment before tuning test
@@ -168,8 +203,8 @@ with `[.jobs[]|select(.status=="queued")]|length`, never by the page's run count
 `free-merged-branch-ci.yml` runs on `pull_request: closed` and
 cancels what that branch still holds (`scripts/cancel-branch-ci.mjs`). It takes a
 run only when the run names that exact closed pull request, repository, branch
-and head commit and belongs to one of the three branch test workflows
-(`sync-tests.yml`, `v2-inventory-tests.yml`, `postgrest-embeds.yml`), so another
+and head commit and belongs to one of the pull-request test workflows listed in
+`PR_TESTS`, so another
 branch, the default branch, a fork's branch, a hand-started run, a run begun
 after the close and the cleanup itself are all out by construction.
 **`pull_requests` on a run is EMPTY once its pull request closes**, which is the
@@ -178,7 +213,7 @@ permanent no-op — green, reporting "nothing in flight", with 34 jobs of that
 same branch and commit still queued (#1862's own close, 2026-12-19). An empty
 array is accepted; a non-empty one must still name the closed pull request.
 **A new branch test workflow has to be
-added to `PR_TESTS` in that script or its runs are never cleaned up.** To do it
+added to `PR_TESTS` in that script** (`ci-scope-gate.test.mjs` fails until it is). To do it
 by hand: `gh api -X POST repos/{owner}/{repo}/actions/runs/{id}/cancel`.
 
 **Not `pull_request_target`**: GitHub refuses that event on a public repository

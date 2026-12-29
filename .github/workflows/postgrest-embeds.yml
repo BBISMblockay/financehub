@@ -27,7 +27,7 @@ on:
 concurrency:
   # A dropped run costs nothing here: the check is a pure scan of the tree at
   # the head commit, and the next push scans it again.
-  group: postgrest-embeds-${{ github.ref }}
+  group: postgrest-embeds-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:

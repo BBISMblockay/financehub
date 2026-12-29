@@ -49,9 +49,9 @@ permissions:
   contents: read
 
 concurrency:
-  # Supersede an in-flight run for the same branch: only the latest commit's
-  # result matters, and a queued duplicate just delays the answer.
-  group: v3-tests-${{ github.ref }}
+  # A newer commit on the same pull request supersedes its older run. Main's
+  # runs are never cancelled.
+  group: v3-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:

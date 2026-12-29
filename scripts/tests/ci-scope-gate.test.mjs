@@ -29,6 +29,9 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isListed, jobReads, logicJobs, pageReach, pathList } from '../lib/ci-scope.mjs';
+import { inScope, problems } from '../lib/ci-passed.mjs';
+import { PR_TEST_WORKFLOWS } from '../cancel-branch-ci.mjs';
 
 const root = new URL('../../', import.meta.url);
 const read = (rel) => readFileSync(new URL(rel, root), 'utf8');
@@ -132,7 +135,7 @@ test('every Affiliate Studio guard and step belongs to a shard that runs', () =>
   const map = suite.slice(suite.indexOf('const MUTATIONS = {'));
   const known = [...map.slice(0, map.indexOf('\n};')).matchAll(/^ {2}([A-Za-z0-9_]+): \[/gm)].map((m) => m[1]);
   assert.deepEqual([...names].sort(), known.sort(), 'the list is exactly the guards the suite defines');
-  assert.ok(read(FILES[1]).includes("'v2/tests/browser/affiliate-studio.test.js'"), 'and a guard added to the suite alone runs this');
+  assert.ok(pathList(read(FILES[1])).includes('v2/tests/browser/affiliate-studio.test.js'), 'and a guard added to the suite alone runs this');
 });
 
 test('every scope output a gate reads is declared and written by the Scope job', () => {
@@ -179,7 +182,7 @@ test('a guard job is never skipped by a change to a suite it runs', () => {
 
   // The `area <name> '<extended regexp>'` lines of the Scope job.
   const patterns = new Map();
-  for (const m of scope.matchAll(/^ {10}area ([a-z_]+)\s+'(.+)'(?: \/tmp\/shared-changed\.txt)?$/gm)) {
+  for (const m of scope.matchAll(/^ {10}area ([a-z_]+)\s+'(.+)'(?: \/tmp\/shared\.txt)?$/gm)) {
     patterns.set(m[1], new RegExp(m[2].replace(/\\\\/g, '\\')));
   }
   assert.ok(patterns.size >= 5, `only found ${patterns.size} area patterns`);
@@ -208,7 +211,7 @@ test('a guard job is never skipped by a change to a suite it runs', () => {
 
 test('the shared area covers what every v2 page mounts', () => {
   const scope = jobs(read('.github/workflows/v2-inventory-tests.yml')).get('scope');
-  const m = /^ {10}area shared\s+'(.+)'(?: \/tmp\/shared-changed\.txt)?$/m.exec(scope);
+  const m = /^ {10}area shared\s+'(.+)'(?: \/tmp\/shared\.txt)?$/m.exec(scope);
   assert.ok(m, 'no shared area pattern');
   const shared = new RegExp(m[1].replace(/\\\\/g, '\\'));
   // The Beacon shell, the stylesheets, the config and the browser harness:
@@ -217,10 +220,9 @@ test('the shared area covers what every v2 page mounts', () => {
     'v2/silo-chrome.js',
     'v2/nav-config.js',
     'v2/v2-shell.js',
-    'v2/beacon.css',
-    'v2/silo-brand.css',
-    'v2/v2-mobile.css',
+    'shared:v2/beacon.css',
     'pages/config.js',
+    'pages/login.html',
     'v2/tests/lib/harness.js',
     'v2/tests/run.js',
     'package.json',
@@ -229,6 +231,7 @@ test('the shared area covers what every v2 page mounts', () => {
   ]) {
     assert.ok(shared.test(path), `shared area does not match ${path}`);
   }
+  assert.deepEqual(pageReach(['v2/beacon.css', 'v2/silo-brand.css', 'v2/beacon-mirrors-unified.css', 'v2/v2-mobile.css'], fileURLToPath(root)).sharedStyles.length, 4);
   // And does NOT match an ordinary page, or the gate saves nothing.
   for (const path of ['v2/inventory.html', 'v2/projections.html', 'docs/ops/bugs.md']) {
     assert.ok(!shared.test(path), `shared area matches ${path}, which defeats the gate`);
@@ -302,16 +305,17 @@ test('run.js --shard partitions the browser suites exactly', () => {
   assert.deepEqual(missed, [], 'suites not run by exactly one shard');
 });
 
+const scopeHelper = fileURLToPath(new URL('scripts/lib/ci-scope.mjs', root));
 const diffHelper = fileURLToPath(new URL('scripts/lib/ci-pr-merge-paths.sh', root));
 
-function scopeHistory(t, addTopic) {
+function scopeHistory(t, addTopic, addBase = () => {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'silo-ci-scope-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  const write = (name) => {
+  const write = (name, text = 'fixture\n') => {
     const path = join(cwd, name);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, 'fixture\n');
+    writeFileSync(path, text);
   };
   const commit = (name) => { git('add', '.'); git('commit', '-m', name); return git('rev-parse', 'HEAD'); };
   git('init', '-b', 'main');
@@ -319,6 +323,7 @@ function scopeHistory(t, addTopic) {
   git('config', 'user.email', 'scope@fixture.invalid');
   git('config', 'commit.gpgsign', 'false');
   write('supabase/migrations/old.sql');
+  addBase({ cwd, write });
   const stale = commit('Original PR base');
   git('switch', '-c', 'topic');
   addTopic({ cwd, write });
@@ -334,14 +339,17 @@ function scopeHistory(t, addTopic) {
     env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1/merge',
       GITHUB_SHA: merge, PR_HEAD_SHA: pr, BASE_SHA: stale, ...overrides },
   });
-  const runWorkflowScope = (overrides = {}) => {
+  const runWorkflowScope = (overrides = {}, file = FILES[0]) => {
     const output = join(cwd, 'scope-output.txt');
     writeFileSync(output, '');
-    const workflow = jobs(read(FILES[0])).get('scope');
+    const workflow = jobs(read(file)).get('scope');
     const script = workflow.split('\n        run: |\n')[1].split('\n').map(line => line.slice(10)).join('\n')
       .replaceAll('/tmp/changed.txt', join(cwd, 'scope-changed.txt'))
-      .replaceAll('/tmp/shared-changed.txt', join(cwd, 'scope-shared.txt'))
-      .replace('bash scripts/lib/ci-pr-merge-paths.sh', 'bash ' + JSON.stringify(diffHelper));
+      .replaceAll('/tmp/shared.txt', join(cwd, 'scope-shared.txt'))
+      .replaceAll('/tmp/reach.txt', join(cwd, 'scope-reach.txt'))
+      .replace('bash scripts/lib/ci-pr-merge-paths.sh', 'bash ' + JSON.stringify(diffHelper))
+      .replaceAll('node scripts/lib/ci-scope.mjs', 'node ' + JSON.stringify(scopeHelper))
+      .replace('.github/workflows/v2-inventory-tests.yml <', JSON.stringify(fileURLToPath(new URL(FILES[0], root))) + ' <');
     const result = spawnSync('bash', ['-c', script], {
       cwd, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_EVENT_NAME: 'pull_request',
         GITHUB_REF: 'refs/pull/1/merge', GITHUB_SHA: merge, PR_HEAD_SHA: pr, ...overrides },
@@ -401,8 +409,8 @@ test('both workflows use the helper with a full-coverage fallback', () => {
     assert.match(scope, /bash scripts\/lib\/ci-pr-merge-paths\.sh > \/tmp\/changed\.txt \\\n\s*\|\| (?:all_)?in_scope /);
     assert.doesNotMatch(scope, /github\.event\.pull_request\.base\.sha/);
     if (file.endsWith('v2-inventory-tests.yml')) {
-      assert.equal(source.match(/- 'scripts\/lib\/ci-pr-merge-paths\.sh'/g)?.length, 2);
-      assert.match(scope, /area shared '.*ci-pr-merge-paths/);
+      assert.ok(pathList(source).includes('scripts/lib/ci-*'));
+      assert.match(scope, /area shared '.*scripts\/\(lib\/\(ci-\|each-guard\)/);
     }
   }
 });
@@ -418,8 +426,11 @@ test('owner pay styles do not fan out unrelated guards but retain dedicated chec
   const comp = scopeHistory(t, ({ write }) => {
     for (const path of ['v2/owner-pay-review.css', 'v2/owner-pay-letter.css', 'v2/owner-pay-review.js',
       'scripts/tests/owner-pay-review-view.test.mjs']) write(path);
+    write('v2/owner-pay-review.html', '<link href="owner-pay-review.css"><link href="owner-pay-letter.css"><script src="owner-pay-review.js">');
   });
-  assert.ok(Object.values(comp.runWorkflowScope()).every(value => value === 'false'));
+  const { pages, ...guards } = comp.runWorkflowScope();
+  assert.equal(pages, 'true', 'the browser net still runs');
+  assert.ok(Object.values(guards).every(value => value === 'false'), JSON.stringify(guards));
   const dedicated = read('.github/workflows/owner-pay-review-tests.yml');
   for (const pattern of ['v2/owner-pay-review.*', 'v2/owner-pay-letter.*']) {
     assert.equal(dedicated.split("'"+pattern+"'").length, 3, 'dedicated checks on main and PR');
@@ -469,4 +480,264 @@ test('no job asks for a matrix value it does not have', () => {
       }
     }
   }
+});
+
+/* ---- what a change reaches ---------------------------------------------- */
+
+const tree = (t, files) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'silo-ci-reach-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), text);
+  }
+  return cwd;
+};
+
+test('a script counts as every page that loads it, through other scripts, and a page is where that ends', (t) => {
+  const cwd = tree(t, {
+    'pages/rates.js': '',
+    'v2/helper.mjs': "import '../pages/rates.js';",
+    'v2/affiliates/index.html': '<script type="module" src="../helper.mjs?v=3"></script>',
+    'v2/elsewhere.html': '<a href="affiliates/index.html">Studio</a>',
+    'v2/unrelated.html': 'rates.js is only prose here',
+  });
+  assert.deepEqual(pageReach(['pages/rates.js'], cwd).reached, ['pages/rates.js', 'v2/affiliates/index.html', 'v2/helper.mjs']);
+});
+
+test('a stylesheet is one page\'s own only when that can be seen', (t) => {
+  const many = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`v2/p${n}.html`, '<link href="many.css">']));
+  const cwd = tree(t, {
+    ...many,
+    'v2/own.css': '', 'v2/many.css': '', 'v2/orphan.css': '', 'v2/shellcss.css': '', 'v2/beacon.css': '',
+    'v2/own.html': '<link rel="stylesheet" href="own.css?v=2"><link href="beacon.css">',
+    'v2/silo-chrome.js': "load('shellcss.css')", 'v2/one.html': '<link href="shellcss.css">',
+  });
+  assert.deepEqual(pageReach(['v2/own.css'], cwd).sharedStyles, []);
+  for (const path of ['v2/many.css', 'v2/orphan.css', 'v2/shellcss.css', 'v2/beacon.css', 'v2/deleted.css']) {
+    assert.deepEqual(pageReach([path], cwd).sharedStyles, [path], `${path} must run everything`);
+  }
+});
+
+test('on the real tree, one page\'s stylesheet does not start Affiliate Studio and its own does', () => {
+  const affiliates = /^(v2\/affiliates\/|v2\/settings-company\.html|v2\/tests\/browser\/affiliate-)/;
+  const now = fileURLToPath(root);
+  for (const path of ['v2/canvas-finish.css', 'v2/today-canvas.css']) {
+    const { reached, sharedStyles } = pageReach([path], now);
+    assert.deepEqual(sharedStyles, []);
+    assert.ok(reached.some((p) => p === 'v2/today.html'), `${path} reaches the canvas`);
+    assert.ok(!reached.some((p) => affiliates.test(p)), `${path} does not reach Affiliate Studio`);
+  }
+  assert.ok(pageReach(['v2/affiliates/studio.js'], now).reached.some((p) => affiliates.test(p)));
+});
+
+test('every database job runs for anything that is not proven narrow', () => {
+  const all = [...jobs(read(FILES[1]))].filter(([, text]) => /outputs\.run/.test(gatedIf(text) || '')).map(([name]) => name);
+  assert.ok(all.length >= 10);
+  const cwd = fileURLToPath(root);
+  for (const path of [
+    'supabase/migrations/20990101000000_x.sql', 'supabase/functions/silo-chat/index.ts', 'supabase/functions/_shared/x.mjs',
+    'supabase/verify_v2_schema.d/x.sql', 'scripts/lib/shopify-sync-core.mjs', 'scripts/shopify-sync.mjs',
+    'scripts/tests/finance-db/package-lock.json', 'scripts/lib/ci-scope.mjs', '.github/workflows/sync-tests.yml',
+    'package.json', 'package-lock.json', 'server/index.mjs', 'somewhere/new.txt',
+    'pages/login.html', 'pages/mfa.js', 'pages/config.js', 'v2/settings-company.html', 'v2/payment-request2.html',
+    'v2/billing.html', 'v2/finance.html', 'v2/accounting-books.html', 'v2/transactions.html', 'v2/profile.html',
+    'v2/backend.html', 'v2/request_manager.html', 'v2/product-margin.html', 'v2/je-composer.js', 'v2/new-invoice-page.html',
+  ]) {
+    assert.deepEqual(logicJobs([path, 'docs/ops/bugs.md'], cwd).run, all, `${path} must run every database job`);
+  }
+});
+
+test('an ordinary page runs only the database jobs that read it, and a suite its own job', () => {
+  const cwd = fileURLToPath(root);
+  const source = read(FILES[1]);
+  assert.deepEqual(logicJobs(['v2/owner-pay-letter.js', 'v2/owner-pay-review.html', 'scripts/tests/owner-pay-letter.test.mjs',
+    'docs/ops/changelog.d/README.md'], cwd).run, []);
+  assert.ok(logicJobs(['v2/today-board.js'], cwd).run.includes('suite-board-database'));
+  assert.ok(logicJobs(['v2/silo-build-core.mjs'], cwd).run.includes('suite-today-watch-database'));
+  // Every suite a gated job runs is a change that job runs for.
+  for (const [name, text] of jobs(source)) {
+    if (!/outputs\.run/.test(gatedIf(text) || '')) continue;
+    const ran = new Set([...text.replace(/^\s*#.*$/gm, '').matchAll(/scripts\/tests\/[A-Za-z0-9_-]+\.test\.mjs/g)].map((m) => m[0]));
+    const { files } = jobReads(text, cwd);
+    for (const suite of ran) assert.ok(files.has(suite), `${suite} would skip ${name}`);
+  }
+});
+
+test('a deleted or moved file runs every database job, through the real scope and verdict', (t) => {
+  const source = read(FILES[1]);
+  const gone = 'v2/today-canvas.js';
+  const base = ({ write }) => { write(FILES[1], source); write(gone); write('v2/plain-page.html'); };
+  const scoped = (change) => scopeHistory(t, change, base).runWorkflowScope({}, FILES[1]);
+  const skipAll = (outputs) => Object.fromEntries([...jobs(source).keys()].filter((n) => n !== 'passed')
+    .map((n) => [n, { result: /outputs\.run/.test(gatedIf(jobs(source).get(n)) || '') ? 'skipped' : 'success', outputs }]));
+  for (const change of [
+    ({ cwd }) => rmSync(join(cwd, gone)),
+    ({ cwd }) => renameSync(join(cwd, gone), join(cwd, 'v2/today-moved.js')),
+  ]) {
+    const outputs = scoped(change);
+    assert.match(outputs.run, /,suite-board-database,/);
+    assert.ok(problems(skipAll(outputs), source, 'passed').length >= 10, 'skipping them is red');
+  }
+  const outputs = scoped(({ write }) => write('v2/plain-page.html', 'changed'));
+  assert.equal(outputs.run, ',');
+  assert.deepEqual(problems(skipAll(outputs), source, 'passed'), [], 'and an ordinary page may skip them');
+});
+
+test('a kind of file nobody can trace runs everything in both workflows, through the real scope and verdict', (t) => {
+  const skipAll = (source, outputs) => Object.fromEntries([...jobs(source).keys()].filter((n) => n !== 'passed')
+    .map((n) => [n, { result: /outputs\./.test(gatedIf(jobs(source).get(n)) || '') ? 'skipped' : 'success', outputs }]));
+  for (const path of ['v2/new-layout.wasm', 'v2/data.json', 'v3/worker.ts', 'pages/noextension', 'v2/tests/browser/case.xyz', 'v2/Odd.HTML']) {
+    // The file exists, on both sides and here, and an ordinary page beside it hides nothing.
+    const h = scopeHistory(t, ({ write }) => { write(path, 'changed'); write('v2/plain-page.html', 'changed'); },
+      ({ write }) => { write(FILES[1], read(FILES[1])); write(path); });
+    for (const file of FILES) {
+      const source = read(file);
+      const outputs = h.runWorkflowScope({}, file);
+      if (file === FILES[0]) assert.equal(outputs.shared, 'true', path);
+      const gated = [...jobs(source)].filter(([, text]) => /outputs\./.test(gatedIf(text) || '')).map(([name]) => name);
+      const red = problems(skipAll(source, outputs), source, 'passed').join('\n');
+      assert.ok(gated.length >= 10, file);
+      for (const name of gated) assert.ok(red.includes(name), `${path}: ${name} may not be skipped in ${file}`);
+    }
+  }
+});
+
+test('a name built at run time is read as everything it could be', (t) => {
+  const cwd = tree(t, {
+    'scripts/tests/a.test.mjs': "import './b.mjs';\n// v2/prose.html is only mentioned\n",
+    'scripts/tests/b.mjs': "read(`../../v2/part-${x}.js`); read(new URL('../../v2/one.html', import.meta.url)); readSharedText('changelog');",
+    'v2/one.html': '', 'v2/prose.html': '',
+  });
+  const { files, prefixes } = jobReads('run: node scripts/tests/a.test.mjs', cwd);
+  assert.ok(files.has('v2/one.html') && !files.has('v2/prose.html'));
+  assert.ok(prefixes.has('v2/part-') && prefixes.has('docs/ops/changelog.d/'));
+});
+
+test('a push to main is judged on what it changed, and anything unprovable runs everything', (t) => {
+  const h = scopeHistory(t, ({ write }) => write('docs/topic.md'));
+  const push = { GITHUB_EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main', PUSH_BEFORE_SHA: h.base };
+  const r = h.run(push);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'docs/topic.md\n');
+  h.git('switch', '-c', 'elsewhere', h.stale);
+  h.git('commit', '--allow-empty', '-m', 'Not in main');
+  const foreign = h.git('rev-parse', 'HEAD');
+  h.git('switch', 'main');
+  for (const bad of [{ PUSH_BEFORE_SHA: '' }, { PUSH_BEFORE_SHA: '0'.repeat(40) }, { PUSH_BEFORE_SHA: foreign },
+    { PUSH_BEFORE_SHA: h.merge }, { GITHUB_REF: 'refs/heads/other' }, { GITHUB_SHA: h.base }, { GITHUB_EVENT_NAME: 'schedule' }]) {
+    assert.equal(h.run({ ...push, ...bad }).status, 1, JSON.stringify(bad));
+  }
+});
+
+/* ---- the verdict -------------------------------------------------------- */
+
+const verdictOf = (file) => {
+  const source = read(file);
+  const names = [...jobs(source).keys()].filter((n) => n !== 'passed');
+  const outputs = Object.fromEntries([...jobs(source).get('scope').matchAll(/^ {6}([a-z_]+): \$\{\{ steps/gm)].map((m) => [m[1], m[1] === 'run' ? ',' : 'false']));
+  const needs = (change = {}, scoped = {}) => Object.fromEntries(names.map((n) => {
+    const gate = inScope(jobs(source).get(n), { outputs: { ...outputs, ...scoped } });
+    return [n, { result: change[n] ?? (gate === false ? 'skipped' : 'success'), ...(n === 'scope' ? { outputs: { ...outputs, ...scoped } } : {}) }];
+  }));
+  return { source, names, needs, ask: (n) => problems(n, source, 'passed') };
+};
+
+test('the verdict job waits for every other job and always runs', () => {
+  for (const file of FILES) {
+    const all = jobs(read(file));
+    const text = all.get('passed');
+    assert.match(text, /^ {4}if: \$\{\{ always\(\) \}\}$/m, 'a skipped required check counts as passed');
+    assert.deepEqual(/^ {4}needs: \[(.+)\]$/m.exec(text)[1].split(', ').sort(), [...all.keys()].filter((n) => n !== 'passed').sort());
+    assert.match(read(file), /^ {2}pull_request:\n(?! {4}paths)/m, 'a path filter would leave the check unanswered');
+  }
+});
+
+test('the verdict is red for anything but a pass or a proven skip', () => {
+  for (const file of FILES) {
+    const v = verdictOf(file);
+    assert.deepEqual(v.ask(v.needs()), [], file);
+    for (const name of v.names) {
+      for (const result of ['failure', 'cancelled', 'weird', '']) {
+        assert.ok(v.ask({ ...v.needs(), [name]: { ...v.needs()[name], result } }).length, `${file}: ${name} ${result}`);
+      }
+      const { [name]: gone, ...rest } = v.needs();
+      assert.ok(gone && v.ask(rest).length, `${file}: ${name} missing`);
+    }
+    // Scope says it is needed and it did not run.
+    const [key, on] = file === FILES[0] ? ['shared', 'true'] : ['run', 'all'];
+    const gated = v.names.filter((n) => v.needs()[n].result === 'skipped');
+    assert.ok(gated.length >= 5);
+    for (const name of gated) assert.ok(v.ask(v.needs({ [name]: 'skipped' }, { [key]: on })).length, `${file}: ${name} skipped in scope`);
+    // Scope wrote nothing: no skip is proven.
+    const blank = v.needs(); blank.scope = { result: 'success', outputs: {} };
+    assert.ok(v.ask(blank).length >= gated.length);
+  }
+});
+
+/* ---- superseding -------------------------------------------------------- */
+
+const PR_WORKFLOWS = readdirSync(new URL('.github/workflows/', root)).filter((f) => f.endsWith('.yml'))
+  .map((f) => `.github/workflows/${f}`)
+  .filter((f) => /^ {2}pull_request:/m.test(read(f)) && !f.endsWith('free-merged-branch-ci.yml'));
+
+test('only an older run of the same pull request is ever superseded', () => {
+  assert.ok(PR_WORKFLOWS.length >= 10);
+  for (const file of PR_WORKFLOWS) {
+    const source = read(file);
+    const group = /^ {2}group: (.+)$/m.exec(source)?.[1];
+    assert.match(group || '', /^[a-z0-9-]+-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.run_id \}\}$/, `${file}: ${group}`);
+    assert.match(source, /^ {2}cancel-in-progress: true$/m, file);
+  }
+  const names = PR_WORKFLOWS.map((f) => /^ {2}group: ([a-z0-9-]+)-\$/m.exec(read(f))[1]);
+  assert.equal(new Set(names).size, names.length, 'two workflows never share a group');
+});
+
+test('a closed pull request gives back every test workflow it started', () => {
+  assert.deepEqual([...PR_TEST_WORKFLOWS].sort(), [...PR_WORKFLOWS].sort());
+});
+
+test('everything still runs once a day', () => {
+  for (const file of [...FILES, '.github/workflows/silo-chat-tests.yml']) {
+    assert.match(read(file), /^ {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \*'$/m, file);
+  }
+});
+
+/* ---- the sweep runner --------------------------------------------------- */
+
+test('each-guard fails for an untested, stale, hung or unknown mutation, and for a suite that is not green', (t) => {
+  const cwd = tree(t, {
+    'crash.test.mjs': "process.kill(process.pid, 'SIGSEGV'); await new Promise((r) => setTimeout(r, 2000));",
+    'red.test.mjs': "import test from 'node:test'; test('x', () => { throw new Error('red'); });",
+  });
+  // Or `node --test` inside this one reports to it instead of printing.
+  const { NODE_TEST_CONTEXT, ...env } = process.env;
+  const run = (body, names = ['a', 'b', 'c'], limit = '3') => spawnSync('bash', [
+    fileURLToPath(new URL('scripts/lib/each-guard.sh', root)), 'M', '2', limit, body, '--', ...names], { cwd, encoding: 'utf8', env });
+  const base = 'case "${M:-}" in "") exit 0;; ';
+  const good = run(`${base} *) exit 1;; esac`);
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  assert.match(good.stdout, /All 3 guards hold/);
+  for (const [why, body, says] of [
+    ['untested', `${base} b) exit 0;; *) exit 1;; esac`, /mutation b did not fail/],
+    ['stale', `${base} b) exit 3;; *) exit 1;; esac`, /mutation b is stale/],
+    // Every way the swept suites say a mutation found nothing to change.
+    ...['pattern missing in x', 'mutation b: pattern not found in 20261208020000', 'b is stale', 'unknown mutation b',
+      'b: 20261219040000 no longer carries the value check', 'mutation b no longer matches the migration',
+      'the b mutation matched nothing: it would prove nothing', 'mutation b did not apply', 'could not find its target',
+    ].map((said) => [said, `${base} b) echo "${said}"; exit 1;; *) exit 1;; esac`, /mutation b no longer matches/]),
+    ['broken run', `${base} b) echo "Error: Cannot find module x"; exit 1;; *) exit 1;; esac`, /mutation b never ran/],
+    // A crash, or a command that never started, is not a failed assertion.
+    ...[139, 134, 125, 126, 127, 2, 13].map((code) => [`exit ${code}`,
+      `${base} b) exit ${code};; *) exit 1;; esac`, new RegExp(`mutation b ended abnormally \\(exit ${code}\\)`)]),
+    ['a file that crashed under node --test', `${base} b) node --test crash.test.mjs;; *) node --test red.test.mjs;; esac`, /mutation b ended abnormally \(exit 1\)/],
+    ['hung', `${base} b) exit 4;; *) exit 1;; esac`, /mutation b hung twice/],
+    ['red without any mutation', 'exit 1', /unmutated suite fails/],
+  ]) {
+    const r = run(body);
+    assert.notEqual(r.status, 0, why);
+    assert.match(r.stdout, says, why);
+  }
+  assert.notEqual(run(`${base} *) exit 1;; esac`, []).status, 0, 'no mutations');
+  assert.notEqual(run(`${base} *) exit 1;; esac`, ['a', 'a']).status, 0, 'one listed twice');
 });
