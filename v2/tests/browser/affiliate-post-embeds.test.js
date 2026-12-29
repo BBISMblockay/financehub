@@ -17,7 +17,7 @@ const MUTATIONS = {
   noembed: ['/affiliates/studio.js', "if (em?.tile && !big) return", 'if (false) return'],
   nobutton: ['/affiliates/studio.js', '<button type="button" class="af-ctile-open" ${open}', '<button type="button" class="af-ctile-open"'],
   reload: ['/affiliates/studio.js', "if (!old.length || typeof host.moveBefore !== 'function')", 'if (true)'],
-  loadingtext: ['/affiliates/studio.js', "  if (!S.share || S.share.programId !== p.id) {\n    $('shareBody')", "  $('shareBody').innerHTML = '';\n  if (!S.share || S.share.programId !== p.id) {\n    $('shareBody')"],
+  loadingtext: ['/affiliates/studio.js', "  if (!S.share) {\n    $('shareBody')", "  $('shareBody').innerHTML = '';\n  if (!S.share) {\n    $('shareBody')"],
   opencut: ['/affiliates/index.html', '.af-copen-media:has(> iframe) { flex: none; }', ''],
   noresolve: ['/affiliates/studio.js', 'ensureContentStats(); ensurePostEmbeds();', 'ensureContentStats();'],
   openlate: ['/affiliates/studio.js', '    showOpenEmbed();\n', ''],

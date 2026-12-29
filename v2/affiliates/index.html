@@ -625,7 +625,11 @@
     .af-srow-link { display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--bcn-ink-2); text-decoration: none; }
     .af-srow-txt { flex: 1; min-width: 0; }
     .af-srow-txt .af-muted, .af-srow-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .af-srow-act { flex: none; }
+    .af-srow-act { flex: none; display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; max-width: 62%; }
+    .af-srow-act .af-chip-tog { padding: 4px 10px; font-size: 12px; }
+    .af-chip-has { cursor: default; }
+    .af-ctile-prog { margin-top: 4px; }
+    @media (max-width: 700px) { .af-srow:has(.af-srow-act .af-chip-tog) { flex-wrap: wrap; } .af-srow-act { max-width: 100%; } .af-srow-act:has(.af-chip-tog) { flex: 1 0 100%; justify-content: flex-start; } }
     .af-share-store { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     .af-allprog { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 14px; }
     .af-allprog-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--bcn-border); }
