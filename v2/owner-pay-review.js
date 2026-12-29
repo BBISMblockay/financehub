@@ -45,8 +45,8 @@
   // What the employer pays on top of base for one person, in cents a year.
   // Null until an enrollment file covers them: unknown is never shown as $0.
   // The 401(k) line is the most the plan can match on this pay, not a promise.
-  function totalComp(p, base) {
-    const lines=window.SiloPayBenefits?.employerLines(p), year=review?.benefits_import?.plan_year;
+  function totalComp(p, base, from=review) {
+    const lines=window.SiloPayBenefits?.employerLines(p), year=from?.benefits_import?.plan_year;
     if(!lines || !year || !num(base))return null;
     const status=window.SiloPayLetter?.benefitsEditorState(p)?.retirement;
     const match=['no','ineligible'].includes(status)?null
@@ -54,14 +54,14 @@
     const baseCents=Math.round(base*100)*(p.basis==='hourly'?2080:1);
     const benefits=lines.reduce((s,l)=>s+l.cents,0)+(match?.maxCents||0);
     const known=new Set(lines.map(l=>l.benefit.toLowerCase()));
-    const missing=coveredBenefits().filter(name=>!known.has(name.toLowerCase()));
+    const missing=coveredBenefits(from).filter(name=>!known.has(name.toLowerCase()));
     return {lines,missing,match:match?.maxCents??null,base:baseCents,benefits,total:baseCents+benefits};
   }
-  // Every benefit the file covers for anyone here. One a person has no row for is
+  // Every benefit the file has a cost for. One a person has no row for is
   // unknown for them, not declined and not $0, so their total is partial.
-  function coveredBenefits() {
+  function coveredBenefits(from) {
     const names=new Map([['medical','Medical']]);
-    for(const p of review?.people||[])for(const b of p.benefits||[])if(!names.has(b.benefit.toLowerCase()))names.set(b.benefit.toLowerCase(),b.benefit);
+    for(const name of from?.benefits_import?.covered||[])if(!names.has(name.toLowerCase()))names.set(name.toLowerCase(),name);
     return [...names.values()];
   }
   function amountCell(all, cents) {
@@ -676,8 +676,8 @@
     let s=String(v??'');if (typeof v==='string'&&/^\s*[=+@-]/.test(s))s="'"+s;
     return '"'+s.replaceAll('"','""')+'"';
   }
-  function benefitCells(p) {
-    const all=totalComp(p,decidedBase(p));
+  function benefitCells(p, from=review) {
+    const all=totalComp(p,decidedBase(p),from);
     if(!all)return Array(10).fill('');
     const known=['medical','dental','vision'], medical=all.lines.find(l=>/^medical$/i.test(l.benefit));
     // Blank means not on file; 0 means declined or no employer cost.
@@ -692,12 +692,12 @@
     if(busy || !review?.can_export || !review.can_decide)return;
     const session=life, years=review.people.map(p=>window.SiloPayLetter?.letterFacts(p).date.slice(0,4)).filter(Boolean);
     const year=review.benefits_import?.plan_year || Number(years[0]) || new Date().getFullYear();
-    window.SiloPayBenefits.openImport({people:review.people,year,save:async(planYear,rows)=>{
+    window.SiloPayBenefits.openImport({people:review.people,year,save:async(planYear,rows,covered)=>{
       if(busy || session!==life)return 'Wait for the current save to finish.';
       busy=true;
       try {
         const {data,error}=await db.rpc('owner_pay_review_import_benefits',
-          {p_cycle:cycle,p_year:planYear,p_expected:review.benefits_import?.id||0,p_people:rows});
+          {p_cycle:cycle,p_year:planYear,p_expected:review.benefits_import?.id||0,p_covered:covered,p_people:rows});
         if(session!==life)return 'Your session changed.';
         if(error?.code==='42501'){wipe('This review is no longer available for your session.');return;}
         if(error?.code==='40001')return 'Someone else imported benefits. Reload before trying again.';
@@ -721,10 +721,9 @@
       if(ticket!==life)return;
       if(result.error?.code==='42501'){wipe('This review is no longer available for your session.');return;}
       if(result.error) throw result.error;
-      review.benefits_import=result.data.benefits_import;
-      const benefitYear=review.benefits_import?.plan_year;
+      const benefitYear=result.data.benefits_import?.plan_year;
       const rows=[['Employee','Role','Location','Pay basis','Current','Market P25','Market P50','Policy target','CPI-only base','Market floor option','Additional market option','Existing workbook amount','Active verification required','Support','Decision','New base','Notes',...(benefitYear?['Medical plan','Medical tier','Employer medical','Employer dental','Employer vision','Employer other benefits','Maximum 401(k) match','Employer benefits per year','Total compensation per year','Costs not on file'].map(h=>h+' '+benefitYear):[])],
-        ...result.data.people.map(p=>[p.name,p.position,p.location,p.basis,p.base,p.market_low,p.market_mid,p.target,p.cpi_base,p.floor_base,p.option_base,p.existing_base,p.verify_active?'Yes':'',p.support,labels[p.decision?.choice],p.decision?.new_base,p.decision?.note,...(benefitYear?benefitCells(p):[])])];
+        ...result.data.people.map(p=>[p.name,p.position,p.location,p.basis,p.base,p.market_low,p.market_mid,p.target,p.cpi_base,p.floor_base,p.option_base,p.existing_base,p.verify_active?'Yes':'',p.support,labels[p.decision?.choice],p.decision?.new_base,p.decision?.note,...(benefitYear?benefitCells(p,result.data):[])])];
       const blob=new Blob(['\ufeff'+rows.map(a=>a.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
       const link=node('a');link.href=URL.createObjectURL(blob);link.download='SILO-Owner-Pay-Review.csv';link.click();
       setTimeout(()=>URL.revokeObjectURL(link.href),1500);

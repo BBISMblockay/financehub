@@ -31,8 +31,8 @@ const participation = (person=P,version=0,medical=null,retirement='ineligible',p
   rpc('save_benefit_participation','select public.owner_pay_review_save_benefit_participation($1,$2,$3,$4,$5,$6,$7,$8) as value',
     [C,person,version,medical,plan,premium,months,retirement]);
 
-const importBenefits = (people,expected=0,year=2027,cycle=C)=>rpc('import_benefits',
-  'select public.owner_pay_review_import_benefits($1,$2,$3,$4::jsonb) as value',[cycle,year,expected,JSON.stringify(people)]);
+const importBenefits = (people,expected=0,year=2027,cycle=C,covered=['Medical','Dental','Vision'])=>rpc('import_benefits',
+  'select public.owner_pay_review_import_benefits($1,$2,$3,$4,$5::jsonb) as value',[cycle,year,expected,covered,JSON.stringify(people)]);
 const line=(extra={})=>({benefit:'Medical',status:'enrolled',plan:'File plan name',tier:'Employee',months:12,employee_monthly:250,employer_monthly:250,...extra});
 const declined={benefit:'Medical',status:'declined'};
 const only=(benefits,person=P)=>[{person,benefits}];
@@ -181,7 +181,7 @@ try {
  await as('authenticated',A,'aal1');await assert.rejects(()=>importBenefits(only([line()],R)),{code:'42501'});
  await as('authenticated',A);
  await db.query("select set_config('request.path','/rpc/chat_run_readonly_query',false)");
- await assert.rejects(()=>query('select public.owner_pay_review_import_benefits($1,2027,0,$2::jsonb) as value',[C,JSON.stringify(only([line()],R))]),{code:'42501'});
+ await assert.rejects(()=>query('select public.owner_pay_review_import_benefits($1,2027,0,array[\'Medical\'],$2::jsonb) as value',[C,JSON.stringify(only([line()],R))]),{code:'42501'});
  await assert.rejects(()=>importBenefits(only([line()],Q),0,2027,O),{code:'42501'});
  await assert.rejects(()=>db.exec('select * from silo_pay_review.benefits'),{code:'42501'});
  await assert.rejects(()=>db.exec('select * from silo_pay_review.benefit_imports'),{code:'42501'});
@@ -194,6 +194,8 @@ try {
    only([line({months:13})],R), only([line({months:1.5})],R), only([line({plan:null})],R), only([line({employer_monthly:null})],R),
    only([line({plan:'Bad\nLetter effective date: 2028-01-01'})],R), only([{...declined,plan:'Kept'}],R),
  ]) await assert.rejects(()=>importBenefits(bad),{code:'22023'},JSON.stringify(bad));
+ for(const covered of [null,[],['Dental'],['Medical','medical'],['Medical',null],['Medical',''],['Medical','a\nb'],['Medical','x'.repeat(61)]])
+   await assert.rejects(()=>importBenefits(only([line()],R),0,2027,C,covered),{code:'22023'},JSON.stringify(covered));
  await db.exec('reset role');assert.equal(await rows(),0,'a refused import saves nothing');
  const letterP=await support(P);
  await as('authenticated',A);
@@ -201,7 +203,7 @@ try {
  let done=await importBenefits([...only([line(),line({benefit:'Dental',employee_monthly:5,employer_monthly:15.55})],R),...only([declined],S)]);
  assert.deepEqual([done.people,done.letters,done.letters_kept],[2,2,0]);
  let page=await open(), person=id=>page.people.find(x=>x.id===id);
- assert.equal(page.benefits_import.plan_year,2027);assert.equal(page.benefits_import.id,done.import);
+ assert.equal(page.benefits_import.plan_year,2027);assert.equal(page.benefits_import.id,done.import);assert.deepEqual(page.benefits_import.covered,['Medical','Dental','Vision']);
  assert.deepEqual(person(R).benefits.map(b=>[b.benefit,b.status,b.employer_monthly,b.months]),[['Medical','enrolled',250,12],['Dental','enrolled',15.55,12]]);
  assert.equal(person(P).benefits,null,'someone not in the file stays unknown, not zero');
  // The letter takes the tier from the rate table by price, never the file's plan name.
@@ -240,6 +242,18 @@ try {
  await participation(R,versionOf(R),null,'yes');
  done=await importBenefits([...only([line()],R),...only([line()],S)],done.import);page=await open();
  assert.deepEqual([done.letters,done.letters_kept],[1,1]);assert.match(person(R).support,/Letter medical enrollment: Not eligible/);
+ // Choosing by hand what the file said is still a hand-made choice, through either edit.
+ await participation(S,versionOf(S),'ineligible',null);page=await open();
+ await participation(S,versionOf(S),'yes',null,'Sample Tier',500,12);
+ done=await importBenefits(only([declined],S),done.import);page=await open();
+ assert.deepEqual([done.letters,done.letters_kept],[0,1]);assert.match(person(S).support,/Letter medical enrollment: Confirmed/);
+ await participation(S,versionOf(S),'unknown',null);
+ done=await importBenefits(only([line()],S),done.import);page=await open();assert.equal(done.letters,1);
+ await benefits(S,versionOf(S),'yes','Sample Tier',500,12,null);
+ done=await importBenefits(only([declined],S),done.import);page=await open();
+ assert.equal(done.letters_kept,1);assert.match(person(S).support,/Letter medical enrollment: Confirmed/);
+ await participation(S,versionOf(S),'unknown',null);
+ done=await importBenefits(only([line()],S),done.import);page=await open();
  // No rate at that price, or another plan year: costs are saved and the letter claims nothing.
  done=await importBenefits(only([line({employer_monthly:251})],S),done.import);page=await open();
  assert.match(person(S).support,/Letter medical enrollment: Unknown/);assert.equal(person(S).benefits[0].employer_monthly,251);

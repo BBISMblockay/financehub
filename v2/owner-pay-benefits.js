@@ -135,7 +135,7 @@
       if(likely.length)confirm.push({file:f,options:likely,suggested:likely.length===1 && fileNames.get(nameKey(f.name))===1?likely[0].id:''});
       else outside.push(f);
     }
-    return {year,matched,confirm,outside,free,uncosted:[...uncosted].sort(),
+    return {year,covered:[...paid.values()],matched,confirm,outside,free,uncosted:[...uncosted].sort(),
       ended:[...files.values()].filter(f=>f.gone).length};
   }
   function payload(result, picks) {
@@ -230,7 +230,7 @@
         if(!rows?.length || saving)return;
         saving=true;go.disabled=cancel.disabled=true;status.textContent='Saving…';
         let error;
-        try {error=await save(result.year,rows);}
+        try {error=await save(result.year,rows,result.covered);}
         catch (_) {error='Benefits were not saved. Try again.';}
         finally {saving=false;cancel.disabled=false;}
         if(!error){dialog.close();return;}

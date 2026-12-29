@@ -7,6 +7,8 @@ create table if not exists silo_pay_review.benefit_imports (
   cycle_id uuid not null references silo_pay_review.cycles(id),
   plan_year integer not null check (plan_year between 2000 and 2100),
   people integer not null check (people > 0),
+  -- Every benefit the file has an employer cost for. A person with no row for one is unknown, not $0.
+  covered text[] not null check (cardinality(covered) between 1 and 60 and array_position(covered,null) is null),
   imported_by uuid not null references auth.users(id),
   imported_at timestamptz not null default now()
 );
@@ -124,7 +126,7 @@ $$;
 revoke all on function silo_pay_review.fill_letter_medical(uuid,uuid,integer,uuid,text,numeric,integer) from public, anon, authenticated;
 
 create or replace function public.owner_pay_review_import_benefits(
-  p_cycle uuid, p_year integer, p_expected bigint, p_people jsonb
+  p_cycle uuid, p_year integer, p_expected bigint, p_covered text[], p_people jsonb
 ) returns jsonb
 language plpgsql security definer set search_path = ''
 as $$
@@ -172,6 +174,13 @@ begin
        where k not in ('benefit','status','plan','tier','months','employee_monthly','employer_monthly')) then
     raise exception 'only plan, tier, status and cost can be imported' using errcode='22023';
   end if;
+  if p_covered is null or cardinality(p_covered) not between 1 and 60
+     or exists (select 1 from unnest(p_covered) c where c is null or c<>btrim(c) or length(c) not between 1 and 60 or c ~ '[[:cntrl:]]')
+     or (select count(distinct lower(c)) from unnest(p_covered) c)<>cardinality(p_covered)
+     or exists (select 1 from jsonb_array_elements(p_people) e(v), jsonb_array_elements(e.v->'benefits') b(v)
+       where not exists (select 1 from unnest(p_covered) c where lower(c)=lower(btrim(b.v->>'benefit')))) then
+    raise exception 'each benefit must be one the file covers' using errcode='22023';
+  end if;
   select count(*) into v_count from jsonb_array_elements(p_people);
   if v_count <> (select count(distinct p.id) from jsonb_array_elements(p_people) e(v)
       join silo_pay_review.people p on p.cycle_id=p_cycle and p.id::text=e.v->>'person') then
@@ -190,8 +199,8 @@ begin
   end if;
 
   delete from silo_pay_review.benefits where cycle_id=p_cycle;
-  insert into silo_pay_review.benefit_imports(cycle_id,plan_year,people,imported_by)
-    values(p_cycle,p_year,v_count,auth.uid()) returning id into v_import;
+  insert into silo_pay_review.benefit_imports(cycle_id,plan_year,people,covered,imported_by)
+    values(p_cycle,p_year,v_count,p_covered,auth.uid()) returning id into v_import;
   begin
     insert into silo_pay_review.benefits(cycle_id,person_id,benefit,status,plan,tier,months,employee_monthly,employer_monthly,sort_order,import_id)
     select p_cycle,(e.v->>'person')::uuid,btrim(b.v->>'benefit'),b.v->>'status',nullif(btrim(b.v->>'plan'),''),nullif(btrim(b.v->>'tier'),''),
@@ -218,8 +227,182 @@ begin
   return jsonb_build_object('import',v_import,'people',v_count,'letters',v_letters,'letters_kept',v_kept);
 end;
 $$;
-revoke all on function public.owner_pay_review_import_benefits(uuid,integer,bigint,jsonb) from public, anon, authenticated;
-grant execute on function public.owner_pay_review_import_benefits(uuid,integer,bigint,jsonb) to authenticated;
+revoke all on function public.owner_pay_review_import_benefits(uuid,integer,bigint,text[],jsonb) from public, anon, authenticated;
+grant execute on function public.owner_pay_review_import_benefits(uuid,integer,bigint,text[],jsonb) to authenticated;
+
+-- The two reviewer edits below are unchanged except that a medical choice ends the import's hold on it.
+create or replace function public.owner_pay_review_save_benefit_participation(
+  p_cycle uuid, p_person uuid, p_expected integer, p_medical text,
+  p_plan text, p_premium numeric, p_months integer, p_retirement text
+) returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_support text;
+  v_version integer;
+  v_dates text[];
+  v_versions text[];
+  v_new text;
+  v_catalog_premium numeric;
+  v_current_year boolean;
+begin
+  if coalesce(current_setting('request.method',true),'') <> 'POST'
+     or coalesce(current_setting('request.path',true),'') <> '/rpc/owner_pay_review_save_benefit_participation'
+     or not silo_pay_review.can_use(p_cycle,'decide') or not silo_pay_review.can_use(p_cycle,'export') then
+    raise exception 'benefit editing unavailable' using errcode='42501';
+  end if;
+
+  select p.support into v_support
+    from silo_pay_review.people p where p.cycle_id=p_cycle and p.id=p_person for update;
+  if not found or not silo_pay_review.can_use(p_cycle,'decide') or not silo_pay_review.can_use(p_cycle,'export') then
+    raise exception 'benefit editing unavailable' using errcode='42501';
+  end if;
+  select array_agg(m[1]) into v_versions from regexp_matches(v_support,'^Letter benefits version:[ \t]*([0-9]{1,9})[ \t\r]*$','gim') m;
+  v_version := coalesce(v_versions[1]::integer,0);
+  if coalesce(array_length(v_versions,1),0)>1 or p_expected is distinct from v_version or v_version>=999999998 then
+    raise exception 'benefit inputs changed; reload the review' using errcode='40001';
+  end if;
+  select array_agg(m[1]) into v_dates from regexp_matches(v_support,'^Letter effective date:[ \t]*([0-9]{4}-[0-9]{2}-[0-9]{2})[ \t\r]*$','gim') m;
+  if coalesce(array_length(v_dates,1),0)<>1 or left(v_dates[1],5)<>'2027-' then
+    raise exception 'this benefit editor is for the configured 2027 cycle only' using errcode='22023';
+  end if;
+
+  p_plan := nullif(btrim(coalesce(p_plan,'')),'');
+  if (p_medical is null and p_retirement is null)
+     or (p_medical is not null and p_medical not in ('unknown','no','yes','ineligible'))
+     or (p_retirement is not null and p_retirement not in ('unknown','no','yes','ineligible')) then
+    raise exception 'invalid benefit participation status' using errcode='22023';
+  end if;
+  if p_medical='yes' then
+    select r.full_monthly_premium into v_catalog_premium from silo_pay_review.medical_rates r
+      where r.cycle_id=p_cycle and r.plan_tier=p_plan;
+    if not found or p_premium is distinct from v_catalog_premium then
+      raise exception 'select a current plan and tier from the cycle rate table' using errcode='22023';
+    end if;
+    p_premium:=v_catalog_premium;
+    if p_plan is null or length(p_plan)>120 or p_plan ~ '[[:cntrl:]]'
+        or p_premium is null or not (p_premium>0 and p_premium<=100000 and p_premium=round(p_premium,2))
+        or p_months is null or p_months not between 1 and 12 then
+      raise exception 'plan, exact monthly premium and covered months required' using errcode='22023';
+    end if;
+  elsif p_plan is not null or p_premium is not null or p_months is not null then
+    raise exception 'no plan amounts without participating status' using errcode='22023';
+  end if;
+  select count(*)=1 and count(*) filter(where m[1]='2027')=1 into v_current_year
+  from regexp_matches(v_support,'^Letter benefit year:[ \t]*([0-9]{4})[ \t\r]*$','gim') m;
+  -- Preserve untouched benefit elections, other support, and historical source notes.
+  select string_agg(line, E'\n' order by ord) into v_new
+  from regexp_split_to_table(v_support,E'\\r?\\n') with ordinality as x(line,ord)
+  where line !~* '^(Letter benefit year|Letter benefits version)[ \t]*:'
+    and ((p_medical is null and v_current_year) or line !~* '^(Letter medical enrollment|Letter medical plan and tier|Letter full monthly medical premium|Letter covered months)[ \t]*:')
+    and ((p_retirement is null and v_current_year) or line !~* '^Letter 401\(k\) participation[ \t]*:');
+  v_new := concat_ws(E'\n',nullif(v_new,''),'Letter benefit year: 2027',
+    case when p_medical is not null then 'Letter medical enrollment: '||
+      case p_medical when 'yes' then 'Confirmed' when 'no' then 'Not participating' when 'ineligible' then 'Not eligible' else 'Unknown' end end,
+    case when p_medical='yes' then 'Letter medical plan and tier: '||p_plan end,
+    case when p_medical='yes' then 'Letter full monthly medical premium: '||round(p_premium,2)::text end,
+    case when p_medical='yes' then 'Letter covered months: '||p_months::text end,
+    case when p_retirement is not null then 'Letter 401(k) participation: '||
+      case p_retirement when 'yes' then 'Participating' when 'no' then 'Not participating' when 'ineligible' then 'Not eligible' else 'Not verified' end end,
+    'Letter benefits version: '||(v_version+1)::text);
+  if length(v_new)>5000 then raise exception 'supporting record is full; no data was changed' using errcode='22023'; end if;
+
+  update silo_pay_review.people set support=v_new where cycle_id=p_cycle and id=p_person;
+  -- A medical choice made here belongs to the reviewer, even one that matches the last file.
+  if p_medical is not null then
+    delete from silo_pay_review.letter_medical_imports i where i.cycle_id=p_cycle and i.person_id=p_person;
+  end if;
+  insert into silo_pay_review.letter_benefit_edits(cycle_id,person_id,version,actor_id)
+    values(p_cycle,p_person,v_version+1,auth.uid());
+  return jsonb_build_object('support',v_new);
+end;
+$$;
+
+revoke all on function public.owner_pay_review_save_benefit_participation(uuid,uuid,integer,text,text,numeric,integer,text) from public, anon, authenticated;
+grant execute on function public.owner_pay_review_save_benefit_participation(uuid,uuid,integer,text,text,numeric,integer,text) to authenticated;
+
+create or replace function public.owner_pay_review_save_letter_benefits(
+  p_cycle uuid, p_person uuid, p_expected integer, p_medical text,
+  p_plan text, p_premium numeric, p_months integer, p_match numeric, p_source text
+) returns jsonb
+language plpgsql security definer set search_path = ''
+as $$
+declare
+  v_support text;
+  v_version integer;
+  v_dates text[];
+  v_versions text[];
+  v_new text;
+  v_catalog_premium numeric;
+begin
+  if coalesce(current_setting('request.method',true),'') <> 'POST'
+     or coalesce(current_setting('request.path',true),'') <> '/rpc/owner_pay_review_save_letter_benefits'
+     or not silo_pay_review.can_use(p_cycle,'decide') or not silo_pay_review.can_use(p_cycle,'export') then
+    raise exception 'benefit editing unavailable' using errcode='42501';
+  end if;
+
+  select p.support into v_support
+    from silo_pay_review.people p where p.cycle_id=p_cycle and p.id=p_person for update;
+  if not found or not silo_pay_review.can_use(p_cycle,'decide') or not silo_pay_review.can_use(p_cycle,'export') then
+    raise exception 'benefit editing unavailable' using errcode='42501';
+  end if;
+  select array_agg(m[1]) into v_versions from regexp_matches(v_support,'^Letter benefits version:[ \t]*([0-9]{1,9})[ \t\r]*$','gim') m;
+  v_version := coalesce(v_versions[1]::integer,0);
+  if coalesce(array_length(v_versions,1),0)>1 or p_expected is distinct from v_version or v_version>=999999998 then
+    raise exception 'benefit inputs changed; reload the review' using errcode='40001';
+  end if;
+  select array_agg(m[1]) into v_dates from regexp_matches(v_support,'^Letter effective date:[ \t]*([0-9]{4}-[0-9]{2}-[0-9]{2})[ \t\r]*$','gim') m;
+  if coalesce(array_length(v_dates,1),0)<>1 or left(v_dates[1],5)<>'2027-' then
+    raise exception 'this benefit editor is for the configured 2027 cycle only' using errcode='22023';
+  end if;
+
+  p_plan := nullif(btrim(coalesce(p_plan,'')),'');
+  p_source := nullif(btrim(coalesce(p_source,'')),'');
+  if p_medical is null or p_medical not in ('unknown','no','yes') or p_source is null
+      or length(p_source)>160 or p_source ~ '[[:cntrl:]]' then
+    raise exception 'invalid participation status or source reference' using errcode='22023';
+  end if;
+  if p_medical='yes' then
+    select r.full_monthly_premium into v_catalog_premium from silo_pay_review.medical_rates r
+      where r.cycle_id=p_cycle and r.plan_tier=p_plan;
+    if not found or p_premium is distinct from v_catalog_premium then
+      raise exception 'select a current plan and tier from the cycle rate table' using errcode='22023';
+    end if;
+    p_premium:=v_catalog_premium;
+    if p_plan is null or length(p_plan)>120 or p_plan ~ '[[:cntrl:]]'
+        or p_premium is null or not (p_premium>0 and p_premium<=100000 and p_premium=round(p_premium,2))
+        or p_months is null or p_months not between 1 and 12 then
+      raise exception 'plan, exact monthly premium and covered months required' using errcode='22023';
+    end if;
+  elsif p_plan is not null or p_premium is not null or p_months is not null then
+    raise exception 'no plan amounts without participating status' using errcode='22023';
+  end if;
+  if p_match is not null then
+    raise exception '401(k) is a plan policy, not an employee dollar input' using errcode='22023';
+  end if;
+
+  select string_agg(line, E'\n' order by ord) into v_new
+  from regexp_split_to_table(v_support,E'\\r?\\n') with ordinality as x(line,ord)
+  where line !~* '^(Letter benefit year|Letter medical enrollment|Letter medical plan and tier|Letter full monthly medical premium|Letter covered months|Letter verified employer 401\(k\) match|Letter benefits source|Letter benefits version)[ \t]*:';
+  v_new := concat_ws(E'\n',nullif(v_new,''),'Letter benefit year: 2027',
+    'Letter medical enrollment: '||case p_medical when 'yes' then 'Confirmed' when 'no' then 'Not participating' else 'Unknown' end,
+    case when p_medical='yes' then 'Letter medical plan and tier: '||p_plan end,
+    case when p_medical='yes' then 'Letter full monthly medical premium: '||round(p_premium,2)::text end,
+    case when p_medical='yes' then 'Letter covered months: '||p_months::text end,
+    'Letter benefits source: '||p_source, 'Letter benefits version: '||(v_version+1)::text);
+  if length(v_new)>5000 then raise exception 'supporting record is full; no data was changed' using errcode='22023'; end if;
+
+  update silo_pay_review.people set support=v_new where cycle_id=p_cycle and id=p_person;
+  -- This call always sets medical, so the choice is now the reviewer's.
+  delete from silo_pay_review.letter_medical_imports i where i.cycle_id=p_cycle and i.person_id=p_person;
+  insert into silo_pay_review.letter_benefit_edits(cycle_id,person_id,version,actor_id)
+    values(p_cycle,p_person,v_version+1,auth.uid());
+  return jsonb_build_object('support',v_new);
+end;
+$$;
+
+revoke all on function public.owner_pay_review_save_letter_benefits(uuid,uuid,integer,text,text,numeric,integer,numeric,text) from public, anon, authenticated;
+grant execute on function public.owner_pay_review_save_letter_benefits(uuid,uuid,integer,text,text,numeric,integer,numeric,text) to authenticated;
 
 -- The one reader of a review now carries each person's benefits. Same gate, same reviewers.
 create or replace function public.owner_pay_review_open(p_cycle uuid)
@@ -237,7 +420,7 @@ begin
     'title', c.title, 'open', c.open,
     'can_decide', silo_pay_review.can_use(c.id,'decide'),
     'can_export', silo_pay_review.can_use(c.id,'export'),
-    'benefits_import', (select jsonb_build_object('id',i.id,'plan_year',i.plan_year,'at',i.imported_at)
+    'benefits_import', (select jsonb_build_object('id',i.id,'plan_year',i.plan_year,'at',i.imported_at,'covered',i.covered)
       from silo_pay_review.benefit_imports i where i.cycle_id=c.id order by i.id desc limit 1),
     'people', coalesce((select jsonb_agg(jsonb_build_object(
       'id',p.id,'name',p.employee_name,'position',p.position,'location',p.location,

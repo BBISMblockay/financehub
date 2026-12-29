@@ -11,7 +11,7 @@ select 'Owner pay review API is private and registered' as check_name,
      or to_regclass('silo_pay_review.benefits') is null
      or to_regclass('silo_pay_review.benefit_imports') is null
      or to_regclass('silo_pay_review.letter_medical_imports') is null
-     or to_regprocedure('public.owner_pay_review_import_benefits(uuid,integer,bigint,jsonb)') is null
+     or to_regprocedure('public.owner_pay_review_import_benefits(uuid,integer,bigint,text[],jsonb)') is null
      or to_regprocedure('public.owner_pay_review_open(uuid)') is null
      or to_regprocedure('public.owner_pay_review_save(uuid,uuid,text,numeric,text,boolean,integer)') is null
      or to_regprocedure('public.owner_pay_review_export(uuid)') is null then 'MISSING'
@@ -27,8 +27,8 @@ select 'Owner pay review API is private and registered' as check_name,
      or has_table_privilege('authenticated','silo_pay_review.benefits','select,insert,update,delete')
      or has_table_privilege('authenticated','silo_pay_review.benefit_imports','select,insert,update,delete')
      or has_table_privilege('authenticated','silo_pay_review.letter_medical_imports','select,insert,update,delete')
-     or has_function_privilege('anon','public.owner_pay_review_import_benefits(uuid,integer,bigint,jsonb)','execute')
-     or not has_function_privilege('authenticated','public.owner_pay_review_import_benefits(uuid,integer,bigint,jsonb)','execute')
+     or has_function_privilege('anon','public.owner_pay_review_import_benefits(uuid,integer,bigint,text[],jsonb)','execute')
+     or not has_function_privilege('authenticated','public.owner_pay_review_import_benefits(uuid,integer,bigint,text[],jsonb)','execute')
      or has_function_privilege('anon','public.owner_pay_review_open(uuid)','execute')
      or has_function_privilege('anon','public.owner_pay_review_save(uuid,uuid,text,numeric,text,boolean,integer)','execute')
      or has_function_privilege('anon','public.owner_pay_review_export(uuid)','execute')
