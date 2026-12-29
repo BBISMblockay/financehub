@@ -166,7 +166,7 @@ alter table public.launch_tasks add column if not exists record_key text;
 alter table public.launch_tasks add column if not exists record_id uuid;
 alter table public.launch_tasks add column if not exists record_label text;
 alter table public.launch_tasks add column if not exists taken_back_at timestamptz;
--- Counts every change, so an item that moved away and came back is not taken
+-- Counts every change but its place in a list, so an item that moved away and came back is not taken
 -- for the one that was read. Set by the guard below, never by a caller.
 alter table public.launch_tasks add column if not exists handoff_rev integer not null default 0;
 create index if not exists launch_tasks_assignee_idx on public.launch_tasks (company_entity_id, assigned_to_user_id) where status = 'open';
@@ -213,7 +213,10 @@ grant execute on function public.silo_handoff_can_open(uuid, text, text) to auth
 create or replace function public.silo_task_record_guard()
 returns trigger language plpgsql security definer set search_path to '' as $$
 begin
-  new.handoff_rev := case when tg_op = 'UPDATE' then old.handoff_rev + 1 else 0 end;
+  -- Its place in somebody's list is not a change to it.
+  new.handoff_rev := case when tg_op = 'INSERT' then 0
+    when to_jsonb(new) - array['sort_order', 'updated_at', 'handoff_rev'] = to_jsonb(old) - array['sort_order', 'updated_at', 'handoff_rev'] then old.handoff_rev
+    else old.handoff_rev + 1 end;
   if new.record_type is not null and not new.is_private then
     raise exception 'A task about a record stays private to the people on it.' using errcode = '22023';
   end if;

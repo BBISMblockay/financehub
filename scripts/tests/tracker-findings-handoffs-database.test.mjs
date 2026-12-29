@@ -29,6 +29,8 @@ export const MUTS = {
   resentchanged: ['and t.assigned_to_user_id = p_to and t.task_title = left(btrim(p_ask), 200) and ', 'and '],
   stalechange: [' or v_t.handoff_rev is distinct from p_rev', ''],
   unprivate: ['  if new.record_type is not null and not new.is_private then', '  if false then'],
+  neverbumps: ['    else old.handoff_rev + 1 end;', '    else old.handoff_rev end;'],
+  bumpsonorder: ["array['sort_order', 'updated_at', 'handoff_rev'] = to_jsonb(old) - array['sort_order', 'updated_at', 'handoff_rev']", "array['updated_at', 'handoff_rev'] = to_jsonb(old) - array['updated_at', 'handoff_rev']"],
   othersender: ['    if new.record_type is not null and new.created_by is distinct from old.created_by then', '    if false then'],
   senderfinishes: ['       and coalesce(old.assigned_to_user_id, old.created_by) is distinct from auth.uid() then', '       and false then'],
   strangerchange: ['\n     and (t.created_by = v_me or t.assigned_to_user_id = v_me) for update', ' for update'],
@@ -89,7 +91,7 @@ insert into public.po_headers (id, company_entity_id, po_name, status, created_b
 create table public.products_master (company_entity_id uuid, product_title text);
 create table public.launch_calendar (company_entity_id uuid, title text);
 create table public.launch_tasks (id uuid primary key default gen_random_uuid(), created_at timestamptz default clock_timestamp(), updated_at timestamptz default clock_timestamp(), task_title text, status text, due_date date, completed_at timestamptz, completed_by uuid, notes text,
-  assigned_to_user_id uuid, company_entity_id uuid, is_private boolean not null default false, created_by uuid);
+  assigned_to_user_id uuid, company_entity_id uuid, is_private boolean not null default false, sort_order integer, created_by uuid);
 create function public.touch() returns trigger language plpgsql as $$ begin new.updated_at := clock_timestamp(); return new; end $$;
 create trigger touch before update on public.launch_tasks for each row execute function public.touch();
 create trigger touch before update on public.payment_requests for each row execute function public.touch();
@@ -267,6 +269,10 @@ await as(DANA); assert.equal(await change(1, 'give', SAM), '');
 await as(DANA); const read = (await items(DANA))[0].rev;
 assert.equal(await change(1, 'give', LEE), ''); assert.equal(await change(1, 'give', SAM), '');
 assert.match(await change(1, 'back', null, read), /changed since/, 'who has it is the same, the item is not');
+// Task Manager's save, from a drawer opened before it moved: no row.
+assert.equal((await rows("update public.launch_tasks set due_date = '2027-02-01', assigned_to_user_id = $2 where id = $1 and handoff_rev = $3 returning id", [T(1), LEE, read])).length, 0);
+const placed = await rev(1); await db.query('update public.launch_tasks set sort_order = 7, handoff_rev = 99 where id = $1', [T(1)]);
+assert.equal(await rev(1), placed, 'its place in a list is not a change, and nobody sets the count');
 // Nobody but the person who has it finishes it, by the item or by the table.
 assert.match(await fails("update public.launch_tasks set status = 'done' where id = $1", [T(1)]), /Only the person who has it/);
 assert.match(await fails("update public.launch_tasks set status = 'done', assigned_to_user_id = $2 where id = $1", [T(1), DANA]), /Only the person who has it/);

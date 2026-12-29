@@ -22,7 +22,8 @@ next change to it must start from this one.
 
 At the table, whatever page writes it: a task with a record is always private to
 the two people on it, its sender never changes, only the person who has it can
-change whether it is done, and `handoff_rev` counts every change. A change names
+change whether it is done, and `handoff_rev` counts every change but `sort_order`; Task Manager saves such a
+task against it too. A change names
 the revision it was made from, so one that went away and came back is refused.
 
 Tests: `scripts/tests/tracker-findings-handoffs-database.test.mjs`,

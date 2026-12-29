@@ -52,6 +52,9 @@ const MUTATIONS = {
   senderdone: [W, 't.handoff_rev === undefined || t.assigned_to_user_id === o.userId', 'true'],
   // The record's own button goes round the check on what was read.
   rounddone: [W, 'if (t.handoff_rev !== undefined) {', 'if (false) {'],
+  // Task Manager saves over a task that moved while its drawer was open.
+  drawerstale: ['/tasks.html', ".eq('handoff_rev', rev)", ''],
+  drawerlate: ['/tasks.html', 'saveTask(id, payload, drawerRev)', 'saveTask(id, payload, revOf(allTasks.find(t => t.id === id)))'],
   // A refusal reads as done.
   falsedone: [I, 'try { await ask(o.db.rpc(', 'try { await (o.db.rpc('],
   // Why it stopped is not said.
@@ -261,6 +264,32 @@ const says = (page, words) => until(page, (w) => document.querySelector('#status
     await until(rec, () => /Task done: With me/.test(document.querySelector('.tc-row-detail').innerText), null, 4000).catch(() => {});
     R.eq(JSON.stringify(await calls(rec, 'rpc:silo_handoff_change')), JSON.stringify([{ p_id: T3, p_action: 'done', p_rev: 5, p_to: null }]), 'as it was read');
     await rec.close();
+
+    R.test('4. the same task in Task Manager', async () => {});
+    const handed = { ...task(T2, SAM, 'Check the total'), id: T2, task_type: null, priority: 'normal', due_date: null, estimated_minutes: null, assigned_to_name: 'Sam Reyes', launch_id: null, channel_item_id: null, is_private: true, sort_order: 1 };
+    const tm = await suite.open('/v2/tasks.html', TABLES(undefined, { launch_tasks: [handed, { ...handed, id: T3, task_title: 'Plain one', record_type: null, record_key: null }], launch_calendar: [], launch_channel_items: [] }), { cachedCompany: CO, rpc: RPC, ready: () => { const b = document.getElementById('tasksTbody'); return b && !/Loading/.test(b.textContent); } });
+    await tm.evaluate((id) => {
+      window.__SAVES__ = []; window.__REV__ = 6;
+      window.__FIXTURE_UPDATE_RETURNS__ = (table, patch, filters) => { const f = Object.fromEntries(filters.map((x) => [x.col, x.val])); if (f.id !== id) return undefined; const ok = f.handoff_rev === undefined || f.handoff_rev === window.__REV__; window.__SAVES__.push([f.handoff_rev, ok]); return ok ? [{ id, handoff_rev: window.__REV__ + 1 }] : []; };
+    }, T2);
+    await tm.evaluate(() => { document.querySelectorAll('.bcn-tabs button, [data-view]').forEach((b) => { if (/everyone|all/i.test(b.textContent)) b.click(); }); });
+    await tm.locator(`[data-edit-task="${T2}"]`).first().click();
+    // Given to Lee and back while the drawer is open; the list behind it knows.
+    await tm.evaluate((id) => { window.__FIXTURE_TABLES__.launch_tasks.find((t) => t.id === id).handoff_rev = 6; }, T2);
+    await tm.fill('#dDueDate', '2027-02-01');
+    for (let i = 0; i < 2; i += 1) { await tm.click('#btnSave'); await tm.waitForTimeout(500); }
+    R.eq(JSON.stringify(await tm.evaluate(() => window.__SAVES__)), JSON.stringify([[5, false], [5, false]]), 'saved against what the drawer was opened on, however often it is pressed');
+    R.has(await tm.$eval('#status', (e) => e.textContent), 'This task changed since you opened it');
+    R.eq(await tm.inputValue('#dDueDate'), '2027-02-01', 'and what was typed is still there');
+    await tm.click('#btnCancel');
+    await tm.locator(`[data-edit-task="${T2}"]`).first().click();
+    await tm.click('#btnSave');
+    await until(tm, () => /Task updated/.test(document.querySelector('#status').textContent), null, 4000).catch(() => {});
+    R.eq(JSON.stringify((await tm.evaluate(() => window.__SAVES__)).at(-1)), JSON.stringify([6, true]), 'opened again, it saves');
+    await tm.locator(`[data-edit-task="${T3}"]`).first().click(); await tm.click('#btnSave');
+    await tm.waitForTimeout(500);
+    R.eq(await tm.evaluate((id) => window.__QUERIES__.filter((q) => q.table === 'launch_tasks' && q._op === 'update' && q.filters.some((f) => f.val === id)).every((q) => !q.filters.some((f) => f.col === 'handoff_rev')), T3), true, 'a plain task saves as it always did');
+    await tm.close();
 
     R.test('5. how a schedule stands', async () => {});
     const runs = await suite.open(CANVAS, TABLES({ tracker_notices: 'on', silo_findings: 'on' }), opts());
