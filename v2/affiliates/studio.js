@@ -127,7 +127,7 @@ async function moveDrafts(rows, patch, fromState) {
 // the file, and the batch stamped with what the file contains. A batch with
 // no fingerprint was claimed and never delivered, which is what 'batch-finish'
 // looks for. Returns how many rows carry no link.
-async function deliverBatch(batchId, drafts, stamp) {
+async function deliverBatch(batchId, drafts, stamp, pg) {
   const links = {};
   for (const x of drafts) {
     if (!x.recipient_email) { links[x.id] = { error: 'No email address, so no personal link. Send the open-application link, or add their email first.' }; continue; }
@@ -136,7 +136,7 @@ async function deliverBatch(batchId, drafts, stamp) {
   }
   const csv = toCsv(OUTREACH_HEADER, outreachRows(drafts, links));
   await db.from('affiliate_outreach_batches').update({ row_count: drafts.length, fingerprint: await sha256Hex(csv) }).eq('id', batchId).eq('company_entity_id', CO);
-  download(`outreach-${prog().slug}-${String(stamp).slice(0, 10)}.csv`, csv);
+  download(`outreach-${S.programs.find((x) => x.id === pg)?.slug || 'program'}-${String(stamp).slice(0, 10)}.csv`, csv);
   return Object.values(links).filter((l) => l.error).length;
 }
 // AI research runs in the background; the page watches its run row.
@@ -775,11 +775,12 @@ const otherPrograms = () => S.programs.filter((x) => x.id !== S.programId && x.s
 // People sit above programs (Blake 2026-11-24: "people is above programs"),
 // and so do Money, Records and the Program numbers (Blake 2026-11-25: "money
 // - should not be tabbed at program level...all entity level. same with
-// records"). Those tabs always read every program the person may see and
-// show no program picker; only Outreach, Share and Setup work one program at
-// a time. A button on a company tab works in the program of the row it sits
-// on (see ctxProgram).
-const COMPANY_TABS = new Set(['home', 'people', 'payouts', 'records', 'overview']);
+// records"). So do Share and the Message queue (Blake 2026-12-28: "managers
+// want to see all shared, not have to toggle by program and possibly miss").
+// Those tabs read every program the person may see; only Settings works one
+// program at a time. A button on a company tab works in the program of the
+// row it sits on (see ctxProgram).
+const COMPANY_TABS = new Set(['home', 'people', 'payouts', 'records', 'overview', 'share', 'comms']);
 const companyScope = () => COMPANY_TABS.has(S.tab) && S.programs.length > 0;
 // A company tab holding more than one program: no single program describes
 // the page, so its money, rail and currency come from each row's own program.
@@ -794,6 +795,18 @@ const mainCurrency = () => {
 const progOf = (x) => S.programs.find((p) => p.id === x?.program_id) || null;
 // Programs a person can be added to or searched for: anything not closed.
 const openPrograms = () => S.programs.filter((x) => x.status !== 'closed');
+// Whether the header's switcher shows this row. Bulk buttons act on what is
+// shown, never on a program narrowed away.
+const inLens = (x) => !companyScope() || S.lens === ALL_LENS || x?.program_id === S.lens;
+// The programs Share works with: every open one. A closed program is only
+// there when the switcher names it.
+const shareProgs = () => {
+  const l = S.lens !== ALL_LENS && S.programs.find((x) => x.id === S.lens);
+  return l && l.status === 'closed' ? [l] : openPrograms();
+};
+// Where a new share goes unless somebody unticks: every open program, or the
+// one the switcher is narrowed to.
+const shareDefault = () => shareProgs().filter((x) => S.lens === ALL_LENS || x.id === S.lens).map((x) => x.id);
 // Where Find creators and Add creators save what they find. There is no
 // picker (Blake 2026-11-24: "SHOW ONE LIST"): everybody found shows on the
 // one company list whichever program holds the row, and "Add to <program>"
@@ -834,14 +847,17 @@ async function loadProgramData() {
   // Company scope reads every program at once (RLS still decides which ones).
   const by = (t, cols = '*') => (p ? db.from(t).select(cols).eq('company_entity_id', CO).eq('program_id', p.id) : db.from(t).select(cols).eq('company_entity_id', CO));
   const cap = p ? 500 : 2000;
+  // One program: its newest `n`. Company scope: every row, paged, because a
+  // busy program would otherwise push another's waiting rows off the end.
+  const whole = (t, order, n, narrow = (y) => y) => (p ? narrow(by(t)).order(order, { ascending: false }).limit(n) : loadEvery(t, order, narrow));
   const q = {
     health: p ? db.from('affiliate_program_health_v').select('*').eq('company_entity_id', CO).eq('program_id', p.id).maybeSingle()
       : db.from('affiliate_program_health_v').select('*').eq('company_entity_id', CO),
     runs: by('affiliate_discovery_runs').order('started_at', { ascending: false }).limit(25),
     // Company scope reads every prospect, paged (loadCompanyProspects).
     ...(p ? { prospects: by('affiliate_prospects').order('collected_at', { ascending: false }).limit(cap) } : {}),
-    drafts: by('affiliate_outreach_drafts').order('created_at', { ascending: false }).limit(cap),
-    batches: by('affiliate_outreach_batches').order('created_at', { ascending: false }).limit(50),
+    drafts: whole('affiliate_outreach_drafts', 'created_at', cap),
+    batches: whole('affiliate_outreach_batches', 'created_at', 50),
     codes: by('affiliate_codes').order('starts_on', { ascending: false }),
     // Each code's Shopify store rows (20261204010000): a program can sell
     // through several stores, and a discount belongs to one store. Company-wide
@@ -860,12 +876,12 @@ async function loadProgramData() {
     periodTotals: by('affiliate_period_totals_v'),
     payouts: by('affiliate_payouts').order('created_at', { ascending: false }).limit(200),
     notifications: by('affiliate_notifications').order('created_at', { ascending: false }).limit(50),
-    feed: by('affiliate_feed_items').order('shared_at', { ascending: false }).limit(200),
+    feed: whole('affiliate_feed_items', 'shared_at', 200),
     // Product seeding (20261113093000). Read fail-soft below: before the
     // migration there is no table, and the page simply has no seeding.
-    seeds: by('affiliate_seed_claims').order('requested_at', { ascending: false }).limit(300),
+    seeds: whole('affiliate_seed_claims', 'requested_at', 300),
     // Affiliate content (20261117050000), fail-soft like seeding.
-    content: by('affiliate_content_submissions').neq('state', 'uploading').order('submitted_at', { ascending: false }).limit(200),
+    content: whole('affiliate_content_submissions', 'submitted_at', 200, (y) => y.neq('state', 'uploading')),
     // The payout rail (20261113040000). The status VIEW, never the connection
     // table: the credentials are not readable by a browser session at all.
     payConn: db.from('affiliate_payout_connection_status_v').select('*').eq('provider', 'paypal').maybeSingle(),
@@ -889,7 +905,7 @@ async function loadProgramData() {
     autopayRuns: by('affiliate_autopay_runs').order('ran_for_date', { ascending: false }).limit(60),
     // Emails to current affiliates (20261214230000). Fail-soft: before the
     // migration there is no table, and Outreach has no Affiliates list.
-    affMessages: by('affiliate_messages').order('created_at', { ascending: false }).limit(2000),
+    affMessages: whole('affiliate_messages', 'created_at', 2000),
     affTemplates: by('affiliate_message_templates').order('updated_at', { ascending: false }),
     // The company's own words for SILO's emails (20261215210000), every
     // program's and the company-wide ones. Fail-soft: before the migration
@@ -986,13 +1002,10 @@ async function loadProgramData() {
   d.affById = Object.fromEntries(d.affiliates.map((a) => [a.id, a]));
   // Files are private: a signed URL for each one on screen, for an hour.
   d.contentUrl = {};
-  const files = (d.content || []).filter((x) => x.kind === 'file' && x.storage_path && ['submitted', 'approved', 'used'].includes(x.state)).slice(0, 60);
-  if (files.length) {
-    try {
-      const { data: urls } = await db.storage.from('affiliate-content').createSignedUrls(files.map((x) => x.storage_path), 3600);
-      for (const u of urls || []) if (u?.signedUrl && u.path) d.contentUrl[u.path] = u.signedUrl;
-    } catch { /* no preview: the row still shows */ }
-  }
+  d.contentAsked = new Set();
+  // Waiting posts first: they are what the tab opens on. The rest are signed
+  // as they come on screen (ensureContentUrls).
+  await signContent(d, [...(d.content || [])].sort((a, b) => (b.state === 'submitted') - (a.state === 'submitted')).filter((x) => signable(x)).slice(0, 60));
   // maybeSingle() answers one row, not a list.
   d.payConn = Array.isArray(d.payConn) ? (d.payConn[0] || null) : (d.payConn || null);
   d.payEmailByAff = Object.fromEntries((d.payAccounts || []).filter((x) => x.payout_email).map((x) => [x.affiliate_id, x.payout_email]));
@@ -1019,6 +1032,24 @@ async function loadProgramData() {
   else (async () => { for (const x of openPrograms()) await autoRefreshCreators(x.id); })();
   announcePaidPayouts();
   if (failed.length) setStatus(`Some data did not load (has the Affiliate Studio migration been applied?): ${failed.slice(0, 3).join('; ')}`, 'neg');
+}
+
+// A post's file, still kept, that no link has been asked for yet.
+const signable = (x, d = null) => x.kind === 'file' && !!x.storage_path && ['submitted', 'approved', 'used'].includes(x.state) && !d?.contentAsked?.has(x.storage_path);
+async function signContent(d, rows) {
+  rows.forEach((x) => d.contentAsked.add(x.storage_path));
+  let got = 0;
+  for (const part of chunk(rows.map((x) => x.storage_path), 100)) {
+    try {
+      const { data: urls } = await db.storage.from('affiliate-content').createSignedUrls(part, 3600);
+      for (const u of urls || []) if (u?.signedUrl && u.path) { d.contentUrl[u.path] = u.signedUrl; got += 1; }
+    } catch { /* no preview: the row still shows */ }
+  }
+  return got;
+}
+async function ensureContentUrls(d, rows) {
+  const want = rows.filter((x) => signable(x, d));
+  if (want.length && await signContent(d, want) && S.tab === 'share' && S.shareTab === 'content') render();
 }
 
 // One program's share of a company read: every list narrowed to rows whose
@@ -1110,6 +1141,22 @@ async function loadAffiliates(p) {
   });
 }
 
+// Every row the company has in a table, newest first, in pages with id
+// breaking ties. An error is handed back, never a short list as the whole.
+async function loadEvery(t, order, narrow = (y) => y) {
+  let error = null;
+  const data = await pagedCollect(async (i) => {
+    try {
+      const r = await narrow(db.from(t).select('*').eq('company_entity_id', CO))
+        .order(order, { ascending: false }).order('id', { ascending: true })
+        .range(i * OV_PAGE_SIZE, i * OV_PAGE_SIZE + OV_PAGE_SIZE - 1);
+      if (r.error) { error = r.error; return null; }
+      return r.data || [];
+    } catch (e) { error = e; return null; }
+  });
+  return data ? { data, error: null } : { data: null, error: error || { message: 'too many rows to read' } };
+}
+
 // The company's do-not-contact list, in pages. Null when it is not whole.
 async function loadSuppressions() {
   return pagedCollect(async (i) => {
@@ -1157,11 +1204,12 @@ async function loadCompanyProspects() {
 async function loadAudience(feedIds) {
   const ids = (feedIds || []).filter(Boolean);
   if (!ids.length) return [];
-  return pagedCollect(async (i) => {
+  // A hundred shares at a time, so the address of the read stays a sane size.
+  const parts = await Promise.all(chunk(ids, 100).map((some) => pagedCollect(async (i) => {
     try {
       const { data, error } = await db.from('affiliate_feed_audience')
         .select('feed_item_id, affiliate_id')
-        .eq('company_entity_id', CO).in('feed_item_id', ids)
+        .eq('company_entity_id', CO).in('feed_item_id', some)
         .order('feed_item_id', { ascending: true }).order('affiliate_id', { ascending: true })
         .range(i * OV_PAGE_SIZE, i * OV_PAGE_SIZE + OV_PAGE_SIZE - 1);
       // Before 20261121210000 there is no table at all. That is not a failure
@@ -1169,7 +1217,8 @@ async function loadAudience(feedIds) {
       if (error) return error.code === '42P01' ? [] : null;
       return data || [];
     } catch (_) { return null; }
-  });
+  })));
+  return parts.some((x) => !x) ? null : parts.flat();
 }
 
 // ── Overview windows ─────────────────────────────────────────────────────
@@ -1270,7 +1319,7 @@ function ctxProgram(ds) {
   const id = ds.id; const d = S.d;
   if (!id || !d) return null;
   const hit = d.prospectById?.[id] || d.affById?.[id]
-    || [d.codes, d.links, d.drafts, d.seeds, d.payouts].map((list) => (list || []).find((x) => x.id === id)).find(Boolean);
+    || [d.codes, d.links, d.drafts, d.seeds, d.payouts, d.content, d.feed].map((list) => (list || []).find((x) => x.id === id)).find(Boolean);
   return hit?.program_id || null;
 }
 
@@ -1665,6 +1714,8 @@ function renderProgramPick(company) {
   el.innerHTML = `<span class="af-muted">Program</span><div class="af-seg" role="radiogroup" aria-label="Program">${opts.map((y) => `<button type="button" class="af-seg-btn${on(y.id) ? ' is-on' : ''}" role="radio" aria-checked="${on(y.id)}" data-act="pick-prog" data-id="${esc(y.id)}">${esc(y.name)}</button>`).join('')}</div>`;
 }
 
+// Everything the page read, before the switcher narrows it for a draw.
+let WHOLE = null;
 function render() {
   const p = prog();
   const company = companyScope();
@@ -1710,7 +1761,7 @@ function render() {
   if (S.d === undefined) return;
   // The switcher narrows what a company tab shows to one program, without a
   // second read: every list is filtered by its program_id for this draw.
-  const full = S.d;
+  const full = S.d; WHOLE = full;
   if (company && S.lens !== ALL_LENS && full) S.d = lensData(full, S.lens);
   try {
     for (const r of (PANEL_RENDERERS[S.tab] || PANEL_RENDERERS.overview)) r();
@@ -2076,6 +2127,14 @@ function renderHome() {
   ].join('')}</div>`;
   // Needs you: each line carries the press that finishes it, right here.
   const need = [];
+  const byProg = (list) => (S.programs.length > 1
+    ? `<div class="af-sub">${esc(S.programs.map((x) => [x.name, list.filter((y) => y.program_id === x.id).length]).filter(([, k]) => k).map(([a, k]) => `${a} ${num(k)}`).join(', '))}</div>` : '');
+  const posts = (d.content || []).filter((x) => x.state === 'submitted');
+  if (posts.length) need.push([`<span id="needPosts">${esc(plural(posts.length, 'post'))} from affiliates${byProg(posts)}</span>`, btn('Open', 'share-open', { k: 'content' }, 'surface')]);
+  const asks = (d.seeds || []).filter((x) => x.state === 'requested');
+  if (asks.length) need.push([`<span id="needAsks">${esc(plural(asks.length, 'product request'))}${byProg(asks)}</span>`, btn('Open', 'go-tab', { t: 'records', k: 'products' }, 'surface')]);
+  const make = (d.seeds || []).filter((x) => x.state === 'approved');
+  if (make.length) need.push([`<span id="needCodes">${esc(plural(make.length, 'product code'))} to make${byProg(make)}</span>`, MANAGE ? btn('Make in Shopify', 'seed-make', {}, 'surface', { busy: 'Making…' }) : '']);
   const who = (r) => `<span class="af-list-who">${plThumb(r)}<button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}" data-go="1">${esc(r.name)}</button></span>`;
   const applied = rows.filter((r) => r.stage === 'found' && r.prospect?.source === 'applied');
   for (const r of applied.slice(0, 5)) need.push([`${who(r)} · applied`, plButton(r)]);
@@ -2926,13 +2985,21 @@ function dialogSpec() {
           body: `<p class="af-muted">Who this share is for could not be read, so it cannot be changed here. Everyone in the program sees it, which is what every share meant before this. Reload and try again.</p>
             ` };
       }
-      const picked = new Set(d.audience.filter((x) => x.feed_item_id === f.id).map((x) => x.affiliate_id));
-      const live = (d.affiliates || []).filter((x) => x.status !== 'ended');
-      const line = (x) => `<label class="af-item af-item--compact" style="display:flex;gap:10px;align-items:center;"><input type="checkbox" class="af-who" value="${esc(x.id)}"${picked.has(x.id) ? ' checked' : ''} /><span>${esc(x.display_name || x.contact_email || 'Creator')}</span></label>`;
-      return { key: `who:${f.id}:${[...picked].sort().join(',')}`, title: `Who sees ${f.title}`,
-        body: `<p class="af-muted">Tick nobody and it stays with everyone in this program, which is how it is shared now.</p>
-          ${d.affFull === false ? '<p class="af-muted">Not every creator in this program could be listed, so saving changes only the ones shown here.</p>' : ''}
-          ${live.length ? live.map(line).join('') : empty('No creators in this program yet.')}
+      // The same item in every program shown, each with its own people.
+      const progs = shareProgs();
+      const same = d.feed.filter((x) => x.kind === f.kind && x.source_id === f.source_id && inLens(x) && progs.some((y) => y.id === x.program_id));
+      const items = same.length ? same : [f];
+      const names = (it) => new Set(d.audience.filter((x) => x.feed_item_id === it.id).map((x) => x.affiliate_id));
+      const part = (it) => {
+        const on = names(it);
+        const live = (d.affiliates || []).filter((x) => x.program_id === it.program_id && x.status !== 'ended');
+        const line = (x) => `<label class="af-item af-item--compact" style="display:flex;gap:10px;align-items:center;"><input type="checkbox" class="af-who" data-item="${esc(it.id)}" value="${esc(x.id)}"${on.has(x.id) ? ' checked' : ''} /><span>${esc(x.display_name || x.contact_email || 'Creator')}</span></label>`;
+        return `${items.length > 1 ? `<h3 class="af-settings-title">${esc(progName(it.program_id))}</h3>` : ''}${live.length ? live.map(line).join('') : empty('No creators in this program yet.')}`;
+      };
+      return { key: `who:${items.map((it) => `${it.id}:${[...names(it)].sort().join(',')}`).join('|')}`, title: `Who sees ${f.title}`,
+        body: `<p class="af-muted">Tick nobody and it stays with everyone in ${items.length > 1 ? 'that' : 'this'} program.</p>
+          ${d.affFull === false ? '<p class="af-muted">Not every creator could be listed, so saving changes only the ones shown here.</p>' : ''}
+          ${items.map(part).join('')}
           ${dlgFoot(`${btn('Save', 'feed-who-save', { id: f.id }, 'primary')}${btn('Cancel', 'dialog-close')}`)}` };
     }
   }
@@ -3297,6 +3364,18 @@ const storesCard = (p, dis) => {
     hidden.length ? `<button type="button" class="af-chip-tog af-chip-more" data-act="stores-all">+${num(hidden.length)} more</button>` : ''}</div>${
     hidden.length ? `<div class="af-chips-off">${hidden.map(chip).join('')}</div>` : ''}`), '', '', shopifyMark('af-head-mark'));
 };
+// Which store a program's affiliate links open on: one of its connected
+// Shopify stores, or a typed address with none connected (Blake 2026-11-17).
+const linksCard = (p, dis) => {
+  if (!p?.id) return '';
+  const st = (Array.isArray(S.d?.stores) ? S.d.stores : []).filter((x) => !Array.isArray(p.shop_domains) || !p.shop_domains.length || p.shop_domains.includes(x));
+  const host = (() => { try { return new URL(storeOf(p) || '').hostname; } catch { return ''; } })();
+  const warn = (t) => (needsStore(p) ? `<span class="bcn-status bcn-status--warn" id="storeNeeded">${t}</span>` : '');
+  return card('Affiliate links', st.length
+    ? setRow('Open on', `<div class="af-share-store"><div class="af-chips-tog">${st.map((x) => { const on = host === x; return `<button type="button" class="af-chip-tog${on ? ' is-on' : ''}" data-act="store-pick" data-shop="${esc(x)}" aria-pressed="${on}" ${dis}>${esc(storeName(x))}</button>`; }).join('')}</div>${
+      host && !st.includes(host) ? `<span class="af-muted">Now: ${esc(host)}</span>` : ''}${warn('Pick one to turn on affiliate links.')}</div>`)
+    : setRow('Open on', `<div class="af-share-store">${setInput('storeUrl', `${dis} ${needsStore(p) ? 'placeholder="https://www.yourstore.com"' : `value="${esc(p.store_url || storeOf(p) || '')}"`}`)}${dis ? '' : btn('Save', 'store-save', {}, 'primary')}${warn('Add it once to turn on affiliate links.')}</div>`));
+};
 const hasOutreachMessage = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'outreach_body'));
 // A program that approves its own applications exists once 20261207200000 is
 // applied; until then there is no row for it rather than a dead switch.
@@ -3440,7 +3519,7 @@ function renderProgram(isNew = S.creating) {
   const create = isNew && MANAGE ? `<div class="af-settings-save">${btn('Create program', 'save-program', {}, 'primary')}${S.programs.length ? btn('Cancel', 'cancel-new', {}, 'surface') : ''}</div>` : '';
   const saved = !isNew && MANAGE ? '<span class="af-set-saved" id="setSaved" aria-live="polite"></span>' : '';
   $('programBody').innerHTML = `<div class="af-settings">${saved}
-    <div class="af-settings-col">${program}${storesCard(p, dis)}${pay}${seeding}${codes}${blocksCard(p)}${create}</div>
+    <div class="af-settings-col">${program}${storesCard(p, dis)}${linksCard(p, dis)}${pay}${seeding}${codes}${blocksCard(p)}${create}</div>
     <div class="af-settings-col">${joins}${emailsCard(p)}${recruit}${auto}${message}${terms}${access}</div></div>`;
   syncCommissionFields();
 }
@@ -3688,7 +3767,7 @@ document.addEventListener('change', (ev) => {
   S.prospectQuery = ev.target.value; S.sel.clear(); S.prospectShowAll = false; render();
 });
 document.addEventListener('change', (ev) => {
-  if (S.creating || !MANAGE || !ev.target.closest('#programBody')) return;
+  if (S.creating || !MANAGE || ev.target.id === 'storeUrl' || !ev.target.closest('#programBody')) return;
   clearTimeout(saveTimer);
   try { pendingSave = { id: S.programId, row: programRowFromForm() }; } catch (e) { pendingSave = null; setStatus(friendly(e), 'neg'); return; }
   saveTimer = setTimeout(flushProgramSave, 350);
@@ -4144,8 +4223,11 @@ function amFill(text, a) {
   });
   return { out, missing };
 }
-// Affiliates of the program on screen who can be written to at all.
-const amPeople = () => (S.d?.affiliates || []).filter((a) => a.status !== 'terminated' && (!prog() || a.program_id === prog().id));
+// Affiliates on screen who can be written to at all.
+const amPeople = () => (S.d?.affiliates || []).filter((a) => a.status !== 'terminated' && inLens(a)
+  // A closed program's people only when the switcher names it, or when they
+  // were ticked on People.
+  && (S.lens !== ALL_LENS || progOf(a)?.status !== 'closed' || S.amSel?.has(a.id)));
 // Who a send goes to, who is left out, and why.
 function amPlan(ids, subject, body) {
   const byId = Object.fromEntries((S.d?.affiliates || []).map((a) => [a.id, a]));
@@ -4218,7 +4300,8 @@ function amComposer(sendable) {
   const from = (snd?.senders || []).length > 1
     ? `<select class="bcn-field" id="amFrom">${snd.senders.map((m) => `<option value="${esc(m.connection_id || '')}">${esc(m.label)}</option>`).join('')}</select>`
     : `<span>${esc(snd?.via || snd?.senders?.[0]?.label || 'No mailbox connected')}</span>`;
-  const tpls = d.affTemplates || [];
+  // Saved once per program it was written for, so shown once.
+  const tpls = (d.affTemplates || []).filter((t, i, l) => l.findIndex((y) => y.subject === t.subject && y.body === t.body) === i);
   const first = plan.go[0];
   const preview = first && (dr.subject || dr.body) ? `<div class="af-am-preview"><div class="af-muted">Preview for ${esc(first.a.display_name || first.to)}</div><strong>${esc(first.subject)}</strong><div class="af-am-text">${esc(first.body)}</div></div>` : '';
   const left = plan.out.length ? `<div class="af-muted" id="amLeftOut">${num(plan.out.length)} left out: ${plan.out.slice(0, 5).map(([a, why]) => `${esc(a.display_name || '—')} (${esc(why)})`).join(', ')}${plan.out.length > 5 ? ', …' : ''}</div>` : '';
@@ -4279,8 +4362,9 @@ function renderOutreach() {
     if (!isDm(x)) {
       return chain([['auto', 'Personal invite link'], ['you', 'They sign'], ['auto', 'Code and portal']]);
     }
-    return p?.intake_mode === 'open' && p?.slug
-      ? chain([['', 'Application link'], ['you', 'They apply'], p?.auto_approve_applications ? ['auto', 'Approved for you'] : ['you', 'You approve']])
+    const pg = progOf(x) || p;
+    return pg?.intake_mode === 'open' && pg?.slug
+      ? chain([['', 'Application link'], ['you', 'They apply'], pg?.auto_approve_applications ? ['auto', 'Approved for you'] : ['you', 'You approve']])
       : chain([['you', 'No link — ask for their email']]);
   };
   const who = (x) => `${esc(named(x))}<div class="af-sub">${esc([x.recipient_email || x.recipient_handle, x.channel].filter(Boolean).join(' · ') || '—')}</div>${linkChain(x)}`;
@@ -4363,8 +4447,11 @@ function renderOutreach() {
     }
     return `<div class="af-rowacts">${btn('Mark sent', 'draft-sent-now', { id: x.id }, 'primary')}${btn('Edit', 'draft-edit', { id: x.id })}</div>`;
   };
+  const multi = S.programs.length > 1;
+  const progCol = multi ? [{ left: true, h: 'Program', f: (x) => progTag(x.program_id) }] : [];
   const sendCols = [
     { left: true, h: 'Person', f: who },
+    ...progCol,
     // A DM has no subject worth showing, and its text is the thing being
     // sent, so the row shows the message itself with the link already in it.
     { left: true, h: 'Message', f: (x) => `<div class="af-sub">${esc((isDm(x) ? dmText(x).slice(0, 120) : x.subject) || '—')}</div>` },
@@ -4374,11 +4461,16 @@ function renderOutreach() {
   // What the program has saved, unless something is typed and unsaved: the
   // template form only exists on its own view, so switching away would
   // otherwise rebuild it from the saved row and lose the edit.
-  const tpl = { ...outreachTemplate(p), ...(S.tplDraft || {}) };
+  // Each program has its own template, picked on that view and pinned, so a
+  // press on somebody's row never moves the form to another program.
+  const lensP = S.lens !== ALL_LENS ? S.programs.find((x) => x.id === S.lens) : null;
+  const tplP = lensP || openPrograms().find((x) => x.id === S.tplProg) || openPrograms().find((x) => x.id === S.programId) || openPrograms()[0] || p;
+  if (!lensP) S.tplProg = tplP?.id || null;
+  const tpl = { ...outreachTemplate(tplP), ...(S.tplDraft || {}) };
   // The customer template, same buffer stance. Two templates rather than one
   // (Blake 2026-11-24): a creator is a stranger being pitched, a customer
   // already buys from you, and one message cannot be both.
-  const custTpl = { ...customerOutreachTemplate(p), ...(S.custTplDraft || {}) };
+  const custTpl = { ...customerOutreachTemplate(tplP), ...(S.custTplDraft || {}) };
   const TAGS = ['{name}', '{brand}', '{platform}', '{source}', '{commission}', '{sender}', '{signup_link}'];
   const CUST_TAGS = ['{name}', '{brand}', '{orders_line}', '{commission}', '{sender}', '{signup_link}'];
   // The emails SILO sent affiliates on its own (invites, codes, payouts).
@@ -4396,6 +4488,7 @@ function renderOutreach() {
   const applied = d.prospects.filter((x) => x.source === 'applied' && ['new', 'qualified'].includes(x.status));
   const appCols = [
     { left: true, h: 'Applicant', f: (x) => `${x.profile_url ? ext(x.profile_url, x.display_name || x.handle || 'Applicant') : esc(x.display_name || x.handle || 'Applicant')}<div class="af-sub">${esc([PLATFORM_NAMES[x.platform] || x.platform || '', x.handle, x.contact_email].filter(Boolean).join(' · ') || '—')}</div>` },
+    ...progCol,
     { left: true, h: 'What they said', f: (x) => (x.evidence?.note || x.evidence?.pitch ? `<div class="af-evidence">${esc(String(x.evidence.note || x.evidence.pitch).slice(0, 220))}</div>` : '<span class="af-sub">—</span>') },
     { left: true, h: 'Applied', f: (x) => `<span class="af-sub">${fmtTime(x.collected_at || x.created_at)}</span>` },
     { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn(x.contact_email ? 'Send invite' : 'Reach out', 'prospect-status', { id: x.id, s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-status', { id: x.id, s: 'rejected' })}</div>` : '') },
@@ -4510,6 +4603,7 @@ function renderOutreach() {
     }
     return { steps: [['you', 'You send it'], ['auto', 'SILO marks it sent']], acts: btn('Marked sent ›', 'draft-sent-now', { id: x.id }, 'primary') };
   };
+  const laneTag = (x) => progTag(x.program_id);
   const laneCount = `<span class="af-lane-pos af-mono">${num(laneIdx + 1)} of ${num(lane.length)}</span>`;
   const laneDraftCard = (x) => {
     const pr = d.prospectById[x.prospect_id] || {};
@@ -4522,7 +4616,7 @@ function renderOutreach() {
           <div><div class="af-lane-name">${esc(pr.display_name || named(x))}</div>
           <div class="af-sub">${esc(sub || '—')}</div>
           ${facts ? `<div class="af-kv-line">${esc(facts)}</div>` : ''}</div></div>
-        <div class="af-lane-right">${laneCount}${MANAGE ? btn('Not a fit', 'lane-not-fit', { id: x.id }, 'ghost', { confirm: true, confirmText: 'Click again: they leave the line' }) : ''}</div>
+        <div class="af-lane-right">${laneTag(x)}${laneCount}${MANAGE ? btn('Not a fit', 'lane-not-fit', { id: x.id }, 'ghost', { confirm: true, confirmText: 'Click again: they leave the line' }) : ''}</div>
       </header>
       <div class="af-lane-msg">${isDm(x) ? '' : `<div class="af-lane-subject">${esc(x.subject || '—')}</div>`}
         ${['exported', 'draft'].includes(x.state) ? `<div class="af-sub">${esc(stage(x).line)}</div>` : ''}
@@ -4547,7 +4641,7 @@ function renderOutreach() {
           <div><div class="af-lane-name">${a.profile_url ? ext(a.profile_url, a.display_name || a.handle || 'Applicant') : esc(a.display_name || a.handle || 'Applicant')}</div>
           <div class="af-sub">${esc([a.handle, a.contact_email].filter(Boolean).join(' · ') || '—')}</div>
           ${facts ? `<div class="af-kv-line">${esc(facts)}</div>` : ''}</div></div>
-        <div class="af-lane-right">${pill('Applied', 'accent')}${laneCount}${MANAGE ? btn('Not a fit', 'prospect-status', { id: a.id, s: 'rejected', stay: '1' }, 'ghost') : ''}</div>
+        <div class="af-lane-right">${laneTag(a)}${pill('Applied', 'accent')}${laneCount}${MANAGE ? btn('Not a fit', 'prospect-status', { id: a.id, s: 'rejected', stay: '1' }, 'ghost') : ''}</div>
       </header>
       <div class="af-lane-msg"><div class="af-sub">Applied ${esc(fmtTime(a.collected_at || a.created_at))}</div>
         <div class="af-lane-text">${said ? esc(String(said).slice(0, 600)) : 'They left no note.'}</div></div>
@@ -4568,7 +4662,7 @@ function renderOutreach() {
         <div class="af-lane-who">${photoAvatar({ name: pr.display_name || named(x) }, prospectPhotoUrl(pr.evidence))}
           <div><div class="af-lane-name">${esc(pr.display_name || named(x))}</div>
           <div class="af-sub">${esc([pr.handle || x.recipient_handle, plat].filter(Boolean).join(' · ') || '—')}</div></div></div>
-        <div class="af-lane-right">${pill('Waiting on their email', 'warn')}${laneCount}</div>
+        <div class="af-lane-right">${laneTag(x)}${pill('Waiting on their email', 'warn')}${laneCount}</div>
       </header>
       <div class="af-lane-msg"><div class="af-sub">DM sent ${esc(fmtTime(x.sent_marked_at))}</div></div>
       ${MANAGE ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="laneEmail" data-k="${esc(x.id)}" value="${esc(S.laneEmailDraft?.k === x.id ? S.laneEmailDraft.v : '')}" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: x.id }, 'primary')}</div>` : ''}
@@ -4606,7 +4700,7 @@ function renderOutreach() {
   const amList = amPeople();
   if (!S.amSel) S.amSel = new Set();
   for (const id of [...S.amSel]) if (!amList.some((a) => a.id === id)) S.amSel.delete(id);
-  const amPending = amRows.filter((m) => m.state === 'queued' && m.created_by === me.id);
+  const amPending = amRows.filter((m) => m.state === 'queued' && m.created_by === me.id && inLens(m));
   const amView = () => {
     const snd = S.sender;
     const sendable = canMail(snd);
@@ -4627,12 +4721,14 @@ function renderOutreach() {
     const rows = table([
       ...(MANAGE ? [{ h: '', f: (a) => `<input type="checkbox" class="af-pick" data-act="am-pick" data-id="${esc(a.id)}" aria-label="Select ${esc(a.display_name || 'affiliate')}"${S.amSel.has(a.id) ? ' checked' : ''} />` }] : []),
       { left: true, h: 'Affiliate', f: (a) => { const ad = amAddress(a); return `${esc(a.display_name || '—')}<div class="af-muted">${ad.email ? `${esc(ad.email)}${ad.paypal ? ' · PayPal email' : ''}` : 'No email'}</div>`; } },
+      ...progCol,
       { left: true, h: 'Code', f: (a) => esc(liveCodeOf(a.id) || '—') },
       { left: true, h: 'Status', f: (a) => statusPill(a.status) },
       { h: 'Last email', f: (a) => (amLast[a.id] ? esc(fmtDate(amLast[a.id])) : '—') },
-    ], amList, 'No affiliates in this program yet.');
-    return surface('Affiliates', `${mailStrip()}${progress}${rest}${compose}${head}${rows}`, `${num(amList.length)} in this program`);
+    ], amList, 'No affiliates yet.');
+    return surface('Affiliates', `${mailStrip()}${progress}${rest}${compose}${head}${rows}`, multi && !lensP ? `${num(amList.length)} in all programs` : `${num(amList.length)} in this program`);
   };
+  const tplWaiting = waiting.filter((x) => x.program_id === tplP?.id);
   // One list at a time, picked from chips. Secondary views (the templates and
   // SILO's own emails) have no chip of their own: they open from the ··· menu
   // and show a chip only while they are the one on screen.
@@ -4649,15 +4745,15 @@ function renderOutreach() {
       { text: 'Nobody is waiting on a message. Reaching out to somebody drafts theirs here.', go: btn('Find creators', 'go-tab', { t: 'prospects' }, 'primary') })}${
       applied.length ? `<div class="af-section">${table(appCols, applied, 'No applications waiting.')}</div>` : ''}`,
     `${num(toSend.length)} waiting`), false, true],
-    ['template', 'Message template', 0, () => card('Message template', `${field('Subject', input('tplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(tpl.subject)}"`))}
+    ['template', 'Message template', 0, () => (multi && !lensP ? subtabs('Program', openPrograms().map((x) => [x.id, x.name, 0]), 'tpl-prog', tplP?.id) : '') + card('Message template', `${field('Subject', input('tplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(tpl.subject)}"`))}
       ${field('Message', `<textarea class="bcn-field" id="tplBody" rows="8" ${MANAGE ? '' : 'disabled'}>${esc(tpl.body)}</textarea>`)}
       <div class="af-set-tags">${TAGS.map((t) => `<span class="af-mono">${t}</span>`).join('')}</div>
-      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save template', 'tpl-save', {}, 'primary')}${waiting.length ? btn(`Redraft ${num(waiting.filter((x) => x.state === 'draft').length)} waiting`, 'tpl-redraft', {}, 'surface', { confirm: true }) : ''}</div>` : ''}`, 'New drafts start from this')
+      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save template', 'tpl-save', { pg: tplP.id }, 'primary')}${tplWaiting.length ? btn(`Redraft ${num(tplWaiting.filter((x) => x.state === 'draft').length)} waiting`, 'tpl-redraft', { pg: tplP.id }, 'surface', { confirm: true }) : ''}</div>` : ''}`, 'New drafts start from this')
       + card('Message to your own customers', `<p class="af-muted">Used when you add somebody from People &gt; Your Customers. They already buy from you, so this one does not pitch them like a stranger.</p>
       ${field('Subject', input('custTplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(custTpl.subject)}"`))}
       ${field('Message', `<textarea class="bcn-field" id="custTplBody" rows="8" ${MANAGE ? '' : 'disabled'}>${esc(custTpl.body)}</textarea>`)}
       <div class="af-set-tags">${CUST_TAGS.map((t) => `<span class="af-mono">${t}</span>`).join('')}</div>
-      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save customer template', 'cust-tpl-save', {}, 'primary')}</div>` : ''}`, 'Your Customers drafts start from this'), !hasOutreachMessage(), true],
+      ${MANAGE ? `<div class="af-row" style="margin-top:8px;">${btn('Save customer template', 'cust-tpl-save', { pg: tplP.id }, 'primary')}</div>` : ''}`, 'Your Customers drafts start from this'), !hasOutreachMessage(), true],
     ['notices', 'Emails SILO sent', (d.notifications || []).length, () => card('Emails to affiliates', table(noteCols, (d.notifications || []).slice(0, 15), 'Nothing sent yet.'), 'Sent by SILO'), !(d.notifications || []).length, true],
   ].filter(([, , , , hide]) => !hide);
   // Open on what is waiting, so the first thing seen is the first thing to do.
@@ -4740,7 +4836,7 @@ async function prospectContact(x) {
 // (Blake, 2026-11-17: "use social or email to connect"). SILO sends nothing.
 const isDm = (x) => x.channel !== 'email' || !x.recipient_email;
 function dmText(x) {
-  const p = prog();
+  const p = progOf(x) || prog();
   const join = p?.intake_mode === 'open' && p.slug ? applyUrl(location.origin, CO, p.slug) : "reply with your email and I'll send your invite link";
   return String(x.body || '').split('{signup_link}').join(join);
 }
@@ -4878,8 +4974,10 @@ async function contentDecide(ids, decision) {
   if (error) throw new Error(error.message.replace(/^affiliate_content_\w+:\s*/, ''));
   qsel('content').clear();
   const n = Number(data?.decided || 0); const skipped = Number(data?.skipped || 0); const paid = Number(data?.bonus_cents || 0);
+  // The bonuses are each program's own money; two currencies are never added.
+  const curs = [...new Set((S.d.content || []).filter((x) => ids.includes(x.id)).map((x) => progOf(x)?.currency || 'USD'))];
   const word = { approve: 'kept', use: 'bought', decline: 'marked not used' }[decision];
-  return `${num(n)} ${word}.${paid ? ` ${money(paid)} in bonuses added; it pays with the next payout.` : ''}${skipped ? ` ${num(skipped)} skipped (already decided).` : ''}`;
+  return `${num(n)} ${word}.${paid ? ` ${curs.length === 1 ? `${money(paid, curs[0])} in bonuses` : 'Bonuses'} added; it pays with the next payout.` : ''}${skipped ? ` ${num(skipped)} skipped (already decided).` : ''}`;
 }
 // "Submitted / approved / used" read as three decisions about the same post
 // (Blake 2026-11-20: "approved pending picked is a bit odd"). The states are
@@ -4983,9 +5081,9 @@ const postWho = (x) => S.d.affById[x.affiliate_id];
 const postHandle = (a) => (a?.handle ? `@${String(a.handle).replace(/^@/, '')}` : '');
 // What the post can still have done to it, by the server's own rules.
 function postMoney(x) {
-  const p = prog(); const bonus = Number(p.content_bonus_cents || 0);
+  const p = progOf(x) || prog(); const bonus = Number(p.content_bonus_cents || 0); const cur = p.currency || 'USD';
   const live = ['submitted', 'approved'].includes(x.state);
-  return { bonus, live, canBuy: MANAGE && live && (!bonus || MONEY), canOffer: MANAGE && MONEY && live, open: offerOpen(x) };
+  return { bonus, cur, live, canBuy: MANAGE && live && (!bonus || MONEY), canOffer: MANAGE && MONEY && live, open: offerOpen(x) };
 }
 function postStatePill(x) {
   if (x.state === 'used' && x.bonus_cents) return pill(`✓ Purchased ${formatMoney(x.bonus_cents, x.currency)}`, 'pos');
@@ -4996,7 +5094,7 @@ function postStatePill(x) {
 function postButtons(x) {
   const m = postMoney(x);
   return [
-    m.canBuy && m.bonus ? btn(`Buy ${money(m.bonus)}`, 'content-decide', { id: x.id, k: 'use' }, 'primary', { confirm: true }) : '',
+    m.canBuy && m.bonus ? btn(`Buy ${money(m.bonus, m.cur)}`, 'content-decide', { id: x.id, k: 'use' }, 'primary', { confirm: true }) : '',
     m.canOffer ? btn(m.open ? 'Change offer' : 'Offer', 'content-offer-open', { id: x.id }, 'ghost') : '',
   ].join('');
 }
@@ -5030,9 +5128,8 @@ async function ensureContentStats() {
   } catch { /* numbers are extra; the posts are the point */ }
 }
 function contentCard() {
-  const d = S.d; const p = prog();
+  const d = S.d;
   if (!d.content) return '';
-  const bonus = Number(p.content_bonus_cents || 0);
   // One tile: the post, who sent it, its numbers, where it stands. The
   // caption and the link are in the opened view (Blake 2026-11-23); the tile
   // OPENS the post rather than leaving for a new tab.
@@ -5042,7 +5139,7 @@ function contentCard() {
     return `<article class="af-ctile" role="listitem">${postMedia(x)}
       <div class="af-ctile-txt"><div class="af-ctile-who">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<span class="af-ctile-name">${esc(postHandle(a) || a?.display_name || '—')}</span></div>
       <div class="af-ctile-nums af-mono">${nums ? esc(nums) : '&nbsp;'}</div>
-      <div class="af-ctile-foot">${postStatePill(x)}<span class="af-muted">${fmtDate(x.submitted_at)}</span></div>
+      <div class="af-ctile-foot">${postStatePill(x)}<span class="af-muted">${fmtDate(x.submitted_at)}</span></div>${progTag(x.program_id) ? `<div class="af-ctile-prog">${progTag(x.program_id)}</div>` : ''}
       ${(() => { const b = postButtons(x); return b ? `<div class="af-ctile-acts">${b}</div>` : ''; })()}</div></article>`;
   };
   const counts = Object.fromEntries(CONTENT_FILTERS.map(([k, , states]) => [k, states ? d.content.filter((x) => states.includes(x.state)).length : d.content.length]));
@@ -5057,9 +5154,17 @@ function contentCard() {
   const sortSel = `<select class="bcn-field af-content-sort" id="contentSort" aria-label="Sort posts">${POST_SORTS.map(([k, l]) => `<option value="${k}"${k === sortK ? ' selected' : ''}>Sort: ${esc(l)}</option>`).join('')}</select>`;
   const view = S.contentView || readContentView();
   const viewTog = `<div class="af-view-toggle" role="group" aria-label="View">${[['tiles', 'Tiles'], ['list', 'List']].map(([v, label]) => `<button type="button" class="bcn-btn${view === v ? ' bcn-btn--primary' : ' bcn-btn--ghost'}" data-act="content-view" data-v="${v}" aria-pressed="${view === v}">${label}</button>`).join('')}</div>`;
-  // Paying the bonus is a money decision: only payout approvers.
+  // Paying the bonus is a money decision: only payout approvers. Each post
+  // pays its own program's bonus, so ticks across programs that pay
+  // differently show what they add up to.
+  const ticked = list.filter((x) => qsel('content').has(x.id));
+  const buys = (ticked.length ? ticked : list).filter((x) => postMoney(x).live).map(postMoney);
+  const bonus = buys.reduce((n, m) => n + m.bonus, 0);
   const canUse = MANAGE && (!bonus || MONEY);
-  const payLabel = bonus ? `Buy ${money(bonus)} each` : 'Mark as used';
+  const byCur = {}; for (const m of buys) if (m.bonus) byCur[m.cur] = (byCur[m.cur] || 0) + m.bonus;
+  const payLabel = !bonus ? 'Mark as used'
+    : new Set(buys.map((m) => `${m.bonus} ${m.cur}`)).size === 1 ? `Buy ${money(buys[0].bonus, buys[0].cur)} each`
+      : `Buy ${num(buys.length)} for ${Object.entries(byCur).map(([c, n]) => money(n, c)).join(' + ')}`;
   // The same rule as one post's own buttons: on a list of declined posts the
   // only thing the server will do is keep them, and a bought post is final.
   const acts = !MANAGE ? [] : [
@@ -5071,6 +5176,7 @@ function contentCard() {
   const cols = [
     { h: 'Post', f: (x) => `<span class="af-ctile af-ctile--row">${postMedia(x)}</span>` },
     { h: 'Creator', left: true, f: (x) => { const a = postWho(x); return `<span class="af-ctile-who">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<span>${esc(a?.display_name || '—')}${postHandle(a) ? ` <span class="af-muted">${esc(postHandle(a))}</span>` : ''}</span></span>`; } },
+    ...(S.programs.length > 1 ? [{ h: 'Program', left: true, f: (x) => progTag(x.program_id) }] : []),
     { h: 'Views', num: true, f: (x) => { const v = postStats(x).views; return v === null ? '' : esc(compactCount(v)); } },
     { h: 'Eng.', num: true, f: (x) => { const e = postStats(x).eng; return e === null ? '' : `${(e * 100).toFixed(1)}%`; } },
     { h: 'Length', num: true, f: (x) => esc(clockDuration(postStats(x).seconds)) },
@@ -5081,8 +5187,12 @@ function contentCard() {
   const body = view === 'list'
     ? queueTable('content', shareCap(list), cols, acts, emptyText)
     : queue('content', shareCap(list), row, acts, emptyText, { grid: true });
-  const meta = bonus ? `A post you buy earns ${money(bonus)}` : 'No set price for posts';
-  queueMicrotask(() => { ensureContentStats(); ensurePostEmbeds(); });
+  const inView = S.lens === ALL_LENS ? openPrograms() : S.programs.filter((x) => x.id === S.lens);
+  const price = (x) => (Number(x.content_bonus_cents) ? money(x.content_bonus_cents, x.currency || 'USD') : 'no set price');
+  const prices = [...new Set(inView.map(price))];
+  const meta = prices.length > 1 ? inView.map((x) => `${x.name} ${price(x)}`).join(', ')
+    : !prices.length || prices[0] === 'no set price' ? 'No set price for posts' : `A post you buy earns ${prices[0]}`;
+  queueMicrotask(() => { ensureContentStats(); ensurePostEmbeds(); ensureContentUrls(d, shareCap(list)); });
   return surface('Posts from affiliates', [
     `<div class="af-filter-bar">${chips}<span class="af-filter-gap"></span>${sortSel}${viewTog}${info('Affiliates share posts from their own portal. Buy one at the program price, or offer a price for one post: they accept in their portal and it pays with their next payout. Views come from YouTube for YouTube links; other posts have no numbers SILO can read, so they stay blank.')}</div>`,
     body,
@@ -5114,11 +5224,11 @@ function contentOpenBody(x) {
   // kept, a bought one is final, and one still uploading is nobody's
   // decision yet. Offering the rest made the button do nothing.
   const acts = !MANAGE ? '' : [
-    ...(m.canBuy ? [act(m.bonus ? `Buy ${money(m.bonus)}` : 'Mark as used', 'use', 'primary', { confirm: m.bonus > 0 })] : []),
+    ...(m.canBuy ? [act(m.bonus ? `Buy ${money(m.bonus, m.cur)}` : 'Mark as used', 'use', 'primary', { confirm: m.bonus > 0 })] : []),
     ...(['submitted', 'declined'].includes(x.state) ? [act(x.state === 'declined' ? 'Keep after all' : 'Keep', 'approve')] : []),
     ...(m.live ? [act('Not used', 'decline')] : []),
   ].join('');
-  const cur = prog().currency || 'USD';
+  const cur = m.cur;
   // An offer is a payment once accepted, so only payout approvers make one.
   const offerBox = !m.canOffer ? '' : `<div class="af-offer-box" id="offerBox">
       <div class="af-row">${field(m.open ? `Offer sent: ${formatMoney(x.offer_cents, x.offer_currency)}. Change it` : 'Offer a price for this post', `<div class="af-set-unit">${input('offerAmt', `inputmode="decimal" placeholder="350" value="${m.open ? esc(String(Number(x.offer_cents) / minorUnits(x.offer_currency))) : ''}"`)}<span>${esc(cur)}</span></div>`)}
@@ -5129,7 +5239,7 @@ function contentOpenBody(x) {
   const nums = postNumbers(x);
   const st = postStats(x);
   return `${big}
-    <div class="af-ctile-who" style="margin-top:10px;">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<strong>${esc(a?.display_name || '—')}</strong>${postHandle(a) ? `<span class="af-muted">${esc(postHandle(a))}</span>` : ''}${postStatePill(x)}</div>
+    <div class="af-ctile-who" style="margin-top:10px;">${listThumb({ name: a?.display_name, email: a?.contact_email }, affiliatePhotoUrl(a || {}))}<strong>${esc(a?.display_name || '—')}</strong>${postHandle(a) ? `<span class="af-muted">${esc(postHandle(a))}</span>` : ''}${S.programs.length > 1 ? pill(progName(x.program_id)) : ''}${postStatePill(x)}</div>
     <div class="af-muted">${fmtDate(x.submitted_at)}${nums ? ` · <span class="af-mono">${esc(nums)}</span>` : ''}${st.seconds !== null ? ` · ${esc(clockDuration(st.seconds))}` : ''}${x.stats_source === 'youtube_api' && x.stats_at ? ` · from YouTube, ${fmtDate(x.stats_at)}` : ''}</div>
     ${x.caption ? `<p>${esc(x.caption)}</p>` : ''}
     ${offerNote}${offerBox}
@@ -5266,15 +5376,14 @@ $('askForm')?.addEventListener('submit', (ev) => { ev.preventDefault(); askRun()
 // The one store this program sells through: its own pick, else the company's
 // only store. Null means the company has several and the program has not said
 // which, and then nothing is filtered -- a guess would hide real products.
-function programShop() {
-  const p = prog();
+function programShop(p = prog()) {
   const picked = Array.isArray(p?.shop_domains) ? p.shop_domains.filter(Boolean) : [];
   if (picked.length === 1) return picked[0];
   const st = Array.isArray(S.d?.stores) ? S.d.stores : [];
   return picked.length ? null : (st.length === 1 ? st[0] : null);
 }
 // The program store's name for a message, or a plain word when there is none.
-const shopLabel = () => { const sh = programShop(); return sh ? storeName(sh) : 'this program\u2019s store'; };
+const shopLabel = (p) => { const sh = programShop(p); return sh ? storeName(sh) : 'this program\u2019s store'; };
 // Search the PROGRAM STORE'S OWN product list, not the company-wide one.
 // The same product carries a different handle in different stores -- the main
 // store calls 6432 Men's `6432-t-shirt` while the retail stores call it
@@ -5747,7 +5856,7 @@ function renderAffiliates() {
         { h: '', f: (a) => affRowActions(a) },
       ], affShown, affEmpty)
       : (multiProg ? itemList(shownP, personCard, affEmpty, 'grid') : itemList(affShown, affiliateRow, affEmpty, 'grid'))}<div id="affOut"></div>`, multiProg ? `${num(currentP.length)} ${currentP.length === 1 ? 'person' : 'people'} across ${num(S.programs.length)} programs` : `${num(d.affiliates.length - ended.length)} in this program`),
-    MANAGE && S.programs.some((x) => x.status !== 'closed' && needsStore(x)) ? `<div class="bcn-status bcn-status--warn" id="storeNeeded">Add your website on Share to turn on affiliate links.</div>` : '',
+    MANAGE && S.programs.some((x) => x.status !== 'closed' && needsStore(x)) ? `<div class="bcn-status bcn-status--warn" id="storeNeeded">Add your store in Settings to turn on affiliate links.</div>` : '',
     // Product requests live in Records → Products, not People (Blake
     // 2026-11-18: "shouldn't go in people and shouldn't just become giant list").
     more('Products', [seedsCard()]),
@@ -5826,12 +5935,33 @@ async function loadShareSources() {
     failed: [l.error && 'launches', a.error && 'ads'].filter(Boolean) };
 }
 
-function shareItem(kind, srcId, title, sub, img, payload) {
-  const shared = S.d.feed.find((f) => f.kind === kind && f.source_id === String(srcId));
-  const action = !MANAGE ? (shared ? pill('shared', 'pos') : '')
-    : shared ? btn('Stop sharing', 'feed-remove', { id: shared.id })
-    : btn('Share', 'feed-add', { kind, src: srcId, p: JSON.stringify(payload) }, 'primary');
-  return shareRow(img, title, sub, action);
+const shareKey = (kind, src) => `${kind}:${src}`;
+// Every program's row for one shared thing, whatever the switcher shows.
+const sharedRowsOf = (kind, src) => ((WHOLE || S.d).feed || []).filter((f) => f.kind === kind && f.source_id === String(src) && !f.parent_source_id);
+// `allowed` names the programs whose store sells it, when that is known.
+function shareItem(kind, srcId, title, sub, img, payload, allowed = null) {
+  const progs = shareProgs();
+  const has = sharedRowsOf(kind, srcId).filter((f) => progs.some((p) => p.id === f.program_id));
+  const stop = () => btn('Stop sharing', 'feed-remove', { id: has.map((f) => f.id).join(',') });
+  if (progs.length < 2) {
+    const action = !MANAGE ? (has.length ? pill('shared', 'pos') : '')
+      : has.length ? stop()
+      : btn('Share', 'feed-add', { kind, src: srcId, to: progs[0]?.id || '', p: JSON.stringify(payload) }, 'primary');
+    return shareRow(img, title, sub, action);
+  }
+  const key = shareKey(kind, srcId);
+  const free = progs.filter((p) => !has.some((f) => f.program_id === p.id) && (!allowed || allowed.includes(p.id)));
+  const want = S.shareTicks?.[key] || new Set(shareDefault());
+  const chips = progs.map((p) => {
+    if (has.some((f) => f.program_id === p.id)) return `<span class="af-chip-tog is-on af-chip-has">${esc(p.name)} · shared</span>`;
+    if (!MANAGE || !free.includes(p)) return '';
+    const on = want.has(p.id);
+    return `<button type="button" class="af-chip-tog${on ? ' is-on' : ''}" aria-pressed="${on}" data-act="share-tick" data-k="${esc(key)}" data-to="${esc(p.id)}">${on ? '✓ ' : ''}${esc(p.name)}</button>`;
+  }).join('');
+  const action = !MANAGE ? '' : free.length
+    ? btn('Share', 'feed-add', { kind, src: srcId, to: free.filter((p) => want.has(p.id)).map((p) => p.id).join(','), p: JSON.stringify(payload) }, 'primary', { busy: 'Sharing…' })
+    : has.length ? stop() : '';
+  return shareRow(img, title, sub, `<div class="af-chips-tog">${chips}</div>${action}`);
 }
 // Share is one compact list at a time (Blake 2026-11-18: "a lot of massive
 // things everywhere"): a small square picture, the title, one button.
@@ -5852,7 +5982,7 @@ const shareMore = (total) => (!S.shareAll && total > SHARE_CAP ? `<div class="af
 // feed row carrying parent_source_id, so unsharing the launch takes them with
 // it and nothing live is joined into an affiliate's read. A title the
 // affiliate already sees on the launch is not repeated.
-async function shareLaunchProducts(launchId) {
+async function shareLaunchProducts(launchId, pgs) {
   const rows = (S.share?.launchProducts || []).filter((x) => String(x.launch_id) === String(launchId));
   if (!rows.length) return;
   const seen = new Set();
@@ -5861,7 +5991,7 @@ async function shareLaunchProducts(launchId) {
     const title = String(x.product_title || '').trim().slice(0, 200);
     if (!title || seen.has(title.toLowerCase())) continue;
     seen.add(title.toLowerCase());
-    payload.push({ company_entity_id: CO, program_id: S.programId, kind: 'product',
+    for (const pg of pgs) payload.push({ company_entity_id: CO, program_id: pg, kind: 'product',
       source_id: `launch:${launchId}:${title}`.slice(0, 100), parent_source_id: String(launchId), title });
   }
   if (!payload.length) return;
@@ -5869,19 +5999,45 @@ async function shareLaunchProducts(launchId) {
   catch (_) { /* the launch is shared; its product list is not worth failing on */ }
 }
 
+// Already there (an auto-shared launch, another tab) is what was asked for,
+// so one duplicate never fails the other programs. One statement: all or none.
+const addToFeed = async (rows) => must(await db.from('affiliate_feed_items').upsert(rows, { onConflict: 'program_id,kind,source_id', ignoreDuplicates: true }));
+async function stopSharing(ids) {
+  const { data, error } = await db.from('affiliate_feed_items').delete().in('id', ids).eq('company_entity_id', CO).select();
+  if (error) throw error;
+  if (!data?.length) throw new Error('Not removed: your account may no longer manage this program.');
+  // The products shared under a launch go with it; left behind they would
+  // be invisible rows nobody can reach.
+  for (const gone of data) {
+    if (gone?.kind !== 'launch' || !gone.source_id) continue;
+    await db.from('affiliate_feed_items').delete()
+      .eq('company_entity_id', CO).eq('program_id', gone.program_id).eq('parent_source_id', String(gone.source_id));
+  }
+}
+// Whether a program can be given what another already shares: a product page
+// belongs to a store, so two programs on different stores do not swap them.
+function canCopyShare(f, p) {
+  if (f.kind !== 'product') return true;
+  const a = programShop(progOf(f)); const b = programShop(p);
+  return !a || !b || a === b;
+}
+
 async function renderShare() {
-  const p = prog();
   // "Loading" only when something is being read: writing it on every draw
   // would throw away the posts keepEmbeds carries over.
-  if (!S.share || S.share.programId !== p.id) {
+  if (!S.share) {
     $('shareBody').innerHTML = card('Share with affiliates', '<p class="af-muted">Loading…</p>');
-    await loadShareSources(); S.share.programId = p.id;
+    await (S.shareLoading ||= loadShareSources().finally(() => { S.shareLoading = null; }));
+    // Drawn again from the top: the switcher's narrowing ended with the draw
+    // that started this read.
+    if (S.tab === 'share') render();
+    return;
   }
   const sh = S.share; const d = S.d;
   const launches = sh.launches.map((x) => shareItem('launch', x.id, x.title || 'Launch', fmtDate(x.launch_date), cardImage(x.launch_image_url),
     { title: x.title || 'Launch', event_on: x.launch_date, image_url: cardImage(x.launch_image_url), product_path: x.landing_page_url ? pathOf(x.landing_page_url) : null }));
   const products = sh.products.map((x) => shareItem('product', x.shopify_handle, x.product_title, x.product_type || '', cardImage(x.image_url),
-    { title: x.product_title, image_url: cardImage(x.image_url), product_path: `/products/${x.shopify_handle}` }));
+    { title: x.product_title, image_url: cardImage(x.image_url), product_path: `/products/${x.shopify_handle}` }, x.pgs || null));
   const ads = sh.ads.map((x) => shareItem('ad', x.ad_id, x.title || x.ad_name || 'Ad',
     [x.effective_status === 'ACTIVE' ? 'Running now' : x.last_day ? `Ran until ${fmtDate(x.last_day)}` : '', x.body ? String(x.body).slice(0, 90) : ''].filter(Boolean).join(' · '),
     sh.signed[x.image_path] || null,
@@ -5889,9 +6045,18 @@ async function renderShare() {
       product_path: safePath(x.link_path) || (x.link_url ? pathOf(x.link_url) : null), image_path: x.image_path }));
   // A product shared under a launch belongs to that launch's card, not to a
   // card of its own.
-  const childCount = (f) => d.feed.filter((g) => g.parent_source_id && String(g.parent_source_id) === String(f.source_id)).length;
-  const inProgram = (d.affiliates || []).filter((a) => a.status !== 'ended');
-  const sharedAll = d.feed.filter((f) => !f.parent_source_id);
+  const childCount = (f) => d.feed.filter((g) => g.program_id === f.program_id && g.parent_source_id && String(g.parent_source_id) === String(f.source_id)).length;
+  // One row per shared thing, however many programs have it (Blake
+  // 2026-12-28), newest first; the switcher keeps the ones its program has.
+  const progs = shareProgs();
+  const groups = new Map();
+  for (const f of d.feed) {
+    if (f.parent_source_id || !progs.some((p) => p.id === f.program_id)) continue;
+    const k = shareKey(f.kind, f.source_id);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(f);
+  }
+  const sharedAll = [...groups.values()];
   const KIND = { launch: 'Launch', product: 'Product', ad: 'Ad' };
   // A share with nobody named is for the whole program, which is every share
   // made before 2026-11-21. Naming anyone narrows it to those people.
@@ -5900,24 +6065,35 @@ async function renderShare() {
   // because saving replaces the whole audience (review of #1350).
   const audKnown = Array.isArray(d.audience);
   const audOf = (id) => (audKnown ? d.audience.filter((x) => x.feed_item_id === id) : []);
-  const who = (f) => { const n = audOf(f.id).length; return n ? `${num(n)} of ${num(inProgram.length)}` : 'Everyone'; };
+  const inProgram = (f) => (d.affiliates || []).filter((a) => a.program_id === f.program_id && a.status !== 'ended').length;
+  const who = (rows) => rows.map((f) => [f, audOf(f.id).length]).filter(([, n]) => n)
+    .map(([f, n]) => `${progs.length > 1 ? `${progName(f.program_id)}: ` : ''}${num(n)} of ${num(inProgram(f))}`).join(', ') || 'Everyone';
+  // A program's chip adds the thing there or stops it. A product goes only
+  // where the store is the same: another store may not have that page.
+  const shareChips = (f) => {
+    const all = sharedRowsOf(f.kind, f.source_id);
+    return progs.map((p) => {
+      const row = all.find((x) => x.program_id === p.id);
+      if (!MANAGE) return row ? pill(p.name) : '';
+      if (!row && !canCopyShare(f, p)) return '';
+      const n = row ? audOf(row.id).length : 0;
+      return `<button type="button" class="af-chip-tog${row ? ' is-on' : ''}" aria-pressed="${!!row}" data-act="feed-toggle" data-from="${esc(f.id)}" data-to="${esc(p.id)}"${n ? ` data-confirm="1" data-confirmtext="Click again: ${num(n)} named"` : ''}>${row ? '✓' : '+'} ${esc(p.name)}</button>`;
+    }).join('');
+  };
   // A launch's attached products are counted, NOT called products to push
   // (2026-12-11): the rep portal draws no product list under a launch card, so
   // telling a manager that three products were pushed would say reps saw
   // something they never did. They are the launch's own products, which is
   // what the count means; what a rep can post or ask for is a shared product.
-  const sharedRows = sharedAll.map((f) => shareRow(f.image_url, f.title,
-    `${KIND[f.kind] || ''}${f.event_on ? ` · ${fmtDate(f.event_on)}` : ''}${f.kind === 'launch' && childCount(f) ? ` · ${childCount(f)} product(s) in it` : ''} · ${esc(who(f))}`,
-    MANAGE ? `${audKnown ? btn('Who sees it', 'feed-who', { id: f.id }, 'surface') : ''}${btn('Stop sharing', 'feed-remove', { id: f.id })}` : ''));
-  // The store links open is picked from the program's connected Shopify
-  // stores (Blake 2026-11-17), not typed. Typed only with no store connected.
-  const pickable = (Array.isArray(d.stores) ? d.stores : []).filter((x) => !Array.isArray(p.shop_domains) || !p.shop_domains.length || p.shop_domains.includes(x));
-  const curHost = (() => { try { return new URL(storeOf(p) || '').hostname; } catch { return ''; } })();
-  const storeLine = !MANAGE ? '' : pickable.length
-    ? `<div class="af-share-store"><span class="af-muted">Links open on</span><div class="af-chips-tog">${pickable.map((x) => { const on = curHost === x; return `<button type="button" class="af-chip-tog${on ? ' is-on' : ''}" data-act="store-pick" data-store="${esc(x)}" aria-pressed="${on}">${esc(storeName(x))}</button>`; }).join('')}</div>${
-      curHost && !pickable.includes(curHost) ? `<span class="af-muted">Now: ${esc(curHost)}</span>` : ''}${needsStore(p) ? '<span class="bcn-status bcn-status--warn" id="storeNeeded">Pick one to turn on affiliate links.</span>' : ''}</div>`
-    : `<div class="af-share-store"><div class="af-row">${field('Affiliate links open', input('storeUrl', needsStore(p) ? 'placeholder="https://www.yourstore.com"' : `value="${esc(p.store_url || storeOf(p) || '')}"`))}${btn('Save', 'store-save', {}, 'primary')}</div>${
-      needsStore(p) ? '<p class="bcn-status bcn-status--warn" id="storeNeeded">Add it once to turn on affiliate links.</p>' : ''}</div>`;
+  const sharedRows = sharedAll.map((rows) => {
+    const f = rows[0];
+    return shareRow(f.image_url, f.title,
+      `${KIND[f.kind] || ''}${f.event_on ? ` · ${fmtDate(f.event_on)}` : ''}${f.kind === 'launch' && childCount(f) ? ` · ${childCount(f)} product(s) in it` : ''} · ${who(rows)}`,
+      `${progs.length > 1 ? `<div class="af-chips-tog">${shareChips(f)}</div>` : ''}${
+        MANAGE ? `${audKnown ? btn('Who sees it', 'feed-who', { id: f.id }, 'surface') : ''}${progs.length > 1 ? '' : btn('Stop sharing', 'feed-remove', { id: f.id })}` : ''}`);
+  });
+  const off = MANAGE ? shareProgs().filter((p) => shareDefault().includes(p.id) && needsStore(p)) : [];
+  const storeLine = off.length ? `<div class="af-share-store"><span class="bcn-status bcn-status--warn" id="storeNeeded">Affiliate links are off${S.programs.length > 1 ? ` in ${esc(off.map((p) => p.name).join(', '))}` : ''}: no store picked.</span>${btn('Settings', 'pick-program', { id: off[0].id, t: 'program' }, 'surface')}</div>` : '';
   const waiting = (d.content || []).filter((x) => x.state === 'submitted').length;
   const tabs = [
     ['shared', 'Shared', sharedAll.length],
@@ -5936,8 +6112,8 @@ async function renderShare() {
     launches: () => card('Upcoming launches', capped(launches, 'No upcoming launches.')),
     ads: () => card('Recent ads', capped(ads, 'No recent ads with a picture.')),
     products: () => card('Products', `<div class="af-row">${field('Find a product', input('prodQ', `placeholder="Name" value="${esc(sh.q)}"`))}${btn('Search', 'prod-search', {}, 'surface')}</div>${
-      products.length ? capped(products, '') : (sh.q ? empty(sh.otherStore ? `Nothing by that name in ${esc(shopLabel())}.` : 'No products match.') : '<p class="af-muted">Search to pick products.</p>')}${
-      sh.otherStore ? `<p class="af-muted">${num(sh.otherStore)} match in your other stores. This program\u2019s codes are made in ${esc(shopLabel())}, so only what that store sells can be shared here \u2014 and one product can be named differently from store to store.</p>` : ''}`, '', '', shopifyMark('af-head-mark')),
+      products.length ? capped(products, '') : (sh.q ? empty(sh.otherStore ? `Nothing by that name in ${sh.shops}.` : 'No products match.') : '<p class="af-muted">Search to pick products.</p>')}${
+      sh.otherStore ? `<p class="af-muted">${num(sh.otherStore)} match in your other stores. Codes are made in ${esc(sh.shops || '')}, so only what is sold there can be shared here \u2014 and one product can be named differently from store to store.</p>` : ''}`, '', '', shopifyMark('af-head-mark')),
   };
   const html = [
     storeLine,
@@ -6909,7 +7085,7 @@ function firstInviteSteps(d, p) {
   const terms = Boolean(p.terms_markdown || p.terms_file_path);
   return [
     { done: Array.isArray(d.stores) && d.stores.length > 0, text: 'Connect your Shopify store', go: '<a class="bcn-btn" href="../integrations.html">Integrations</a>' },
-    { done: !needsStore(p), text: 'Add your website so affiliate links open your store', go: btn('Share', 'go-tab', { t: 'share' }) },
+    { done: !needsStore(p), text: 'Add your website so affiliate links open your store', go: btn('Setup', 'go-tab', { t: 'program' }) },
     { done: terms, text: 'Add your program terms', go: btn('Setup', 'go-tab', { t: 'program' }) },
     { done: p.status === 'active', text: 'Set the program to active', go: btn('Setup', 'go-tab', { t: 'program' }) },
     { done: d.prospects.length > 0 || d.affiliates.length > 0, text: 'Add your first creator', go: btn('People', 'go-tab', { t: 'prospects' }) },
@@ -7219,7 +7395,7 @@ const A = {
     if ($('tplBody')) S.tplDraft = { subject: val('tplSubject'), body: $('tplBody').value };
     if ($('custTplBody')) S.custTplDraft = { subject: val('custTplSubject'), body: $('custTplBody').value };
     S.commsTab = k;
-    if (fromMenu) render(); else keepFields('outreachBody', renderOutreach);
+    if (fromMenu) render(); else keepFields('outreachBody', render);
     return null;
   },
   'rec-tab': ({ k }) => { S.recTab = k; S.recAll = false; renderRecords(); return null; },
@@ -7311,10 +7487,10 @@ const A = {
   'block-apply': async () => ((S.d?.blocks || []).some((x) => x.active)
     ? applyBlocks('Rules applied.')
     : applyBlocks('No rule is on, so nothing is held. Press Turn on beside each rule you want, then Apply.')),
-  'share-all': () => { S.shareAll = true; renderShare(); return null; },
+  'share-all': () => { S.shareAll = true; render(); return null; },
   // The rest of the stores, on the page beside the ones already chosen.
   'stores-all': () => { S.storesAll = true; keepFields('programBody', () => renderProgram()); return null; },
-  'share-tab': ({ k }) => { S.shareTab = k; S.shareAll = false; renderShare(); return null; },
+  'share-tab': ({ k }) => { S.shareTab = k; S.shareAll = false; render(); return null; },
   'rec-all': () => { S.recAll = true; renderRecords(); return null; },
   'view-set': ({ v }) => { S.view = v === 'list' ? 'list' : 'tiles'; try { localStorage.setItem(VIEW_KEY, S.view); } catch { /* per-viewer convenience only */ } render(); return null; },
   'terms-file-upload': async () => {
@@ -7409,7 +7585,7 @@ const A = {
   'content-offer-open': ({ id }) => { S.contentOpen = id; render(); setTimeout(() => $('offerAmt')?.focus(), 0); return null; },
   'content-offer': async ({ id }) => {
     const x = (S.d.content || []).find((y) => y.id === id);
-    const cur = prog().currency || 'USD';
+    const cur = (progOf(x) || prog()).currency || 'USD';
     const cents = parseMajorToMinor(val('offerAmt'), cur);
     if (!Number.isFinite(cents) || cents === null || cents < 1) throw new Error('Enter the amount to offer.');
     await contentOffer(id, cents);
@@ -7430,25 +7606,26 @@ const A = {
     if (!ok && failed) throw new Error('No payout was approved. Approve them one at a time to see why.');
     return `${num(ok)} payout(s) approved${failed ? `, ${num(failed)} not approved` : ''}.`;
   },
-  'tpl-save': async () => {
+  'tpl-prog': ({ k }) => { S.tplProg = k; S.tplDraft = null; S.custTplDraft = null; render(); return null; },
+  'tpl-save': async ({ pg }) => {
     const { row, errors } = templateRow(val('tplSubject'), $('tplBody').value);
     if (errors.length) throw new Error(errors.join(' '));
-    await updateRows('affiliate_programs', { ...row, changed_by: me.id }, { id: S.programId });
+    await updateRows('affiliate_programs', { ...row, changed_by: me.id }, { id: pg });
     // Saved is saved: the unsaved buffer would otherwise outlive it and win
     // over what the program now holds.
     S.tplDraft = null;
     return 'Template saved. New drafts start from it.';
   },
-  'cust-tpl-save': async () => {
+  'cust-tpl-save': async ({ pg }) => {
     const { row, errors } = customerTemplateRow(val('custTplSubject'), $('custTplBody').value);
     if (errors.length) throw new Error(errors.join(' '));
-    await updateRows('affiliate_programs', { ...row, changed_by: me.id }, { id: S.programId });
+    await updateRows('affiliate_programs', { ...row, changed_by: me.id }, { id: pg });
     S.custTplDraft = null;
     return 'Customer template saved. Drafts from Your Customers start from it.';
   },
   // Waiting drafts re-filled from the saved template; approved ones are left alone.
-  'tpl-redraft': async () => {
-    const drafts = S.d.drafts.filter((x) => x.state === 'draft' && S.d.prospectById[x.prospect_id]);
+  'tpl-redraft': async ({ pg }) => {
+    const drafts = S.d.drafts.filter((x) => x.program_id === pg && x.state === 'draft' && S.d.prospectById[x.prospect_id]);
     let n = 0;
     for (const x of drafts) {
       // By SOURCE, not by which Redraft button was pressed: a mixed queue
@@ -7525,13 +7702,13 @@ const A = {
     return `${num(built)} draft payout(s) built${failed ? `, ${num(failed)} not built` : ''}. They need approval.`;
   },
   'q-seeds': async () => {
-    const ids = (S.d.seeds || []).filter((x) => x.state === 'requested').map((x) => x.id);
+    const ids = (S.d.seeds || []).filter((x) => x.state === 'requested' && inLens(x)).map((x) => x.id);
     if (!ids.length) return 'Nothing to approve.';
     return seedDecide(ids, true);
   },
   'seed-decide': async ({ id, ok }) => seedDecide([id], ok === '1'),
   'seed-make': async () => {
-    const ids = (S.d.seeds || []).filter((x) => x.state === 'approved').map((x) => x.id).slice(0, 25);
+    const ids = (S.d.seeds || []).filter((x) => x.state === 'approved' && inLens(x)).map((x) => x.id).slice(0, 25);
     if (!ids.length) return 'Nothing is waiting.';
     return shopifyCodesMessage((await invoke('affiliate-invite', { action: 'create_shopify_codes', seed_ids: ids }))?.results || []);
   },
@@ -7549,9 +7726,10 @@ const A = {
     return on === '1' ? 'Payouts go out every Friday.' : 'Each payout waits for approval again.';
   },
   // From the all-programs view into one program, on the tab asked for.
-  // A program picked inside a tab is the one the header shows too: one
-  // answer to "which program am I in".
-  'pick-prog': async ({ id }) => { syncLens(id); await setProgram(id); return null; },
+  // Settings' own picker. With the header on All programs it stays there:
+  // editing one program's settings must not hide the others on every other
+  // tab (Blake 2026-12-28). A header already on one program follows.
+  'pick-prog': async ({ id }) => { if (S.lens !== ALL_LENS) syncLens(id); await setProgram(id); return null; },
   // Discovery's filter row and sortable headers. The first press on a number
   // sorts biggest first, on a word A to Z; pressing it again flips it.
   'd-filter': ({ key, v }) => {
@@ -7578,7 +7756,7 @@ const A = {
     render(); return null;
   },
   'pick-program': async ({ id, t }) => {
-    await flushProgramSave(); syncLens(id); S.programId = id; S.creating = false; S.shareAll = false; S.affTool = null; S.lookup = null; S.tplDraft = null; S.custTplDraft = null; if (t) S.tab = PANEL_OF[t] || t;
+    await flushProgramSave(); if (t !== 'program' || S.lens !== ALL_LENS) syncLens(id); S.programId = id; S.creating = false; S.shareAll = false; S.affTool = null; S.lookup = null; S.tplDraft = null; S.custTplDraft = null; if (t) S.tab = PANEL_OF[t] || t;
     await loadProgramData(); render(); return null;
   },
   'go-tab': async ({ t, k }) => { if (PLACE_HOME[PANEL_OF[t] || t] && !PLACE_HOME[S.tab]) S.placeFrom = S.tab; if (k) { S.recTab = k; S.recAll = false; } peopleSubFor(t); await goTab(PANEL_OF[t] || t); S.creating = false; render(); workflowFocusTab(t); },
@@ -8252,7 +8430,7 @@ const A = {
   'lane-skip': ({ k }) => {
     (S.laneSkip ||= new Set()).add(k);
     S.laneAt = null;
-    keepFields('outreachBody', renderOutreach);
+    keepFields('outreachBody', render);
     return null;
   },
   // "Not a fit" on a message card: the person is archived and the message is
@@ -8273,7 +8451,7 @@ const A = {
     S.laneAt = null;
     return 'Closed, and they are out of the line.';
   },
-  'send-filter': ({ k }) => { S.sendFilter = ['email', 'dm'].includes(k) ? k : 'all'; keepFields('outreachBody', renderOutreach); return null; },
+  'send-filter': ({ k }) => { S.sendFilter = ['email', 'dm'].includes(k) ? k : 'all'; keepFields('outreachBody', render); return null; },
   // Opening the menu re-renders the page, so what is typed in the template is
   // buffered first -- the same stance the chips take. Without it, opening the
   // menu to reach the Queue would wipe an unsaved template.
@@ -8319,8 +8497,9 @@ const A = {
     // refuses to approve (the recipient asked not to be contacted) is named
     // rather than failing the whole press.
     const rows = email.map((id) => S.d.drafts.find((r) => r.id === id)).filter(Boolean);
-    const { moved, refused } = await moveDrafts(rows, { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() }, 'draft');
-    const done = moved.map((r) => r.id);
+    const { moved, refused } = await moveDrafts(rows.filter((x) => x.state === 'draft'), { state: 'approved', approved_by: me.id, approved_at: new Date().toISOString() }, 'draft');
+    // One already queued to send is ready as it is.
+    const done = [...rows.filter((x) => x.state === 'approved'), ...moved].map((r) => r.id);
     for (const x of S.d.drafts) if (done.includes(x.id)) x.state = 'approved';
     qsel('msgs').clear();
     const m = done.length ? await A['outreach-export']({ only: done }) : 'Nothing was exported.';
@@ -8328,10 +8507,13 @@ const A = {
     return `${m}${gone > 0 ? ` ${num(gone)} were no longer drafts and were left out.` : ''}${refused.length ? ` ${num(refused.length)} could not be approved: ${refused[0].why}` : ''}${email.length < ids.length ? ` ${num(ids.length - email.length)} with no email stay for DM.` : ''}`;
   },
   'outreach-export': async ({ only } = {}) => {
-    const picks = S.d.drafts.filter((x) => x.state === 'approved' && !isDm(x) && (!only || only.includes(x.id))).slice(0, 200);
+    const picks = S.d.drafts.filter((x) => x.state === 'approved' && !isDm(x) && (only ? only.includes(x.id) : inLens(x))).slice(0, 200);
     if (!picks.length) return 'Nothing to export: messages with no email are sent by DM.';
+    // A batch and its file belong to one program, so a mixed pick makes one
+    // of each per program.
     const now = new Date().toISOString();
-    const batch = must(await db.from('affiliate_outreach_batches').insert({ company_entity_id: CO, program_id: S.programId, channel: 'email', row_count: 0, exported_at: now, exported_by: me.id, created_by: me.id }).select('id').single());
+    const pgs = [...new Set(picks.map((x) => x.program_id))];
+    const refused = []; let n = 0; let missing = 0; let files = 0;
     // The drafts MOVE FIRST, and only the ones that moved are exported. The
     // database is what knows who may be contacted -- it refuses to export a
     // message to anyone added to the do-not-contact list since approval -- so
@@ -8343,14 +8525,20 @@ const A = {
     // links in the file someone may already have sent.
     // The page's own copy of the rows is left alone: the database decided,
     // and the reload after the action is what the screen follows.
-    const { moved: drafts, refused } = await moveDrafts(picks, { state: 'exported', batch_id: batch.id, exported_at: now }, 'approved');
-    const left = refused.length ? ` ${num(refused.length)} left out: ${refused[0].why}` : '';
-    if (!drafts.length) {
-      await db.from('affiliate_outreach_batches').delete().eq('id', batch.id).eq('company_entity_id', CO);
-      return `Nothing was exported.${left}`;
+    for (const pg of pgs) {
+      const batch = must(await db.from('affiliate_outreach_batches').insert({ company_entity_id: CO, program_id: pg, channel: 'email', row_count: 0, exported_at: now, exported_by: me.id, created_by: me.id }).select('id').single());
+      const out = await moveDrafts(picks.filter((x) => x.program_id === pg), { state: 'exported', batch_id: batch.id, exported_at: now }, 'approved');
+      refused.push(...out.refused);
+      if (!out.moved.length) {
+        await db.from('affiliate_outreach_batches').delete().eq('id', batch.id).eq('company_entity_id', CO);
+        continue;
+      }
+      missing += await deliverBatch(batch.id, out.moved, now, pg);
+      n += out.moved.length; files += 1;
     }
-    const missing = await deliverBatch(batch.id, drafts, now);
-    return `Exported ${drafts.length}.${left} ${missing ? `${missing} have no personal link; the file says why.` : ''} Send them, then mark each one sent.`;
+    const left = refused.length ? ` ${num(refused.length)} left out: ${refused[0].why}` : '';
+    if (!n) return `Nothing was exported.${left}`;
+    return `Exported ${n}${files > 1 ? ` in ${num(files)} files, one per program` : ''}.${left} ${missing ? `${missing} have no personal link; the file says why.` : ''} Send them, then mark each one sent.`;
   },
   // A batch the browser claimed but never delivered -- the tab was closed or
   // refreshed between the claim and the download -- is finished from Records.
@@ -8361,7 +8549,7 @@ const A = {
     const b = (S.d.batches || []).find((x) => x.id === id);
     const rows = S.d.drafts.filter((x) => x.batch_id === id && x.state === 'exported');
     if (!rows.length) return 'Nothing is waiting in that batch.';
-    const missing = await deliverBatch(id, rows, b?.exported_at || new Date().toISOString());
+    const missing = await deliverBatch(id, rows, b?.exported_at || new Date().toISOString(), b?.program_id || rows[0].program_id);
     return `Downloaded ${rows.length}.${missing ? ` ${missing} have no personal link; the file says why.` : ''} Send them, then mark each one sent.`;
   },
   // View as rep (Blake 2026-11-24): their own portal, read-only, in a new
@@ -8403,7 +8591,18 @@ const A = {
   'am-pick-none': () => { S.amSel.clear(); render(); return null; },
   // Active only: a paused affiliate's code does not work, so they are not
   // ticked for them (Blake 2026-12-14), though they can be ticked by hand.
-  'am-pick-active': () => { for (const a of amPeople()) if (a.status === 'active') S.amSel.add(a.id); render(); return null; },
+  'am-pick-active': () => {
+    // Somebody active in two programs is ticked once: one message, one email.
+    const have = new Set(amPeople().filter((a) => S.amSel.has(a.id)).map((a) => amAddress(a).email).filter(Boolean));
+    for (const a of amPeople()) {
+      if (a.status !== 'active' || S.amSel.has(a.id)) continue;
+      const to = amAddress(a).email;
+      if (to && have.has(to)) continue;
+      if (to) have.add(to);
+      S.amSel.add(a.id);
+    }
+    render(); return null;
+  },
   'am-compose': () => { S.amCompose = true; S.amDraft = S.amDraft || { subject: '', body: '' }; render(); $('amSubject')?.focus(); return null; },
   'am-cancel': () => { S.amCompose = false; S.amDraft = null; render(); return null; },
   'am-field': ({ k }) => {
@@ -8417,10 +8616,13 @@ const A = {
   'am-tpl-save': async () => {
     const dr = S.amDraft || {};
     if (!String(dr.subject || '').trim() || !String(dr.body || '').trim()) throw new Error('Write a subject and a message first.');
-    const p = prog();
-    if (!p) throw new Error('Pick a program first.');
-    must(await db.from('affiliate_message_templates').insert({ company_entity_id: CO, program_id: p.id, subject: dr.subject.trim(), body: dr.body, created_by: me.id }));
-    S.d.affTemplates = [{ id: 'new', subject: dr.subject.trim(), body: dr.body }, ...(S.d.affTemplates || [])];
+    // Kept for each program it was written to.
+    const pgs = [...new Set((S.d.affiliates || []).filter((a) => S.amSel?.has(a.id)).map((a) => a.program_id))];
+    if (!pgs.length && prog()) pgs.push(prog().id);
+    if (!pgs.length) throw new Error('Pick a program first.');
+    const saved = pgs.map((pg) => ({ company_entity_id: CO, program_id: pg, subject: dr.subject.trim(), body: dr.body, created_by: me.id }));
+    must(await db.from('affiliate_message_templates').insert(saved));
+    S.d.affTemplates = [...saved.map((x) => ({ ...x, id: `new-${x.program_id}` })), ...(S.d.affTemplates || [])];
     setStatus('Saved. It is under Saved messages next time.', 'pos', 4000);
     render();
     return null;
@@ -8433,7 +8635,7 @@ const A = {
     if (!canMail(S.sender)) throw new Error('Connect your mailbox first.');
     // Rows already waiting are sent or discarded first: a second press must
     // never queue the same people twice.
-    const waiting = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id).length;
+    const waiting = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id && inLens(m)).length;
     if (waiting) throw new Error(`${num(waiting)} from an earlier send are still waiting: send or discard them first.`);
     const conn = amFrom();
     const group = amUuid();
@@ -8455,7 +8657,7 @@ const A = {
     return amRunQueue(rows.map((r) => r.id), conn);
   },
   'am-rest': async () => {
-    const ids = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id).map((m) => m.id).reverse();
+    const ids = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id && inLens(m)).map((m) => m.id).reverse();
     if (!ids.length) return 'Nothing is waiting.';
     if (!canMail(S.sender)) throw new Error('Connect your mailbox first.');
     const many = (S.sender?.senders || []).length > 1;
@@ -8465,18 +8667,15 @@ const A = {
   },
   'am-stop': () => { if (S.amRun) S.amRun.stop = true; return null; },
   'am-discard': async () => {
-    const ids = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id).map((m) => m.id);
+    const ids = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id && inLens(m)).map((m) => m.id);
     for (let i = 0; i < ids.length; i += 200) must(await db.from('affiliate_messages').delete().in('id', ids.slice(i, i + 200)).eq('company_entity_id', CO));
     return `Discarded ${num(ids.length)}. Nothing was sent to them.`;
   },
   // From People: the picked affiliates, on Outreach, with the message open.
-  // One program at a time, because a message's code and link are a program's.
+  // Any mix of programs: each email carries its own person's code and link.
   'aff-email': async () => {
     const picked = (S.d.affiliates || []).filter((a) => S.affSel.has(a.id) && a.status !== 'terminated');
-    const progs = [...new Set(picked.map((a) => a.program_id))];
     if (!picked.length) throw new Error('Pick the affiliates to email first.');
-    if (progs.length > 1) throw new Error('Pick affiliates from one program at a time: each email carries that program’s code and link.');
-    S.programId = progs[0];
     S.amSel = new Set(picked.map((a) => a.id));
     S.amCompose = true; S.amDraft = S.amDraft || { subject: '', body: '' };
     S.commsTab = 'affiliates';
@@ -8671,19 +8870,41 @@ const A = {
     S.affTool = null;
     return `Code added. Orders using it are credited overnight.${live ? await tellCodes(aff) : ''}`;
   },
-  'feed-add': async ({ kind, src, p }) => {
+  'feed-add': async ({ kind, src, p, to }) => {
     const x = JSON.parse(p || '{}');
+    const pgs = String(to || '').split(',').filter((id) => S.programs.some((y) => y.id === id));
+    if (!pgs.length) throw new Error('Tick at least one program.');
     // An ad's picture is private to the company; sharing copies exactly that
     // file to the public feed bucket, at the same path, so affiliates see it.
     if (x.image_path) x.image_url = await publishAdImage(x.image_path);
-    must(await db.from('affiliate_feed_items').insert({ company_entity_id: CO, program_id: S.programId, kind, source_id: String(src),
-      title: String(x.title || '').slice(0, 200), note: x.note || null, image_url: x.image_url || null, product_path: x.product_path || null, event_on: x.event_on || null }));
+    await addToFeed(pgs.map((pg) => ({ company_entity_id: CO, program_id: pg, kind, source_id: String(src),
+      title: String(x.title || '').slice(0, 200), note: x.note || null, image_url: x.image_url || null, product_path: x.product_path || null, event_on: x.event_on || null })));
     // A launch carries what it asks affiliates to push. Best effort: the
     // launch is shared either way, and a product list can be attached later
     // by sharing it again.
-    if (kind === 'launch') await shareLaunchProducts(String(src));
-    return 'Shared. It shows in your affiliates\' portal now.';
+    if (kind === 'launch') await shareLaunchProducts(String(src), pgs);
+    if (S.shareTicks) delete S.shareTicks[shareKey(kind, src)];
+    return S.programs.length > 1 ? `${x.title || 'It'} shared with ${pgs.map(progName).join(', ')}.` : 'Shared. It shows in your affiliates\' portal now.';
   },
+  'share-tick': ({ k, to }) => {
+    const t = ((S.shareTicks ||= {})[k] ||= new Set(shareDefault()));
+    if (t.has(to)) t.delete(to); else t.add(to);
+    keepFields('shareBody', render); return null;
+  },
+  // One program's chip on something already shared: stop it there, or put the
+  // same thing, as it was shared, in that program too.
+  'feed-toggle': async ({ from, to }) => {
+    const f = (S.d.feed || []).find((x) => x.id === from);
+    if (!f) throw new Error('That is no longer shared. Reload the page.');
+    const row = sharedRowsOf(f.kind, f.source_id).find((x) => x.program_id === to);
+    if (row) { await stopSharing([row.id]); return `${f.title} is no longer shared with ${progName(to)}.`; }
+    const copy = (x) => ({ company_entity_id: CO, program_id: to, kind: x.kind, source_id: x.source_id, title: x.title,
+      note: x.note || null, image_url: x.image_url || null, product_path: x.product_path || null, event_on: x.event_on || null });
+    await addToFeed([copy(f), ...(f.kind !== 'launch' ? [] : S.d.feed.filter((x) => x.program_id === f.program_id && x.parent_source_id && String(x.parent_source_id) === String(f.source_id))
+      .map((x) => ({ ...copy(x), parent_source_id: x.parent_source_id })))]);
+    return `${f.title} shared with ${progName(to)}.`;
+  },
+  'share-open': async ({ k }) => { S.shareTab = k; S.contentFilter = 'new'; S.shareAll = false; await goTab('share'); render(); window.scrollTo({ top: 0 }); return null; },
   'feed-who': ({ id }) => { S.feedWho = id; renderDialog(); return null; },
   // Nobody ticked is not an empty audience, it is no audience: the share goes
   // back to the whole program. So the rows are replaced, never merged.
@@ -8697,33 +8918,37 @@ const A = {
     // is still a named recipient -- keeps their row instead of being dropped
     // by a list that did not include them (review cycle 2 of #1350).
     const boxes = [...document.querySelectorAll('#afDialogBody .af-who')];
-    const want = boxes.filter((x) => x.checked).map((x) => x.value);
-    const r = await db.rpc('affiliate_feed_set_audience', { p_item: id, p_affiliates: want, p_scope: boxes.map((x) => x.value) });
-    if (r.error) throw r.error;
+    const items = [...new Set(boxes.map((x) => x.dataset.item))];
+    // Each program's list is its own save; one nobody touched is left alone.
+    const todo = items.length > 1 ? items.filter((it) => boxes.some((x) => x.dataset.item === it && x.checked !== x.defaultChecked)) : [id];
+    if (!todo.length) { S.feedWho = null; return 'Nothing changed.'; }
+    const said = [];
+    for (const it of todo) {
+      const mine = boxes.filter((x) => x.dataset.item === it);
+      const want = mine.filter((x) => x.checked).map((x) => x.value);
+      const pg = progName(S.d.feed.find((x) => x.id === it)?.program_id);
+      const r = await db.rpc('affiliate_feed_set_audience', { p_item: it, p_affiliates: want, p_scope: mine.map((x) => x.value) });
+      if (r.error) {
+        if (!said.length) throw r.error;
+        S.feedWho = null; await reload();
+        throw new Error(`${said.join(' ')} ${pg} was not changed: ${friendly(r.error)}`);
+      }
+      const n = Number(r.data?.named ?? want.length);
+      said.push(items.length > 1 ? `${pg}: ${n ? `${num(n)} creator(s)` : 'everyone'}.` : n ? `Shared with ${num(n)} creator(s).` : 'Shared with everyone in this program.');
+    }
     S.feedWho = null;
     await reload();
-    const n = Number(r.data?.named ?? want.length);
-    return n ? `Shared with ${num(n)} creator(s).` : 'Shared with everyone in this program.';
+    return said.join(' ');
   },
-  'feed-remove': async ({ id }) => {
-    const { data, error } = await db.from('affiliate_feed_items').delete().eq('id', id).select();
-    if (error) throw error;
-    if (!data?.length) throw new Error('Not removed: your account may no longer manage this program.');
-    // The products shared under a launch go with it; left behind they would
-    // be invisible rows nobody can reach.
-    const gone = data[0];
-    if (gone?.kind === 'launch' && gone.source_id) {
-      await db.from('affiliate_feed_items').delete()
-        .eq('company_entity_id', CO).eq('program_id', gone.program_id).eq('parent_source_id', String(gone.source_id));
-    }
-    return 'No longer shared.';
-  },
-  'store-pick': async ({ store }) => {
+  'feed-remove': async ({ id }) => { await stopSharing(String(id).split(',')); return 'No longer shared.'; },
+  'store-pick': async ({ shop: store }) => {
+    await flushProgramSave();
     if (!(S.d.stores || []).includes(store)) throw new Error('Pick one of your connected stores.');
     await updateRows('affiliate_programs', { store_url: `https://${store}`, changed_by: me.id }, { id: S.programId });
     return `Affiliate links open ${storeName(store)}.`;
   },
   'store-save': async () => {
+    await flushProgramSave();
     const v = val('storeUrl').toLowerCase().replace(/\/+$/, '');
     if (v && !/^https:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(v)) throw new Error('Use your store address only, like https://yourstore.com');
     await updateRows('affiliate_programs', { store_url: v || null, changed_by: me.id }, { id: S.programId });
@@ -8733,33 +8958,41 @@ const A = {
     const q = val('prodQ');
     S.share.q = q;
     S.share.otherStore = 0;
-    if (!q) { S.share.products = []; renderShare(); return; }
+    if (!q) { S.share.products = []; render(); return; }
     const like = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
-    // What this program's own store sells, so every result carries a handle a
-    // code can be made against (Blake 2026-11-20).
-    const shop = programShop();
-    const mine = shop ? await storeProducts(shop, like) : null;
-    if (mine) {
-      S.share.products = await withProductImages(mine.slice(0, 30));
-      // An empty list reads as a failed search unless it says where the
-      // company's other matches are.
-      if (!mine.length) {
-        const { data } = await db.from('products_master').select('shopify_handle')
-          .eq('company_entity_id', CO).ilike('product_title', like).not('shopify_handle', 'is', null).limit(120);
-        S.share.otherStore = new Set((data || []).map((x) => x.shopify_handle)).size;
-      }
-      renderShare();
-      return;
+    // What each program's own store sells, so every result carries a handle a
+    // code can be made against (Blake 2026-11-20). Programs on the same store
+    // are one read; a result is offered only to the programs whose store has it.
+    const progs = shareProgs().filter((p) => shareDefault().includes(p.id));
+    const byShop = new Map(); const loose = [];
+    for (const p of progs) { const sh = programShop(p); if (sh) byShop.set(sh, [...(byShop.get(sh) || []), p.id]); else loose.push(p.id); }
+    const found = new Map(); const read = [];
+    const put = (x, pgs) => { const had = found.get(x.shopify_handle); if (had) had.pgs = [...new Set([...had.pgs, ...pgs])]; else found.set(x.shopify_handle, { ...x, pgs: [...pgs] }); };
+    for (const [shop, pgs] of byShop) {
+      const mine = await storeProducts(shop, like);
+      if (!mine) { loose.push(...pgs); continue; }
+      read.push(shop);
+      for (const x of await withProductImages(mine.slice(0, 30))) put(x, pgs);
     }
     // No store picked, or its list is unreadable or not synced yet: fall back
     // to the company-wide list, as before.
-    const { data, error } = await db.from('products_master').select('product_title, product_type, image_url, shopify_handle')
-      .eq('company_entity_id', CO).ilike('product_title', like).not('shopify_handle', 'is', null).limit(120);
-    if (error) throw error;
-    const seen = new Set();
-    const found = (data || []).filter((x) => /^[A-Za-z0-9_.-]+$/.test(x.shopify_handle || '') && !seen.has(x.shopify_handle) && seen.add(x.shopify_handle));
-    S.share.products = found.slice(0, 30);
-    renderShare();
+    const wide = async (cols) => {
+      const { data, error } = await db.from('products_master').select(cols)
+        .eq('company_entity_id', CO).ilike('product_title', like).not('shopify_handle', 'is', null).limit(120);
+      if (error) throw error;
+      return data || [];
+    };
+    if (loose.length) {
+      const seen = new Set();
+      for (const x of (await wide('product_title, product_type, image_url, shopify_handle')).filter((y) => /^[A-Za-z0-9_.-]+$/.test(y.shopify_handle || '') && !seen.has(y.shopify_handle) && seen.add(y.shopify_handle)).slice(0, 30)) put(x, loose);
+    } else if (!found.size) {
+      // An empty list reads as a failed search unless it says where the
+      // company's other matches are.
+      S.share.shops = read.map(storeName).join(', ');
+      S.share.otherStore = new Set((await wide('shopify_handle')).map((x) => x.shopify_handle)).size;
+    }
+    S.share.products = [...found.values()];
+    render();
   },
   'copy-send-prompt': async () => {
     try { await navigator.clipboard.writeText(SEND_PROMPT); } catch { setStatus(SEND_PROMPT, 'info'); return null; }
@@ -9291,13 +9524,20 @@ $('afDialog')?.addEventListener('close', () => { if (S.dlgKey) { closeDialogStat
 $('afDialog')?.addEventListener('click', (ev) => { if (ev.target === $('afDialog')) $('afDialog').close(); });
 async function setProgram(id) { await flushProgramSave(); S.programId = id; S.creating = false; S.shareAll = false; S.affTool = null; S.lookup = null; S.tplDraft = null; S.custTplDraft = null; await loadProgramData(); render(); }
 // The header switcher changes what the page SHOWS. A program picked there is
-// also the one Share and Settings open on; "All programs" leaves them on the
-// program they last showed, with their own picker.
+// also the one Settings opens on; "All programs" leaves it on the program it
+// last showed, with its own picker.
 function syncLens(id) {
+  resetShare();
   S.lens = id && id !== ALL && S.programs.some((x) => x.id === id) ? id : ALL_LENS;
   const sel = $('programSel'); if (sel) sel.value = S.lens;
 }
+// What was ticked or searched on Share belongs to the programs it was done for.
+function resetShare() {
+  S.shareTicks = {};
+  if (S.share) Object.assign(S.share, { products: [], q: '', otherStore: 0 });
+}
 async function setLens(v) {
+  resetShare(); S.tplDraft = null; S.custTplDraft = null;
   S.lens = v || ALL_LENS; S.person = null; S.kept = new Set(); S.pressed = null; S.dmCopied = new Set();
   if (S.lens !== ALL_LENS && S.lens !== S.programId) {
     if (companyScope()) S.programId = S.lens;
