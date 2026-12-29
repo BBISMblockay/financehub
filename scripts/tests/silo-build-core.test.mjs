@@ -243,6 +243,42 @@ test('a full message reads as words, with its signature and earlier replies apar
   assert.deepEqual(C.splitMessage('Thanks!'), { body: 'Thanks!', signature: '', earlier: '' });
 });
 
+test('who sent a row comes from the source\'s own sender field, whatever the column is called', () => {
+  const who = (field, value) => C.rowSender({ X: value }, [{ name: 'X', field }]);
+  assert.deepEqual(who('messages.0.sender', 'Jo Reed <Jo@Shop.co>'), { address: 'jo@shop.co', name: 'Jo Reed' });
+  assert.deepEqual(who('from.email', 'jo@shop.co'), { address: 'jo@shop.co', name: '' });
+  for (const [f, v] of [['to', 'pat@vendor.co'], ['subject', 'pat@vendor.co'], ['snippet', 'pat@vendor.co'], ['from', 'Jo Reed'], ['from', 'Ask pat@vendor.co about it'], [undefined, 'jo@shop.co']]) assert.equal(who(f, v), null, f + ' ' + v);
+  assert.equal(C.rowSender({ From: 'pat@vendor.co', By: 'jo@shop.co' }, [{ name: 'From', field: 'to' }, { name: 'By', field: 'sender' }]).address, 'jo@shop.co');
+});
+
+test('an unmarked signature folds only when it is the sender\'s own; a request or someone else\'s details never do', () => {
+  const ask = 'Please send the list by Friday, including\nany orders still open.', me = 'Jo Reed\njo@shop.co\n555 010 9999 (cell)';
+  const jo = { address: 'jo@shop.co', name: 'Jo Reed' }, bare = { address: 'jo.reed@shop.co', name: '' };
+  const cut = (t, who = jo) => { const m = C.splitMessage(t, who); return [m.body, m.signature]; };
+  assert.deepEqual(cut(ask + '\n' + me), [ask, me]);
+  assert.deepEqual(cut(ask + '\n\n' + me + '\n\nOn Mon, Dec 28, 2026 at 9:00 AM Pat wrote:\n> old'), [ask, me]);
+  const wide = 'Jo Reed\nHead of Buying\nwww.shop.co\njo.reed@shop.co';
+  assert.deepEqual(cut(ask + '\n' + wide, bare), [ask, wide], 'the address spells the name');
+  assert.deepEqual(cut('One more thing.\nCall Jo\ncjo@shop.co', { address: 'cjo@shop.co', name: 'Chris Jo' }), ['One more thing.\nCall Jo', 'cjo@shop.co'], 'an initial and a surname prove no name');
+  assert.deepEqual(cut('One more thing.\nCall Jo\ncalljo@shop.co', { address: 'calljo@shop.co', name: 'Cal Ljo Reed' }), ['One more thing.\nCall Jo', 'calljo@shop.co'], 'the given name is the one that counts');
+  for (const [t, who] of [
+    [ask + '\n' + me, null],
+    ['Please call the vendor.\nPat Lee\npat@vendor.co\n555 010 1111'],
+    ['Please call the vendor.\nPat Lee\npat@vendor.co\njo@shop.co'],
+    ['Add us both to the list.\nJo Reed\njo@shop.co\npat@vendor.co'],
+    ['Send the invoice to:\n' + me],
+    ['Please send the invoice to jo@shop.co'],
+    ['Please ring the site lead.\nJo Reed\n555 010 9999'],
+    [me], ['\n' + me],
+    ['Use my email and the link below.\njo@shop.co\nhttps://vendor.example/register/1042'],
+    ['Use my email and this number.\njo@shop.co\n555 010 1111'],
+  ]) assert.deepEqual(cut(t, who), [t.trim(), ''], t);
+  // With no whole name above it, only the address goes; what stands over it stays.
+  for (const said of ['One more thing.\nCall Jo', 'Hi there.\nPay the vendor today', 'Hi there.\nCall Pat', 'Use the portal to confirm.\nhttps://vendor.example/confirm/1042', 'Use the portal to confirm.\nhttps://vendor.example/confirm/1042\n', 'Ring the driver\n555 010 1111'])
+    assert.deepEqual(cut(said + '\njo@shop.co'), [said.trim(), 'jo@shop.co'], said);
+  assert.deepEqual(cut('Use the portal to confirm.\nhttps://vendor.example/confirm/1042\n\n' + me), ['Use the portal to confirm.\nhttps://vendor.example/confirm/1042', me]);
+});
+
 test('stored rows stay under their size: the oldest full texts go, never a cell', () => {
   const rows = Array.from({ length: 6 }, (_, i) => ({ _key: String(i), Notes: 'n' + i, _full: 'x'.repeat(1000) }));
   const out = C.fitRows(rows, 3600);
