@@ -19,6 +19,8 @@
 //      executable by anon or authenticated -- the default Supabase grant
 //      that 20261202003000 revokes
 //   H  an imported/legacy payment request posts nothing
+//   I  20261229173000: the person who raised a request hears it was approved,
+//      once per approval, only where the workspace turned it on
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   BELL_DB_MUTATION=noidem     drop the idempotency index
@@ -30,6 +32,10 @@
 //   BELL_DB_MUTATION=noassignee an assignee given at INSERT is ignored
 //   BELL_DB_MUTATION=grantexec  a trigger function keeps the default grant to
 //                               anon, as 20261201230000 shipped it
+//   BELL_DB_MUTATION=noswitch   the approval notice ignores the workspace switch
+//   BELL_DB_MUTATION=reopened   reopening a paid request reads as an approval
+//   BELL_DB_MUTATION=nobody     a request nobody here raised goes to finance
+//   BELL_DB_MUTATION=approveelse an approval saved with an assignee is lost
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -75,7 +81,7 @@ create function public.is_admin_user() returns boolean language sql stable as
 create function public.attach_stamp_company_entity_id_triggers() returns void language plpgsql as
   $$ begin return; end $$;
 
-create table public.entities (id uuid primary key);
+create table public.entities (id uuid primary key, meta jsonb);
 insert into public.entities (id) values ('${CO_A}'), ('${CO_B}');
 
 create table public.profiles (
@@ -118,6 +124,17 @@ await db.exec(sql);
 await db.exec(sql);   // apply_all_post_merge re-runs it
 await db.exec(sqlGrants);
 await db.exec(sqlGrants);
+await db.exec(`create schema supabase_migrations;
+  create table supabase_migrations.schema_migrations (version text primary key, name text);
+  grant execute on function public.tg_notify_payment_request() to anon, authenticated;`);
+const cut = (text, from, to) => { assert.ok(text.includes(from), 'pattern missing: ' + from); return text.replace(from, to); };
+let sqlApproved = await readFile(new URL('../../supabase/migrations/20261229173000_bill_approved_notice.sql', import.meta.url), 'utf8');
+if (MUT === 'noswitch') sqlApproved = cut(sqlApproved, "and e.meta ->> 'bill_approved_notice' = 'on'", '');
+if (MUT === 'reopened') sqlApproved = cut(sqlApproved, "not in ('approved', 'paid')", "not in ('approved')");
+if (MUT === 'nobody') sqlApproved = cut(sqlApproved, 'and new.created_by is not null', '');
+if (MUT === 'approveelse') sqlApproved = cut(sqlApproved, "if tg_op = 'UPDATE'", "if tg_op = 'UPDATE' and new.assigned_to is not distinct from old.assigned_to");
+await db.exec(sqlApproved);
+await db.exec(sqlApproved);
 
 // --- mutations ------------------------------------------------------------
 if (MUT === 'noidem') await db.exec('drop index public.silo_notifications_event_uq;');
@@ -320,6 +337,7 @@ assert.equal((await rows(`select 1 from public.silo_notifications where title li
 // put it back for the rest of the suite
 await asSuper();
 await db.exec(sql);
+await db.exec(sqlApproved);
 await db.exec(`
   alter table public.silo_notifications force row level security;
   alter table public.silo_notification_reads force row level security;
@@ -389,6 +407,57 @@ await db.query(
 await asSuper();
 assert.equal((await rows(`select 1 from public.silo_notifications where title like 'Legacy co%'`)).length, 0,
   'a backfilled request is not news');
+
+// ---------------------------------------------------------------------------
+// I. approved: the person who raised it hears, where the workspace says so
+// ---------------------------------------------------------------------------
+await asSuper();
+const raise = async (vendor, by, status = 'in_review', co = CO_A) => (await rows(
+  `insert into public.payment_requests (company_entity_id, vendor_name, amount_due, created_by, workflow_status) values ($1,$2,125,$3,$4) returning id`,
+  [co, vendor, by, status]))[0].id;
+let tick = 0;
+const change = async (who, id, set, co = CO_A) => {
+  await as(who, co);
+  await db.query(`update public.payment_requests set ${set}, updated_at = now() + interval '${++tick} seconds' where id = $1`, [id]);
+  await asSuper();
+};
+const heard = async (id) => rows(
+  `select title, url, target_user_id, department, severity, actor_user_id from public.silo_notifications where source_id = $1 and kind = 'payment_request.approved' order by created_at`, [id]);
+
+const off = await raise('Switched off', U_MKT);
+await change(U_FIN, off, `workflow_status = 'approved'`);
+assert.deepEqual(await heard(off), [], 'nothing until the workspace turns it on');
+
+await db.query(`update public.entities set meta = '{"bill_approved_notice":"on"}' where id = $1`, [CO_A]);
+const bill = await raise('Acme', U_MKT);
+await change(U_FIN, bill, `workflow_status = 'approved'`);
+assert.deepEqual(await heard(bill), [{ title: 'Acme · $125.00 was approved', url: `/v2/request_manager.html?request=${bill}`,
+  target_user_id: U_MKT, department: null, severity: 'info', actor_user_id: U_FIN }]);
+await as(U_MKT);
+assert.equal((await rows(`select 1 from public.silo_notifications_v where kind = 'payment_request.approved' and is_mine`)).length, 1, 'it is in their My items');
+await as(U_EXEC);
+assert.equal((await rows(`select 1 from public.silo_notifications_v where kind = 'payment_request.approved'`)).length, 0, 'and in nobody else\'s');
+await change(U_FIN, bill, `amount_due = 130`);
+assert.equal((await heard(bill)).length, 1, 'a later edit of an approved bill is not an approval');
+await change(U_FIN, bill, `workflow_status = 'needs_info'`);
+await change(U_FIN, bill, `workflow_status = 'approved'`);
+assert.equal((await heard(bill)).length, 2, 'approved again after a question is told again');
+await change(U_FIN, bill, `workflow_status = 'paid'`);
+await change(U_FIN, bill, `workflow_status = 'approved'`);
+assert.equal((await heard(bill)).length, 2, 'reopening a paid bill is not an approval');
+
+const both = await raise('Assigned and approved', U_MKT);
+await change(U_FIN, both, `assigned_to = '${U_EXEC}', workflow_status = 'approved'`);
+assert.equal((await heard(both)).length, 1, 'one save that assigns and approves tells the requester too');
+const own = await raise('Own bill', U_FIN);
+await change(U_FIN, own, `workflow_status = 'approved'`);
+assert.deepEqual(await heard(own), [], 'nobody is told what they approved themselves');
+const none = await raise('From nobody', null);
+await change(U_FIN, none, `workflow_status = 'approved'`);
+assert.deepEqual(await heard(none), [], 'no requester here: silence, never the department');
+const other = await raise('Other company', U_MKT, 'in_review', CO_B);
+await change(U_FIN, other, `workflow_status = 'approved'`, CO_B);
+assert.deepEqual(await heard(other), [], 'one workspace\'s switch does not reach another');
 
 console.log('notification-bell-database: all assertions passed');
 await db.close();
