@@ -445,3 +445,117 @@ export function scheduleLabel(s) {
   const t = ((h % 12) || 12) + ':' + String(m).padStart(2, '0') + (h < 12 ? ' AM' : ' PM');
   return when + ' ' + t + (s.mode === 'append' ? ' · adds new rows' : ' · refreshes');
 }
+
+/* ------------------------------------------------------- instructions
+ * A build in its owner's own words, a line for each thing it does
+ * (`spec.words`: { reads: { t, of } }). A line stands while the part of the
+ * design it was written for (`of`) is still that; where the part was changed
+ * another way since, the line says what the part is now. So the words never say
+ * one thing while the build does another. The purpose describes no part: it is
+ * what the build is for, and SILO reads it whenever it fills or changes it. */
+export const LINES = [['purpose', 'Purpose'], ['reads', 'Reads'], ['shows', 'Shows'], ['writes', 'SILO writes'], ['order', 'Order'], ['runs', 'Runs']];
+export const LINE_MAX = 600;
+const inOrder = (v) => Array.isArray(v) ? v.map(inOrder) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, inOrder(v[k])])) : v;
+const list = (a) => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
+const upper = (t) => t ? t[0].toUpperCase() + t.slice(1) : '';
+/** A search as a mailbox takes it, in words; one it does not wholly know stays as written. */
+const sought = (q) => {
+  const words = [], put = (t) => { words.push(t); return ' '; };
+  const left = q.replace(/(^|\s)(from|to|subject):("[^"]+"|[^\s"():]+)(?=\s|$)/gi, (_, _s, k, v) => put({ from: 'from ', to: 'to ', subject: 'about ' }[k.toLowerCase()] + v))
+    .replace(/(^|\s)newer_than:(\d+)([dmy])(?=\s|$)/gi, (_, _s, n, u) => put('the last ' + (n === '1' ? '' : n + ' ') + { d: 'day', m: 'month', y: 'year' }[u.toLowerCase()] + (n === '1' ? '' : 's')))
+    .replace(/(^|\s)is:unread(?=\s|$)/gi, () => put('unread')).replace(/(^|\s)in:inbox(?=\s|$)/gi, () => put('in the inbox'));
+  return words.length && !left.trim() ? words.join(', ') : q;
+};
+const gridIn = (b) => ((b && b.spec && b.spec.blocks) || []).find((x) => x && x.type === 'grid') || null;
+
+/** The part of a build one line is about, as a short mark that changes with it. */
+export function partOf(build, line) {
+  const g = gridIn(build), sources = (build.spec.sources || []), cols = (g && g.columns) || [];
+  const part = {
+    reads: () => sources.map((s) => s.kind === 'sql' ? { sql: s.sql } : { connection: s.connection, tool: s.tool, arguments: s.arguments || {} }),
+    shows: () => [(build.spec.blocks || []).filter((b) => b.type !== 'grid').map((b) => [b.type, b.title || '']), cols.map((c) => [c.name, c.type, c.options || null])],
+    writes: () => cols.filter((c) => c.fill).map((c) => [c.name, c.fill]),
+    order: () => (g && g.sort) || null,
+    runs: () => [build.schedule || null, cols.filter((c) => c.start !== undefined).map((c) => [c.name, c.start])],
+  }[line];
+  if (!part) return '';
+  let h = 5381;
+  for (const ch of JSON.stringify(inOrder(part()))) h = ((h * 33) ^ ch.codePointAt(0)) >>> 0;
+  return h.toString(36);
+}
+
+/** What one part of a build does, said plainly from the design alone. */
+export function lineFor(build, line) {
+  const g = gridIn(build), cols = (g && g.columns) || [];
+  if (line === 'reads') {
+    return [...new Set((build.spec.sources || []).map((s) => {
+      if (s.kind === 'app') {
+        const said = Object.entries(s.arguments || {}).filter(([k, v]) => typeof v === 'string' && v.trim() && !/token|cursor/i.test(k)).map(([, v]) => sought(v.trim()));
+        return s.connection + (said.length ? ': ' + said.join(', ').slice(0, 200) : '');
+      }
+      const names = [...String(s.sql || '').matchAll(/\b(?:from|join)\s+(?:public\.)?([a-z_][a-z0-9_]*)/gi)].map((m) => m[1]);
+      const made = new Set([...String(s.sql || '').matchAll(/\b([a-z_][a-z0-9_]*)\s+as\s+(?:not\s+)?(?:materialized\s*)?\(/gi)].map((m) => m[1]));
+      const from = [...new Set(names.filter((n) => !made.has(n)))].map((n) => n.replace(/^silo_/, '').replace(/_v\d*$/, '').replace(/_/g, ' '));
+      return from.length ? 'SILO: ' + list(from) : 'SILO';
+    }))].map((t) => t + '.').join(' ');
+  }
+  if (line === 'shows') {
+    const blocks = (build.spec.blocks || []).filter((b) => b.type !== 'grid').map((b) => b.title || b.type.replace(/_/g, ' '));
+    return [blocks.length ? list(blocks) + '.' : '', cols.length ? (blocks.length ? 'Then a table of ' : '') + list(cols.map((c) => c.name)) + '.' : ''].filter(Boolean).join(' ');
+  }
+  if (line === 'writes') return cols.filter((c) => c.fill).map((c) => c.name + ': ' + c.fill.replace(/[.\s]+$/, '') + '.').join(' ');
+  if (line === 'order') {
+    const c = g && g.sort && cols.find((x) => x.name === g.sort.column);
+    if (!c) return '';
+    const down = g.sort.dir === 'desc', n = ['money', 'number', 'percent'].includes(c.type);
+    return `${c.name}, ${c.type === 'date' ? (down ? 'latest' : 'earliest') : n ? (down ? 'largest' : 'smallest') : c.type === 'choice' ? (down ? 'last choice' : 'first choice') : (down ? 'Z to A' : 'A to Z')}${c.type === 'date' || n || c.type === 'choice' ? ' on top' : ''}. Finished rows last.`;
+  }
+  if (line === 'runs') {
+    const s = build.schedule, starts = cols.filter((c) => c.start !== undefined).map((c) => c.name + ' ' + (c.start === true ? 'ticked' : c.start));
+    return [s ? scheduleLabel(s).split(' · ')[0].replace(/ (\d)/, ' at $1') + (s.mode === 'append' ? '. Adds new rows.' : '. Refreshes.') : (build.spec.sources || []).length ? 'When you press Refresh.' : '',
+      starts.length ? 'New rows start with ' + list(starts) + '.' : ''].filter(Boolean).join(' ');
+  }
+  return '';
+}
+
+/** The words a build may hold. */
+export function cleanWords(raw) {
+  const out = {};
+  for (const [k] of LINES) {
+    const w = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw[k] : null, t = text(typeof w === 'string' ? w : w?.t, LINE_MAX);
+    if (t) out[k] = { t, ...(typeof w?.of === 'string' && /^[0-9a-z]{1,8}$/.test(w.of) ? { of: w.of } : {}) };
+  }
+  return out;
+}
+
+/** The lines as they read now: [{ key, label, text, own }]. */
+export function linesOf(build) {
+  const words = cleanWords(build.spec.words), g = gridIn(build);
+  return LINES.filter(([k]) => k === 'purpose' || k === 'shows' || (k === 'writes' || k === 'order' ? !!g && (k === 'order' || !!g.source) : (build.spec.sources || []).length || lineFor(build, k))).map(([key, label]) => {
+    const w = words[key], own = !!w && (key === 'purpose' || !w.of || w.of === partOf(build, key));
+    return { key, label, text: own ? w.t : lineFor(build, key), own };
+  });
+}
+
+/** Each line kept for the part it was written for. */
+export function stampWords(build) {
+  const words = cleanWords(build.spec.words);
+  for (const k of Object.keys(words)) if (k !== 'purpose' && !words[k].of) words[k].of = partOf(build, k);
+  if (Object.keys(words).length) build.spec.words = words; else delete build.spec.words;
+  return build;
+}
+
+/** The words of a changed build. A line the person rewrote is kept as they
+ *  wrote it, unless it could not be done; any other keeps its words while its
+ *  part is the same, and takes the change's words where it is not. */
+export function wordsAfter(base, made, { edited = {}, undone = [] } = {}) {
+  const was = cleanWords(base.spec.words), said = cleanWords(made.spec.words), mine = cleanWords(edited), out = {};
+  for (const [k] of LINES) {
+    if (mine[k] && !undone.includes(k)) out[k] = { t: mine[k].t };
+    else if (k === 'purpose') { const w = was[k] || (undone.includes(k) ? null : said[k]); if (w) out[k] = { t: w.t }; }
+    else if (partOf(base, k) === partOf(made, k)) { if (was[k]) out[k] = was[k]; }
+    else if (said[k] && !undone.includes(k)) out[k] = { t: said[k].t };
+  }
+  made.spec.words = out;
+  return stampWords(made);
+}

@@ -170,6 +170,18 @@ const MUTATIONS = {
   nochangeline: ['/silo-builds.mjs', "      if (d.lost) say1(d.lost,", "      if (false) say1(d.lost,"],
   // What a person typed still reads as SILO's.
   marksperson: ['/silo-builds.mjs', "if (by) by.hidden = !C.siloWrote({ ...r, [c.name]: v }, c.name); ", ""],
+  // The instructions open by themselves.
+  linesopen: ['/silo-builds.mjs', "    if (st.panel === 'lines') root.appendChild(linesPanel());", "    root.appendChild(linesPanel());"],
+  // SILO's wording takes the place of the person's.
+  lineswords: ['/silo-build-core.mjs', "    if (mine[k] && !undone.includes(k)) out[k] = { t: mine[k].t };\n    else if", "    if"],
+  // A line keeps saying what the build no longer does.
+  linesdrift: ['/silo-build-core.mjs', "|| w.of === partOf(build, key));", "|| true);"],
+  // Rows the new read does not find are not named.
+  linesrows: ['/silo-builds.mjs', "    if (over.length) out.did.unmatched", "    if (0) out.did.unmatched"],
+  // A line that was not done reads as done.
+  linesundone: ['/silo-builds.mjs', "undone: undone.map((u) => u.line) });", "undone: [] });"],
+  // Words whose change did not come back are gone.
+  lineslost: ['/silo-builds.mjs', "lines: { ...(o.lines || {}) },", "lines: {},"],
   // The saved order is not drawn.
   unsorted: ['/silo-builds.mjs', "  order.slice(0, 500).forEach((ri) => {", "  rows.map((_, i) => i).slice(0, 500).forEach((ri) => {"],
   // The big headline is back over the build.
@@ -1052,6 +1064,94 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await typing.mouse.click(press.x + press.width / 2, press.y + press.height / 2);
     await until(typing, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'insert'));
     await typing.close();
+
+    // ── The build in its owner's own words ──────────────────────────────
+    const line = (p, k) => p.inputValue('[data-build-line="' + k + '"]');
+    const LINED = (over) => ({ body: { answer: 'Here is the build with your change.', queries_run: [], canvas_build: { title: 'Email tracker', revision: 'revise', build_id: 'b-5', build_version: 3,
+      spec: { kind: 'tracker', sources: [GMAIL], blocks: TRACK().spec.blocks }, ...over } } });
+
+    R.test('Instructions are closed until pressed, say what the build does, and cost nothing to read', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, LINED({}));
+    R.eq([await tk.locator('[data-build-lines]').count(), await tk.getAttribute('[data-build-instructions]', 'aria-expanded')], [0, 'false']);
+    await tk.click('[data-build-instructions]');
+    R.eq(await tk.$$eval('[data-build-line]', (all) => all.map((t) => [t.getAttribute('data-build-line'), t.value])), [['purpose', ''], ['reads', 'Gmail: from brett, the last 2 days.'],
+      ['shows', 'Subject, Due, Action Item and Status.'], ['writes', 'Action Item: What the sender needs from us.'], ['order', 'Due, earliest on top. Finished rows last.'], ['runs', 'When you press Refresh. New rows start with Status New.']]);
+    R.ok('nothing to preview yet', await tk.isDisabled('[data-lines-preview]'));
+    await tk.fill('[data-build-line="order"]', ''); await tk.dispatchEvent('[data-build-line="order"]', 'change');
+    R.eq(await line(tk, 'order'), 'Due, earliest on top. Finished rows last.', 'a line is never blank');
+    await tk.fill('[data-build-line="reads"]', 'x'); await tk.click('[data-lines-undo]');
+    R.eq(await line(tk, 'reads'), 'Gmail: from brett, the last 2 days.');
+    await tk.click('th[data-col="Subject"] button');
+    await until(tk, () => /^Subject/.test((document.querySelector('[data-build-line="order"]') || {}).value || ''));
+    R.eq((await edges(tk, 'silo-chat')).length, 0, 'no question asked');
+    await tk.close();
+
+    R.test('a line of the owner\'s says what the part is now once a heading changed it', async () => {});
+    const worded = TRACK(); worded.spec.words = { order: { t: 'Most urgent first.' } };
+    tk = await openTrack(worded, { body: {} });
+    await tk.click('[data-build-instructions]');
+    R.eq(await line(tk, 'order'), 'Most urgent first.');
+    await tk.click('th[data-col="Subject"] button');
+    await until(tk, () => (document.querySelector('[data-build-line="order"]') || {}).value !== 'Most urgent first.', null, 3000);
+    R.eq(await line(tk, 'order'), 'Subject, A to Z. Finished rows last.');
+    await tk.close();
+
+    R.test('Preview sends the rewritten lines, shows what changed beside the old words, and Save keeps them word for word', async () => {});
+    const DANA = { ...GMAIL, arguments: { query: 'from:dana newer_than:2d' } };
+    const listed = TRACK({ schedule: { cadence: 'daily', at: '07:00', mode: 'append' } }); listed.rows[0].Status = ''; listed.rows[0].Due = '';
+    tk = await openTrack(listed, { body: { ok: true, patches: {}, unread: 0, stopped: null } }, LINED({
+      spec: { kind: 'tracker', words: { purpose: { t: 'reworded' }, reads: { t: 'Mail from Dana' }, shows: { t: 'reworded too' } }, sources: [DANA], blocks: TRACK().spec.blocks },
+      edited: { purpose: 'Nothing Dana asks for is missed.', reads: 'everything Dana sends' },
+      rows: [{ _key: 'd', _source: 'C1', Subject: 'From Dana', Due: '', 'Action Item': '', Status: 'New' }] }));
+    await tk.click('[data-build-instructions]');
+    await tk.fill('[data-build-line="purpose"]', 'Nothing Dana asks for is missed.'); await tk.fill('[data-build-line="reads"]', 'everything Dana sends');
+    await tk.click('[data-lines-preview]');
+    await until(tk, () => !!document.querySelector('[data-build-discard-change]'));
+    const linesSent = (await edges(tk, 'silo-chat'))[0];
+    R.eq(JSON.stringify(linesSent).includes('"edited":{"purpose":"Nothing Dana asks for is missed.","reads":"everything Dana sends"}'), true, 'the lines go as the change');
+    R.eq([await line(tk, 'purpose'), await line(tk, 'reads'), await line(tk, 'shows'), await text(tk, '[data-line-was="reads"]')],
+      ['Nothing Dana asks for is missed.', 'everything Dana sends', 'Subject, Due, Action Item and Status.', 'Gmail: from brett, the last 2 days.']);
+    R.eq(await tk.$$eval('.sb-line.is-changed [data-build-line]', (all) => all.map((t) => t.getAttribute('data-build-line'))), ['purpose', 'reads']);
+    R.ok('the line says what it reads changed', /Purpose changed\s*Reads changed/.test(await text(tk, '[data-build-change]')), await text(tk, '[data-build-change]'));
+    R.eq((await text(tk, '[data-change-unmatched]')), '3 rows not in what it reads now, 2 with your typing');
+    await tk.click('[data-change-drop="1"]');
+    R.eq((await tk.$$eval('[data-build-grid] tbody tr', (trs) => trs.map((t) => t.getAttribute('data-row')).sort())), ['b', 'c', 'd']);
+    await tk.click('[data-build-save]');
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 4);
+    const keptWords = (await stored(tk)).spec.words;
+    R.eq([keptWords.purpose.t, keptWords.reads.t, keptWords.shows, (await stored(tk)).rows.length], ['Nothing Dana asks for is missed.', 'everything Dana sends', undefined, 3]);
+    await until(tk, () => !document.querySelector('[data-build-lines]'));
+    await tk.click('[data-build-instructions]');
+    R.eq([await line(tk, 'reads'), await tk.locator('.sb-line.is-changed').count()], ['everything Dana sends', 0]);
+    await tk.close();
+
+    R.test('a purpose alone is a change; a line that could not be done says so and is not kept', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, LINED({ edited: { purpose: 'Chase late samples.', runs: 'every minute' }, undone: [{ line: 'runs', why: 'once a day is the most often' }] }));
+    await tk.click('[data-build-instructions]');
+    await tk.fill('[data-build-line="purpose"]', 'Chase late samples.'); await tk.fill('[data-build-line="runs"]', 'every minute');
+    await tk.click('[data-lines-preview]');
+    await until(tk, () => !!document.querySelector('[data-build-discard-change]'));
+    R.eq([await text(tk, '[data-change-undone]'), await line(tk, 'runs'), await line(tk, 'purpose')], ['Runs is not done as you wrote it: once a day is the most often', 'When you press Refresh. New rows start with Status New.', 'Chase late samples.']);
+    await tk.click('[data-build-discard-change]');
+    await until(tk, () => !document.querySelector('[data-build-lines]') && !document.querySelector('[data-build-discard-change]'));
+    await tk.click('[data-build-instructions]');
+    R.eq(await line(tk, 'purpose'), '');
+    await tk.close();
+
+    R.test('a change that does not come back leaves the words as written', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, { body: { answer: 'I could not do that.', queries_run: [] } });
+    await tk.click('[data-build-instructions]');
+    await tk.fill('[data-build-line="order"]', 'whoever shouts loudest');
+    await tk.click('[data-lines-preview]');
+    await until(tk, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat') && (document.querySelector('[data-build-line="order"]') || {}).value === 'whoever shouts loudest' && !document.querySelector('[data-lines-preview]:disabled'));
+    R.eq((await writes(tk, 'silo_builds', 'update')).length, 0);
+    await tk.close();
+
+    R.test('somebody else\'s shared build: its instructions are read, not written', async () => {});
+    tk = await openTrack(TRACK({ created_by: OTHER, shared: true }), { body: {} });
+    await tk.click('[data-build-instructions]');
+    R.eq([await tk.$$eval('[data-build-line]', (all) => all.every((t) => t.readOnly)), await tk.locator('[data-lines-preview]').count()], [true, 0]);
+    await tk.close();
 
     R.test('leaving right after typing still saves it, and the list opens it as typed', async () => {});
     tk = await openTrack(TRACK(), { body: {} });

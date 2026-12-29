@@ -15,7 +15,7 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=2';
+import * as C from './silo-build-core.mjs?v=3';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
 const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
@@ -123,7 +123,7 @@ export function normalise(raw) {
   if (!blocks.length) return null;
   const out = {
     title: raw.title.trim().slice(0, 100),
-    spec: { ...(typeof spec.kind === 'string' ? { kind: spec.kind } : {}), ...askIds(spec.asks), sources, blocks,
+    spec: { ...(typeof spec.kind === 'string' ? { kind: spec.kind } : {}), ...askIds(spec.asks), ...(Object.keys(C.cleanWords(spec.words)).length ? { words: C.cleanWords(spec.words) } : {}), sources, blocks,
       ...(Array.isArray(spec.next) ? { next: spec.next.filter((n) => n && str(n.label, 40) && str(n.ask, 300)).slice(0, 4) } : {}) },
     rows: (Array.isArray(raw.rows) ? raw.rows : []).filter((r) => r && typeof r === 'object' && r._key != null).slice(0, C.ROWS_MAX),
     // Left undefined when the answer said nothing about it, so a revision
@@ -135,8 +135,10 @@ export function normalise(raw) {
   }
   if (Array.isArray(raw.removed_rows)) out.removed_rows = raw.removed_rows.map(String).slice(0, 60);
   if (Array.isArray(raw.fill_blank)) out.fill_blank = raw.fill_blank.map(String).slice(0, C.COLUMNS_MAX);
+  if (raw.edited) out.edited = Object.fromEntries(Object.entries(C.cleanWords(raw.edited)).map(([k, w]) => [k, w.t]));
+  if (Array.isArray(raw.undone)) out.undone = raw.undone.filter((u) => u && C.LINES.some(([k]) => k === u.line)).map((u) => ({ line: u.line, why: str(u.why, 200) }));
   if (raw.revision === 'revise' || raw.revision === 'fork') out.revision = raw.revision;
-  return out;
+  return C.stampWords(out);
 }
 /* The answers a build came from (their request ids), kept in it: an answer
  * read back from an earlier chat is found as the build it was saved as. */
@@ -294,7 +296,7 @@ export function applyRevision(base, result, mode) {
   if (!result) return base;
   const out = clone(result);
   sameIds(base, out);
-  delete out.revision; delete out.removed_rows; delete out.fill_blank; delete out.did;
+  delete out.revision; delete out.removed_rows; delete out.fill_blank; delete out.did; delete out.edited; delete out.undone;
   const gone = [...new Set([...((mode !== 'fork' && base && base.removed_rows) || []), ...(result.removed_rows || [])])];
   if (gone.length && base && mode !== 'fork') { out.removed_rows = gone; result = { ...result, removed_rows: gone }; }
   if (!base) return out;
@@ -320,7 +322,16 @@ export function applyRevision(base, result, mode) {
   const names = new Map(((now && now.columns) || []).filter((c) => c.from).map((c) => [c.from, c.name]));
   if (now) now.columns = now.columns.map((c) => { const k = { ...c }; delete k.from; return k; });
   if (mode !== 'fork' && result.schedule === undefined && base.schedule) out.schedule = base.schedule;
-  if (mode !== 'fork') out.did = whatChanged(base, out, names);
+  if (mode === 'fork') return C.stampWords(out);
+  const edited = result.edited || {}, undone = result.undone || [];
+  C.wordsAfter(base, out, { edited, undone: undone.map((u) => u.line) });
+  out.did = whatChanged(base, out, names, edited, undone);
+  // A list that adds rows keeps the ones its new read does not find, and says so.
+  if (was && now && now.source && [out.schedule, base.schedule].some((s) => s && s.mode === 'append') && readOf(base, was) !== readOf(result, (result.spec.blocks || []).find((b) => b.type === 'grid')) && (result.rows || []).length) {
+    const found = new Set(result.rows.map((r) => String(r._key)));
+    const over = (out.rows || []).filter((r) => !r._manual && !found.has(String(r._key)));
+    if (over.length) out.did.unmatched = { rows: over.map((r) => String(r._key)), typed: over.filter((r) => typedIn(r, now.columns)).map((r) => String(r._key)) };
+  }
   return out;
 }
 
@@ -342,7 +353,7 @@ const rowsSaid = (n) => n + (n === 1 ? ' row' : ' rows');
 const listed = (a) => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
 /** What a change did, read from the build before and after it, never from what
  *  the answer claims: { said: [...], rows, typed, lost, offer }. */
-export function whatChanged(base, made, names = new Map()) {
+export function whatChanged(base, made, names = new Map(), edited = {}, undone = []) {
   const gridOf = (x) => x.spec.blocks.find((b) => b.type === 'grid');
   const was = gridOf(base), now = gridOf(made), said = [];
   const out = { said, rows: '', typed: '', lost: '', offer: [] };
@@ -381,6 +392,16 @@ export function whatChanged(base, made, names = new Map()) {
   if (minus.length) said.push(listed(minus.slice(0, 3).map(label)) + ' removed');
   if (base.title !== made.title) said.push('Renamed to ' + made.title);
   if (JSON.stringify(base.schedule || null) !== JSON.stringify(made.schedule || null)) said.push(made.schedule ? C.scheduleLabel(made.schedule) : 'Schedule off');
+  if (C.partOf(base, 'reads') !== C.partOf(made, 'reads')) said.push('Reads changed');
+  // The person's own words: a line rewritten with nothing else changed says that.
+  const label2 = (k) => C.LINES.find(([x]) => x === k)[1];
+  if (Object.keys(edited).length) {
+    out.lines = Object.fromEntries(Object.keys(edited).map((k) => [k, (C.linesOf(base).find((l) => l.key === k) || {}).text || '']));
+    if (edited.purpose && !undone.some((u) => u.line === 'purpose')) said.unshift('Purpose changed');
+    const only = Object.keys(edited).filter((k) => k !== 'purpose' && !undone.some((u) => u.line === k) && C.partOf(base, k) === C.partOf(made, k));
+    if (only.length) said.push('Only the words of ' + listed(only.map(label2)) + ' changed');
+    out.undone = undone.map((u) => label2(u.line) + ' is not done as you wrote it' + (u.why ? ': ' + u.why.replace(/[.\s]+$/, '') : ''));
+  }
   if (!said.length) said.push(JSON.stringify(base.spec.sources) !== JSON.stringify(made.spec.sources) ? 'It reads something else now' : 'Updated');
   return out;
 }
@@ -400,10 +421,11 @@ export function changeOf(q, build) {
   const names = g ? g.columns.flatMap((c) => c.name.toLowerCase().split(/[^\p{L}\p{N}]+/u)).filter((w) => w.length > 3) : [];
   return names.some((n) => said.split(/[^\p{L}\p{N}]+/u).some((w) => w === n || w === n + 's')) || /\b(?:this|it|them|each)\b/.test(said) ? 'maybe' : '';
 }
-const designOf = (x) => ({ title: x.title, blocks: x.spec.blocks, sources: x.spec.sources, schedule: x.schedule || null });
+const designOf = (x) => ({ title: x.title, words: x.spec.words || null, blocks: x.spec.blocks, sources: x.spec.sources, schedule: x.schedule || null });
 /** Whether a change left the build exactly as it was. */
 export function sameBuild(a, b) {
-  const of = (x) => JSON.stringify(sorted({ ...designOf(x), rows: rowOf(x).rows }));
+  const words = !!(b.did && b.did.lines);
+  const of = (x) => JSON.stringify(sorted({ ...designOf(x), words: words ? C.linesOf(x) : null, rows: rowOf(x).rows }));
   return of(a) === of(b);
 }
 /** What a fill was asked of: another source, second read or instruction is
@@ -411,7 +433,7 @@ export function sameBuild(a, b) {
 const readAsk = (b, g) => ({ source: b.spec.sources.find((x) => x.id === g.source) || null, key: g.key || null, rows_path: g.rows_path || null });
 const fillAsk = (b) => {
   const g = b && b.spec.blocks.find((x) => x.type === 'grid');
-  return JSON.stringify(g ? sorted({ ...readAsk(b, g), detail: g.detail || null,
+  return JSON.stringify(g ? sorted({ ...readAsk(b, g), purpose: (b.spec.words && b.spec.words.purpose && b.spec.words.purpose.t) || '', detail: g.detail || null,
     fills: g.columns.filter((c) => c.fill).map((c) => [c.name, c.type, c.options || null, c.fill]) }) : null);
 };
 /** What this person typed since `base`, laid over what is saved now: by row and
@@ -460,15 +482,17 @@ export function sameDesign(a, b) {
 }
 
 /* What is sent when the person asks for a change: the build as data. */
-export function contextOf(build, mode) {
-  const { asks: _asks, ...spec } = clone(build.spec);
-  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
+export function contextOf(build, mode, edited) {
+  const { asks: _asks, words: _words, ...spec } = clone(build.spec);
+  const instructions = Object.fromEntries(C.linesOf(build).filter((l) => l.text).map((l) => [l.key, l.text]));
+  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
 }
 
 /* What is stored. */
 export function rowOf(build) {
   const grid = build.spec.blocks.find((b) => b.type === 'grid');
   const rows = grid ? C.reshapeRows(build.rows || [], grid.columns) : [];
+  C.stampWords(build);
   return { title: build.title, spec: build.spec, rows, schedule: build.schedule || null };
 }
 
@@ -494,7 +518,7 @@ async function post(o, body, failed) {
 export const readApp = (o, source) => post(o, { mode: 'call', connection: source.connection, connection_id: source.connection_id, tool: source.tool, arguments: source.arguments || {} }, source.connection + ' could not be read.');
 /** The rows waiting for SILO, read in full and filled in as this person. */
 function fillFor(o, build, grid, source, due) {
-  return post(o, { mode: 'fill', ...(source.kind === 'app' ? { connection: source.connection, detail: grid.detail } : {}), columns: grid.columns, rows: due, ...(build.id ? { build_id: build.id } : {}) }, 'The new rows could not be filled in.');
+  return post(o, { mode: 'fill', ...(source.kind === 'app' ? { connection: source.connection, detail: grid.detail } : {}), columns: grid.columns, ...(build.spec.words && build.spec.words.purpose ? { purpose: build.spec.words.purpose.t } : {}), rows: due, ...(build.id ? { build_id: build.id } : {}) }, 'The new rows could not be filled in.');
 }
 
 /* Every SQL block re-read as the person; the grid's app source read through
@@ -888,8 +912,11 @@ function drawWhatIf(host, b, bi, ctl) {
 export function mount(host, build, o) {
   const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null, touched: false, problem: '', question: null, draft: o.changed === true,
     // `wait`: something here is only kept by Save. Without it, what is typed saves itself.
-    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, more: false, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
-  delete st.build.did;
+    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, lines: { ...(o.lines || {}) }, more: false, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
+  delete st.build.did; delete st.build.edited; delete st.build.undone;
+  // A change made from the instructions is shown where it was written, and
+  // words whose change did not come back are still there to try again.
+  if ((st.did && st.did.lines) || Object.keys(st.lines).length) st.panel = 'lines';
   if (build.id && !st.wait) st.saved = clone(st.build);
   const root = el('section', 'sb-build');
   root.setAttribute('data-silo-build', st.build.id || 'new');
@@ -1082,6 +1109,7 @@ export function mount(host, build, o) {
       Object.assign(st.build, { id: r.data.id, version: r.data.version, shared: r.data.shared, created_by: r.data.created_by,
         forked_from: r.data.forked_from || undefined, updated_at: r.data.updated_at, next_run_at: r.data.next_run_at });
       root.setAttribute('data-silo-build', st.build.id);
+      if (st.did && st.did.lines && st.panel === 'lines' && !Object.keys(st.lines).length) st.panel = null;
       st.wait = st.draft = false; st.versions = null; st.did = st.base = st.filled = st.offer = null; delete st.build.removed_rows;
       kept(row);
       // Typed while it was saving: that saves itself next.
@@ -1165,6 +1193,15 @@ export function mount(host, build, o) {
       d.said.slice(1, 4).forEach((t) => say1(t));
       if (d.said.length > 4) say1(d.said.length - 4 + ' more');
       if (d.rows) say1(d.rows, null, 'data-change-rows');
+      (d.undone || []).forEach((t) => say1(t, 'sb-bad', 'data-change-undone'));
+      if (d.unmatched) {
+        const { rows, typed: own } = d.unmatched, away = (keys) => () => { const gone = new Set(keys); st.build.rows = st.build.rows.filter((r) => !gone.has(String(r._key))); d.unmatched = null; d.rows = ''; st.dirty = true; st.seq++; draw(); };
+        say1(rowsSaid(rows.length) + ' not in what it reads now' + (own.length ? ', ' + own.length + ' with your typing' : ''), null, 'data-change-unmatched');
+        const bare = rows.filter((k) => !own.includes(k));
+        const drop = (label, keys) => { const x = btn(label, 'bcn-btn--ghost', away(keys)); x.setAttribute('data-change-drop', String(keys.length)); box.appendChild(x); };
+        if (bare.length && own.length) drop('Remove the ' + bare.length + ' you have not typed in', bare);
+        drop(own.length ? 'Remove all ' + rows.length : 'Remove ' + (rows.length === 1 ? 'it' : 'them'), rows);
+      }
       if (d.lost) say1(d.lost, 'sb-bad', 'data-change-lost'); else if (d.typed) say1(d.typed, null, 'data-change-typed');
     }
     if (st.filling) say1('Reading ' + rowsSaid(st.filling) + '…', 'sb-muted', 'data-build-filling');
@@ -1228,6 +1265,40 @@ export function mount(host, build, o) {
     off.setAttribute('data-schedule-off', '');
     box.append(cad, at, mode, set, off);
     if (!st.build.spec.sources.length) { set.disabled = true; box.appendChild(el('span', 'sb-muted', 'Nothing here reads data')); }
+    return box;
+  }
+
+  /** What the build is told to do, a line for each thing. */
+  function linesPanel() {
+    const box = el('div', 'bcn-card sb-panel sb-lines'), was = (st.did && st.did.lines) || {};
+    box.setAttribute('data-build-lines', '');
+    const lines = C.linesOf(st.build), now = {};
+    const edits = () => Object.fromEntries(Object.entries(st.lines).filter(([k, t]) => t && lines.some((l) => l.key === k && l.text !== t)));
+    let go, undo;
+    const flag = () => { const n = Object.keys(edits()).length; if (go) { go.disabled = !n; undo.disabled = !n; } };
+    const fit = (t) => { t.style.height = 'auto'; t.style.height = t.scrollHeight + 2 + 'px'; };
+    for (const l of lines) {
+      const row = el('div', 'sb-line'), id = 'sb-line-' + l.key;
+      const name = el('label', null, l.label); name.htmlFor = id;
+      const cell = el('div'), t = el('textarea', 'bcn-field'); t.id = id; t.rows = 1; t.maxLength = C.LINE_MAX; t.setAttribute('data-build-line', l.key);
+      t.value = st.lines[l.key] ?? l.text; t.readOnly = !mine() || !o.revise;
+      if (l.key === 'purpose') t.placeholder = 'What is this for?';
+      const old = el('s'); old.setAttribute('data-line-was', l.key);
+      const show = () => { const v = t.value.trim(), before = v !== l.text ? l.text : l.key in was ? was[l.key] : ''; const ch = v !== l.text || (l.key in was && was[l.key] !== l.text); row.classList.toggle('is-changed', ch); old.textContent = before; old.hidden = !ch || !before; };
+      t.addEventListener('input', () => { st.lines[l.key] = t.value.trim(); fit(t); show(); flag(); });
+      // A line is what the build does, so it is never blank.
+      t.addEventListener('change', () => { if (t.value.trim()) return; delete st.lines[l.key]; t.value = l.text; fit(t); show(); flag(); });
+      cell.append(t, old); row.append(name, cell); box.appendChild(row); show(); now[l.key] = t;
+    }
+    requestAnimationFrame(() => Object.values(now).forEach(fit));
+    if (mine() && o.revise) {
+      const acts = el('div', 'sb-line-acts');
+      go = btn('Preview changes', 'bcn-btn--primary', () => { const e = edits(); void change(Object.entries(e).map(([k, t]) => lines.find((l) => l.key === k).label + ': ' + t).join('\n'), e); });
+      go.setAttribute('data-lines-preview', '');
+      undo = btn('Undo edits', 'bcn-btn--ghost', () => { st.lines = {}; draw(); });
+      undo.setAttribute('data-lines-undo', '');
+      acts.append(go, undo); box.appendChild(acts); flag();
+    }
     return box;
   }
 
@@ -1364,6 +1435,8 @@ export function mount(host, build, o) {
       const rn = btn(st.reading ? 'Reading…' : 'Refresh', 'bcn-btn--ghost', () => run(true));
       rn.setAttribute('data-build-run', ''); rn.disabled = st.reading; acts.appendChild(rn);
     }
+    const ls = btn('Instructions', 'bcn-btn--ghost', () => { st.panel = st.panel === 'lines' ? null : 'lines'; draw(); });
+    ls.setAttribute('data-build-instructions', ''); ls.setAttribute('aria-expanded', String(st.panel === 'lines')); acts.appendChild(ls);
     if (mine()) {
       const sc = btn(b.schedule ? 'Schedule ✓' : 'Schedule', 'bcn-btn--ghost', () => { st.panel = st.panel === 'schedule' ? null : 'schedule'; draw(); });
       sc.setAttribute('data-build-schedule', ''); acts.appendChild(sc);
@@ -1398,11 +1471,11 @@ export function mount(host, build, o) {
     headEl.appendChild(acts);
   }
 
-  async function change(t) {
+  async function change(t, edited) {
     // What was just typed is saved first, so the change starts from it.
     if (itself() && st.dirty) await keep();
     const mode = mine() ? 'revise' : 'fork';
-    if (o.revise) o.revise(t, contextOf(st.build, mode), mode, clone(st.build), st.dirty);
+    if (o.revise) o.revise(t, contextOf(st.build, mode, mode === 'revise' ? edited : null), mode, clone(st.build), st.dirty);
   }
   /** A line typed to SILO while this build is open. True where it is taken. */
   function asked(q, elsewhere) {
@@ -1431,6 +1504,7 @@ export function mount(host, build, o) {
     const line = changeLine();
     if (line) root.appendChild(line);
     if (st.panel === 'schedule') root.appendChild(schedulePanel());
+    if (st.panel === 'lines') root.appendChild(linesPanel());
     if (st.panel === 'versions') root.appendChild(versionsPanel());
     root.appendChild(body);
     // What SILO says about these rows stays put while they are drawn again.

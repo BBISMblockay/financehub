@@ -1239,6 +1239,18 @@ table.bcn-table.sb-table td { padding: 2px 6px; vertical-align: middle; }
 .sb-open { appearance: none; border: 0; background: none; padding: 0; font: 600 13px var(--bcn-font); color: var(--bcn-ink); cursor: pointer; text-align: left; margin-right: 6px; }
 .sb-open:hover { color: var(--bcn-accent); }
 /* What a change did, with its own Save and Discard. */
+.sb-lines { display: block; padding: 4px 12px 12px; }
+.sb-line { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; align-items: start; padding: 5px 0; }
+.sb-line + .sb-line { border-top: 1px solid var(--bcn-border); }
+.sb-line label { padding-top: 7px; font-size: 12px; font-weight: 600; color: var(--bcn-ink-3); }
+.sb-lines .sb-line textarea.bcn-field { display: block; width: 100%; min-height: 0; resize: none; overflow: hidden; font-size: 14px; line-height: 1.5; padding: 5px 8px; background: transparent; border-color: transparent; }
+.sb-lines .sb-line textarea.bcn-field:not([readonly]):hover, .sb-lines .sb-line textarea.bcn-field:focus { border-color: var(--bcn-border); }
+.sb-lines .sb-line textarea.bcn-field:focus { background: var(--bcn-surface); }
+.sb-line.is-changed textarea.bcn-field { background: var(--bcn-sunken); }
+.sb-line s { display: block; padding: 2px 9px; font-size: 12px; color: var(--bcn-ink-3); }
+.sb-line s[hidden] { display: none; }
+.sb-line-acts { display: flex; gap: 8px; padding-top: 10px; }
+@media (max-width: 600px) { .sb-line { grid-template-columns: minmax(0, 1fr); gap: 0; } }
 .sb-change { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 9px 12px; background: var(--bcn-sunken); border: 1px solid var(--bcn-border); border-radius: 8px; font-size: 13px; color: var(--bcn-ink-2); }
 .sb-change b { color: var(--bcn-ink); }
 .sb-change-ends { display: inline-flex; gap: 6px; margin-left: auto; }

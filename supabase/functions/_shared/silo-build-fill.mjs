@@ -72,7 +72,7 @@ async function callModel({ fetchImpl, apiKey, body, deadline, clock }) {
  * @param ai       { db, fetchImpl, apiKey, model, companyId, userId, sourceRef, newId } for the ledger and the model
  * @returns { patches, tried, unread, stopped } patches by row key, for applyFill
  */
-export async function fillRows({ rows, columns, detail = null, read, ai, deadline, clock = Date.now, limit = FILL_LIMIT }) {
+export async function fillRows({ rows, columns, purpose = '', detail = null, read, ai, deadline, clock = Date.now, limit = FILL_LIMIT }) {
   const none = { patches: {}, tried: 0, unread: 0, stopped: null };
   if (!needsFill(columns, detail)) return none;
   const due = dueRows(rows, limit);
@@ -106,22 +106,24 @@ export async function fillRows({ rows, columns, detail = null, read, ai, deadlin
   // Read in full with nothing to write: finished.
   for (const r of ready) if (!asks.includes(r)) put(r, {});
   if (asks.length) {
-    const why = await askModel({ rows: asks, columns, wants, put, failed, ai, deadline, clock });
+    const why = await askModel({ rows: asks, columns, purpose, wants, put, failed, ai, deadline, clock });
     stopped = why || stopped;
   }
   // Order never depends on which read answered first; a row not reached is left as it was.
   return { patches, tried: due.length, unread, stopped };
 }
 
-async function askModel({ rows, columns, wants, put, failed, ai, deadline, clock }) {
+async function askModel({ rows, columns, purpose, wants, put, failed, ai, deadline, clock }) {
   const wait = (list) => { for (const r of list) put(r, { n: r._due.n || 0 }); };
   if (!ai?.apiKey) { wait(rows); return 'off'; }
   const model = ai.model || DEFAULT_FILL_MODEL;
   const fills = columns.filter((c) => rows.some((r) => wants(r).includes(c)));
   const tool = fillTool(fills);
+  const why = typeof purpose === 'string' ? purpose.trim().slice(0, 600) : '';
+  const system = why ? `${FILL_SYSTEM}\nWhat the tracker is for, in its owner's words: ${why}` : FILL_SYSTEM;
   const bodyFor = (batch) => {
     const messages = [{ role: 'user', content: `Today is ${new Date(clock()).toISOString().slice(0, 10)}. Fill in these ${batch.length} rows with fill_rows.\n<rows>\n${JSON.stringify(batch.map((r, i) => rowForFill(r, columns, i))).replace(/</g, '\\u003c')}\n</rows>` }];
-    return { model, max_tokens: MAX_OUTPUT, system: FILL_SYSTEM, tools: [tool], messages: steerForcedTool(messages, { model, forceTool: 'fill_rows' }), ...modelRequestControls({ model, effort: 'low', forceTool: 'fill_rows' }) };
+    return { model, max_tokens: MAX_OUTPUT, system, tools: [tool], messages: steerForcedTool(messages, { model, forceTool: 'fill_rows' }), ...modelRequestControls({ model, effort: 'low', forceTool: 'fill_rows' }) };
   };
   const batches = [];
   for (let i = 0; i < rows.length; i += ROWS_PER_ASK) batches.push(rows.slice(i, i + ROWS_PER_ASK));

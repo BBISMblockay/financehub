@@ -3974,6 +3974,8 @@
       rowWork: function (node, board) { state.work = rowWork(node, board); return state.work.table; },
       // A change SILO made to a saved build is not saved until the person saves it.
       changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
+      // Instructions whose change did not come back stay written.
+      lines: state.buildMissed && state.buildRevision && state.buildRevision.context ? state.buildRevision.context.edited : null,
       // What the change was made to: Discard goes back to it, with what was not saved in it.
       base: state.buildRevision && !state.buildMissed && state.buildRevision.mode !== 'fork' ? state.buildRevision.base : null,
       baseDirty: !!(state.buildRevision && (state.fromChat ? state.buildRevision.from : state.buildRevision.changed)),

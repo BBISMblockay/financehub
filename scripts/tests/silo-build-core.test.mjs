@@ -275,3 +275,45 @@ test('what was typed is laid over what was saved meanwhile, cell by cell', async
   assert.deepEqual(out.rows.map((r) => [r._key, r.Subject, r.Notes, r.Owner]), [['n', 'New', '', ''], ['a', 'A2', 'typed', 'Jen'], ['m2', '', 'added', '']],
     'the run\'s rows and values, their typing, their added row, their removed row; one the run took away stays away');
 });
+
+const MAIL = (over = {}) => ({ title: 'Mail', schedule: null, spec: {
+  sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 'search_threads', arguments: { query: 'from:brett newer_than:2d', max: 25 } }],
+  blocks: [{ type: 'grid', source: 'C1', sort: { column: 'Due', dir: 'asc' }, columns: [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'Due', type: 'date' },
+    { name: 'Action', type: 'text', fill: 'What to do next.' }, { name: 'Status', type: 'choice', options: ['New', 'Done'], start: 'New' }] }], ...over } });
+const said = (b) => Object.fromEntries(C.linesOf(b).map((l) => [l.key, l.text]));
+
+test('a build with no words of its own says what it does, from its design', () => {
+  assert.deepEqual(said(MAIL()), { purpose: '', reads: 'Gmail: from brett, the last 2 days.', shows: 'Subject, Due, Action and Status.', writes: 'Action: What to do next.',
+    order: 'Due, earliest on top. Finished rows last.', runs: 'When you press Refresh. New rows start with Status New.' });
+  const b = { ...MAIL({ sources: [{ id: 'S1', kind: 'sql', sql: 'with recent as (select * from public.silo_sales_v2) select * from recent join bank_balances_v b on true' }],
+    blocks: [{ type: 'kpi', title: 'Cash', source: 'S1' }] }), schedule: { cadence: 'weekdays', at: '07:00', mode: 'append' } };
+  assert.deepEqual(said(b), { purpose: '', reads: 'SILO: sales and bank balances.', shows: 'Cash.', runs: 'Every weekday at 7:00 AM. Adds new rows.' });
+});
+
+test('a search SILO cannot put wholly into words is shown as it is', () => {
+  const reads = (query) => { const b = MAIL(); b.spec.sources[0].arguments.query = query; return said(b).reads; };
+  assert.equal(reads('is:unread newer_than:1d subject:"past due"'), 'Gmail: about "past due", the last day, unread.');
+  for (const q of ['from:brett -label:done', 'from:(brett OR dana)', 'samples from:brett']) assert.equal(reads(q), 'Gmail: ' + q + '.');
+});
+
+test('a line stands while its part does, and says what the part is once it changed another way', () => {
+  const b = C.stampWords(MAIL({ words: { purpose: 'Nothing from Brett is missed.', reads: 'Emails from Brett, the last two days.', order: 'Most urgent first.', nope: 'x', runs: 7 } }));
+  assert.deepEqual(Object.keys(b.spec.words), ['purpose', 'reads', 'order']);
+  assert.equal(said(b).order, 'Most urgent first.');
+  b.spec.blocks[0].sort = { column: 'Subject', dir: 'asc' };
+  C.stampWords(b);
+  assert.deepEqual([said(b).order, said(b).reads, said(b).purpose], ['Subject, A to Z. Finished rows last.', 'Emails from Brett, the last two days.', 'Nothing from Brett is missed.']);
+  b.spec.blocks[0].sort = { dir: 'asc', column: 'Due' };
+  assert.equal(said(b).order, 'Most urgent first.', 'back as it was, its words are true again');
+});
+
+test('a change: the person\'s own words stay word for word; the rest move only with their part', () => {
+  const base = C.stampWords(MAIL({ words: { purpose: 'P', reads: 'Brett\'s mail', shows: 'The table', order: 'Soonest first' } }));
+  const made = MAIL({ words: { purpose: 'P reworded', reads: 'Mail from Dana', shows: 'A table', order: 'By date' } });
+  made.spec.sources[0].arguments.query = 'from:dana';
+  assert.deepEqual(said(C.wordsAfter(base, made, { edited: { reads: 'whatever Dana sends' } })), { ...said(base), reads: 'whatever Dana sends' });
+  const talked = MAIL({ words: { reads: 'Mail from Dana', shows: 'A table' } }); talked.spec.sources[0].arguments.query = 'from:dana';
+  assert.deepEqual([said(C.wordsAfter(base, talked)).reads, said(talked).shows], ['Mail from Dana', 'The table']);
+  const not = MAIL(); C.wordsAfter(base, not, { edited: { reads: 'my bank' }, undone: ['reads'] });
+  assert.equal(said(not).reads, 'Brett\'s mail', 'what could not be done is not kept as if it were');
+});
