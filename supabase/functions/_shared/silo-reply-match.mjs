@@ -48,9 +48,10 @@ export function namesAnother(words, own, known = []) {
 /** One mailbox, written one way: Gmail ignores dots, and may hand the address back without them. */
 const address = (s) => { const [who, at] = String(s).trim().toLowerCase().split('@'); return at === 'gmail.com' || at === 'googlemail.com' ? who.replace(/\./g, '') + '@gmail.com' : who + '@' + at; };
 
+const ABOUT_WHOM = /\b(?:us(?:e|ing)|contacts?|recipient|consignee|attn|attention|send|ship to|label|address|e?mail|call|phone|reach|write|ask|tell|cc|copy|forward|via|person|details?)\b/i;
 /** The words without the sender's own name and address after them (the search
  *  hands a message over as one line, so a signature runs straight on). Only when
- *  nothing but contact details follows, and nothing leads into it. */
+ *  nothing but contact details follows and the words before it are finished. */
 export function withoutSignature(words, sender, called = '') {
   const own = address(sender), spelt = String(sender).split('@')[0].split(/[._-]+/).filter(Boolean);
   for (const m of words.matchAll(/[^\s<>()"',;]+@[^\s<>()"',;]+/g)) {
@@ -62,8 +63,13 @@ export function withoutSignature(words, sender, called = '') {
       if (!name.length) continue;
       const at = before.search(new RegExp('(?:^|\\s)' + name.map(safe).join('\\s+') + '$', 'i'));
       if (at < 1) continue;
-      const said = before.slice(0, at).replace(/(?:^|\s)(?:best|thanks|thank you|many thanks|regards|(?:kind|best|warm) regards|sincerely|cheers)[,.!]*\s*$/i, '').trim();
-      if (said && !/(?:[:,]|\b(?:to|at|for|with|by|from|is|am|and|or|contact|call|e?mail|ask|reach|via|attn|cc|see|write|tell))$/i.test(said)) return said;
+      const told = before.slice(0, at).trim(), said = told.replace(/(?:^|\s)(?:best|thanks|thank you|many thanks|regards|(?:kind|best|warm) regards|sincerely|cheers)[,.!]*$/i, '').trim();
+      if (!said) continue;
+      // A name with an address can be what they are telling you ("use Mia Stone
+      // mia@..."). It is a signature after a sign-off, or after a finished
+      // sentence or a date with nothing about whom to use or write to.
+      const done = /[.!?]$/.test(said) || new RegExp(`\\b(?:${MONTHS})[a-z]*\\.? \\d{1,2}(?:st|nd|rd|th)?(?:,? \\d{4})?$|\\b\\d{4}-\\d\\d-\\d\\d$`, 'i').test(said);
+      if (said !== told || (done && !ABOUT_WHOM.test(said.split(/(?<=[.!?])\s+/).pop()))) return said;
     }
   }
   return words;

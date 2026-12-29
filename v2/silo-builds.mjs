@@ -858,7 +858,14 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open) {
       // Numbers line up under their right-aligned header.
       if (NUMERIC.has(c.type)) td.style.textAlign = 'right';
       const by = C.siloWrote(r, c.name) ? el('span', 'sb-silo', 'SILO') : null;
-      let cell = cellInput(c, r[c.name], (v) => { ctl.setCell(r._key, c.name, v); if (by) by.hidden = !C.siloWrote({ ...r, [c.name]: v }, c.name); }, !canEdit || !!c.field || (!!by && c.type === 'link'), over, !!c.fill || !!(grid.replies && grid.replies.words === c.name));
+      let cell = cellInput(c, r[c.name], (v) => { ctl.setCell(r._key, c.name, v); if (by) by.hidden = !C.siloWrote({ ...r, [c.name]: v }, c.name); }, !canEdit || !!c.field, over, !!c.fill || !!(grid.replies && grid.replies.words === c.name));
+      // The email a reply came in opens from its row; its dots change it.
+      if (by && canEdit && grid.replies && grid.replies.link === c.name) {
+        const field = cell, b = el('button', 'sb-col-more', '⋯');
+        b.type = 'button'; b.setAttribute('aria-label', 'Change ' + c.name); b.setAttribute('data-link-change', '');
+        cell = el('span'); cell.append(cellInput(c, r[c.name], null, true), b);
+        b.addEventListener('click', () => { cell.replaceWith(field); field.focus(); });
+      }
       if (opens && !ci && c.field && !cell.querySelector('a') && cell.tagName !== 'A') {
         const b = el('button', 'sb-row-open'); b.type = 'button'; b.setAttribute('data-row-open', ''); b.setAttribute('aria-expanded', String(open === String(r._key)));
         b.appendChild(cell); b.addEventListener('click', () => ctl.openRow(open === String(r._key) ? null : r._key)); cell = b;

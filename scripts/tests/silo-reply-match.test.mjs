@@ -172,6 +172,8 @@ test('the sender\'s own signature is left out of what they said; anything else t
   assert.equal(R.withoutSignature(said + ' Mia Stone ms@harbor.example', 'ms@harbor.example', 'Mia Stone'), said);
   assert.equal((await of(said + ' Mia S. mia.stone@harbor.example', undefined, { addressDisplayNames: [{ displayName: 'Mia S.', emailAddress: 'mia.stone@harbor.example' }] })).words, said);
   assert.equal((await of(said + ' Mia S. mia.stone@harbor.example', 'Mia S. <mia.stone@harbor.example>')).words, said);
+  for (const lead of ['PO-7 paperwork: use', 'PO-7 paperwork recipient', 'PO-7 is late, new contact is on Jan 19', 'Here is the contact for PO-7.', 'PO-7 goes with']) assert.equal((await of(lead + sign)).words, lead + sign);
+  assert.equal((await of('PO-7 ships late, sorry. It lands Jan 19.' + sign)).words, 'PO-7 ships late, sorry. It lands Jan 19.');
   for (const kept of ['PO-7: send the label to Mia Stone mia.stone@harbor.example', 'PO-7 label goes here: Mia Stone mia.stone@harbor.example', said + ' Mia Stone mia.stone@harbor.example needs the label first',
     said + ' Sam Reed sam.reed@harbor.example', said + ' write mia.stone@harbor.example', 'Mia Stone mia.stone@harbor.example PO-7 lands Jan 19']) assert.equal((await of(kept)).words, kept);
 });
