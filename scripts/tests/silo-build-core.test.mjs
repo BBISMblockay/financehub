@@ -150,7 +150,7 @@ test('a written list loses a row only when the change names it', () => {
   const base = made([{ name: 'Step' }, NOTE], [{ _key: 'r1', _manual: true, Step: 'One', Notes: 'x' }, { _key: 'r2', _manual: true, Step: 'Two', Notes: '' }, { _key: 'r3', _manual: true, Step: 'Three', Notes: '' }], { source: null, key: null });
   const out = applyRevision(base, made([{ name: 'Step' }, NOTE], [{ _key: 'r3', _manual: true, Step: 'Three', Notes: 'done' }], { source: null, key: null, removed_rows: ['r2'] }), 'revise');
   assert.deepEqual(out.rows.map((r) => [r._key, r.Notes]), [['r3', 'done'], ['r1', 'x']]);
-  assert.equal('removed_rows' in out, false);
+  assert.deepEqual(out.removed_rows, ['r2'], 'kept out of the draft\'s next read too');
 });
 
 test('a changed statement keeps knowing rows by the key it still selects', () => {

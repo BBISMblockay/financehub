@@ -201,11 +201,24 @@ export function liveDates(build, question) {
 }
 
 const typed = (v) => v !== undefined && v !== null && v !== '' && v !== false;
+const typedIn = (r, columns) => columns.some((c) => !c.field && typed(r[c.name]));
 /** One read, whatever its id: an answer numbers its own reads from C1 again. */
 const readOf = (build, grid) => {
   const s = build.spec.sources.find((x) => x.id === (grid && grid.source));
   return s ? JSON.stringify(sorted(s.kind === 'sql' ? { sql: s.sql } : { connection: s.connection, tool: s.tool, arguments: s.arguments || {} })) : null;
 };
+
+/** Whether two builds of one name can know each other's rows: both written by
+ *  hand, or both the same kind of read, keyed by the same field. */
+export function sameRows(a, b) {
+  const of = (x) => {
+    const g = x.spec.blocks.find((n) => n.type === 'grid');
+    const s = g && x.spec.sources.find((n) => n.id === g.source);
+    return !g ? null : JSON.stringify(s ? [s.kind, s.connection || null, s.tool || null, g.key || Math.random()] : []);
+  };
+  const x = of(a), y = of(b);
+  return x === null || y === null || x === y;
+}
 
 /* A column the person typed in never becomes the source's: the source would
  * write over it on the next refresh. What they typed keeps its column, and the
@@ -251,8 +264,7 @@ function revisedRows(base, result, was, now, schedule) {
     : fresh.map((r) => ({ ...kept.find((k) => String(k._key) === String(r._key)), ...r }));
   const have = new Set(merged.map((r) => String(r._key)));
   const same = !now.source || readOf(base, was) === readOf(result, now);
-  const own = now.columns.filter((c) => !c.field).map((c) => c.name);
-  return [...merged, ...kept.filter((r) => !have.has(String(r._key)) && (same || own.some((n) => typed(r[n]))))].slice(0, C.ROWS_MAX);
+  return [...merged, ...kept.filter((r) => !have.has(String(r._key)) && (same || typedIn(r, now.columns)))].slice(0, C.ROWS_MAX);
 }
 
 /* What a revision brings back, laid over the build it changed. */
@@ -260,6 +272,8 @@ export function applyRevision(base, result, mode) {
   if (!result) return base;
   const out = clone(result);
   delete out.revision; delete out.removed_rows;
+  const gone = [...new Set([...((mode !== 'fork' && base && base.removed_rows) || []), ...(result.removed_rows || [])])];
+  if (gone.length && base && mode !== 'fork') { out.removed_rows = gone; result = { ...result, removed_rows: gone }; }
   if (!base) return out;
   if (mode === 'fork') {
     for (const k of ['id', 'version', 'shared', 'created_by', 'last_run_at', 'last_run_outcome', 'last_run_note', 'last_run_added', 'updated_at', 'next_run_at']) delete out[k];
@@ -299,10 +313,18 @@ export function changeOf(q, build) {
   const names = g ? g.columns.flatMap((c) => c.name.toLowerCase().split(/[^\p{L}\p{N}]+/u)).filter((w) => w.length > 3) : [];
   return names.some((n) => said.split(/[^\p{L}\p{N}]+/u).some((w) => w === n || w === n + 's')) || /\b(?:this|it|them|each)\b/.test(said) ? 'maybe' : '';
 }
+const designOf = (x) => ({ title: x.title, blocks: x.spec.blocks, sources: x.spec.sources, schedule: x.schedule || null });
 /** Whether a change left the build exactly as it was. */
 export function sameBuild(a, b) {
-  const of = (x) => JSON.stringify(sorted({ title: x.title, blocks: x.spec.blocks, sources: x.spec.sources, rows: rowOf(x).rows, schedule: x.schedule || null }));
+  const of = (x) => JSON.stringify(sorted({ ...designOf(x), rows: rowOf(x).rows }));
   return of(a) === of(b);
+}
+/** The same version of one build but for what was typed in rows a source fills:
+ *  a change can go on top. A written list's own rows come back in the change,
+ *  so there it would write over what was typed. */
+export function sameDesign(a, b) {
+  const g = a.spec.blocks.find((x) => x.type === 'grid');
+  return !!(g && g.source) && a.version === b.version && JSON.stringify(sorted(designOf(a))) === JSON.stringify(sorted(designOf(b)));
 }
 
 /* What is sent when the person asks for a change: the build as data. */
@@ -339,8 +361,10 @@ export async function readApp(o, source) {
 }
 
 /* Every SQL block re-read as the person; the grid's app source read through
- * their own connection when `withApps`. Returns how many grid rows were new. */
-export async function refresh(build, o, { withApps = false, grid: withGrid = true } = {}) {
+ * their own connection when `withApps`. Returns how many grid rows were new.
+ * A `draft` is a change nobody has saved yet: a row someone typed in stays
+ * though the read no longer finds it, and a row the change removed stays out. */
+export async function refresh(build, o, { withApps = false, grid: withGrid = true, draft = false } = {}) {
   const data = {};
   await Promise.all(build.spec.sources.filter((s) => s.kind === 'sql').map((s) =>
     readSql(o, s.sql).then((rows) => { data[s.id] = { rows }; }, (e) => { data[s.id] = { error: String(e && e.message || e) }; })));
@@ -353,8 +377,13 @@ export async function refresh(build, o, { withApps = false, grid: withGrid = tru
         ? C.rowsFromSource(data[src.id] && data[src.id].rows, { columns: grid.columns, key: grid.key || null, source: src.id })
         : C.rowsFromSource(C.appResultRows(await readApp(o, src), grid.rows_path || src.rows_path || null, grid, { allowEmpty: (build.schedule && build.schedule.mode) === 'append' }), { columns: grid.columns, key: grid.key || null, source: src.id });
       if (src.kind === 'sql' && data[src.id] && data[src.id].error) throw new Error(data[src.id].error);
-      const merged = C.mergeRows(build.rows || [], incoming, grid.columns, (build.schedule && build.schedule.mode) || 'refresh');
-      build.rows = merged.rows;
+      const gone = new Set(draft ? build.removed_rows || [] : []);
+      const merged = C.mergeRows(build.rows || [], incoming.filter((r) => !gone.has(r._key)), grid.columns, (build.schedule && build.schedule.mode) || 'refresh');
+      if (draft) {
+        const have = new Set(merged.rows.map((r) => String(r._key)));
+        merged.rows.push(...(build.rows || []).filter((r) => !have.has(String(r._key)) && typedIn(r, grid.columns)));
+      }
+      build.rows = merged.rows.slice(0, C.ROWS_MAX);
       added = merged.added;
     } catch (e) { gridError = String(e && e.message || e); }
   }
@@ -665,7 +694,7 @@ function drawWhatIf(host, b, bi, ctl) {
  * saved build carrying a change that has not been saved, so Save is offered.
  */
 export function mount(host, build, o) {
-  const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null, touched: false, problem: '', question: null };
+  const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null, touched: false, problem: '', question: null, draft: o.changed === true };
   const root = el('section', 'sb-build');
   root.setAttribute('data-silo-build', st.build.id || 'new');
   host.appendChild(root);
@@ -721,14 +750,19 @@ export function mount(host, build, o) {
         if (same.error) throw new Error(same.error.message);
         const there = (same.data || [])[0] && normalise(same.data[0]);
         if (there) {
-          st.question = { words: 'Not saved yet. You already have “' + there.title + '”.', options: [
-            ['Update it', 'update', () => {
-              const mine = st.build; st.question = null;
-              st.build = applyRevision(there, { ...clone(mine), schedule: mine.schedule || undefined }, 'revise');
-              for (const x of mine.spec.asks || []) cameFrom(st.build, x);
-              st.dirty = true; draw(); void save();
-            }],
-            ['Save as new', 'new', () => { void save(true); }]] };
+          const held = o.heldBuild && o.heldBuild(there.id);
+          const update = ['Update it', 'update', () => {
+            const mine = st.build; st.question = null;
+            const fresh = { ...clone(mine), schedule: mine.schedule || undefined };
+            const g = fresh.spec.blocks.find((b) => b.type === 'grid');
+            // Written rows are numbered r1, r2 in every build: these are other rows.
+            if (!g || !g.source) fresh.rows = (fresh.rows || []).map((r) => ({ ...r, _key: 'm' + crypto.randomUUID().slice(0, 13) }));
+            st.build = applyRevision(there, fresh, 'revise');
+            for (const x of mine.spec.asks || []) cameFrom(st.build, x);
+            st.dirty = st.draft = true; draw(); void save();
+          }];
+          st.question = { words: 'Not saved yet. You already have “' + there.title + '”' + (held ? ', with changes not saved.' : '.'), options: [
+            ...(!held && sameRows(there, st.build) ? [update] : []), ['Save as new', 'new', () => { void save(true); }]] };
           return;
         }
       }
@@ -760,7 +794,7 @@ export function mount(host, build, o) {
       Object.assign(st.build, { id: r.data.id, version: r.data.version, shared: r.data.shared, created_by: r.data.created_by,
         forked_from: r.data.forked_from || undefined, updated_at: r.data.updated_at, next_run_at: r.data.next_run_at });
       root.setAttribute('data-silo-build', st.build.id);
-      st.dirty = st.touched = false; st.versions = null;
+      st.dirty = st.touched = st.draft = false; st.versions = null; delete st.build.removed_rows;
       if (o.onSaved) o.onSaved(clone(st.build));
     } catch (e) {
       notSaved(/row-level security|permission|42501/i.test(String(e && e.message)) ? 'Not saved: your access does not allow this change.' : 'Not saved: ' + String(e && e.message || e));
@@ -782,7 +816,7 @@ export function mount(host, build, o) {
   async function run(pressed) {
     st.reading = true; paintHead();
     const read = st.build, reads = whatItReads(read), rows = clone(read.rows || []), before = JSON.stringify(rows);
-    const out = await refresh(read, o, { withApps: true });
+    const out = await refresh(read, o, { withApps: true, draft: st.draft });
     // A newer saved one took its place meanwhile: what was read is not it.
     if (st.build !== read) return run(pressed);
     st.data = out.data; st.readError = out.gridError; st.reading = false;
@@ -942,7 +976,7 @@ export function mount(host, build, o) {
           const r = await o.db.from('silo_builds').select('*').eq('id', b.id).maybeSingle();
           const was = !r.error && r.data && normalise(r.data);
           if (!was) { say('The saved one could not be read.', 'error'); return false; }
-          st.build = was; st.dirty = st.touched = false; st.problem = ''; st.panel = null; st.versions = null;
+          st.build = was; st.dirty = st.touched = st.draft = false; st.problem = ''; st.panel = null; st.versions = null;
           if (o.onSaved) o.onSaved(clone(was));
           draw(); void readFigures(); say('Back to the saved one', 'pos');
         }, { key: 'discard' });
@@ -961,7 +995,7 @@ export function mount(host, build, o) {
       const fk = btn('Copy', 'bcn-btn--ghost', () => {
         const copy = clone(st.build);
         for (const k of ['id', 'version', 'shared', 'created_by', 'last_run_at', 'last_run_outcome', 'last_run_note', 'last_run_added', 'updated_at', 'next_run_at']) delete copy[k];
-        delete copy.spec.asks;
+        delete copy.spec.asks; delete copy.removed_rows;
         copy.forked_from = st.build.id; copy.title = (st.build.title + ' copy').slice(0, 100);
         if (o.openBuild) o.openBuild(copy);
       });
@@ -1048,7 +1082,7 @@ export function mount(host, build, o) {
   void run_initial();
   async function run_initial() {
     st.reading = true; paintHead();
-    const out = await refresh(st.build, o, { withApps: false });
+    const out = await refresh(st.build, o, { withApps: false, draft: st.draft });
     st.data = out.data; st.readError = out.gridError; st.reading = false;
     showFigures();
     if (root.isConnected || !host.isConnected) draw();
@@ -1196,5 +1230,5 @@ export async function load(o, id) {
 }
 
 if (typeof window !== 'undefined') {
-  window.SiloBuilds = Object.freeze({ missedRun, runTrouble, normalise, fromTiles, fromAnswer, liveDates, cameFrom, reopened, changeOf, sameBuild, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, namedIn, pickNamed, findNamed, core: C });
+  window.SiloBuilds = Object.freeze({ missedRun, runTrouble, normalise, fromTiles, fromAnswer, liveDates, cameFrom, reopened, changeOf, sameBuild, sameDesign, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, namedIn, pickNamed, findNamed, core: C });
 }

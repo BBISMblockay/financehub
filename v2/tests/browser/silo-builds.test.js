@@ -35,7 +35,17 @@ const MUTATIONS = {
   // A block may name any source, not only the build's own.
   anysource: ['/silo-builds.mjs', "    if (CHART[b.type]) return ids.has(b.source) && sources.find((s) => s.id === b.source).kind === 'sql';", "    if (CHART[b.type]) return true;"],
   // Opening a build reads the connected app by itself.
-  appondraw: ['/silo-builds.mjs', "    const out = await refresh(st.build, o, { withApps: false });", "    const out = await refresh(st.build, o, { withApps: true });"],
+  appondraw: ['/silo-builds.mjs', "    const out = await refresh(st.build, o, { withApps: false, draft: st.draft });", "    const out = await refresh(st.build, o, { withApps: true });"],
+  // The first read of a change drops the rows it no longer finds, notes and all.
+  draftread: ['/silo-builds.mjs', "      if (draft) {", "      if (0) {"],
+  // Reopening a chat takes the place of what was typed and not saved.
+  heldlost: ['/today-canvas.js', "        var held = ", "        var held = 0 && "],
+  // A save goes past edits still held on that build.
+  heldtwin: ['/silo-builds.mjs', "...(!held && sameRows(", "...(sameRows("],
+  // A build of other rows takes the place of one that shares its name.
+  otherrows: ['/silo-builds.mjs', "&& sameRows(there, st.build) ? ", "? "],
+  // Two builds' own r1 are taken for one row.
+  samekeys: ['/silo-builds.mjs', "if (!g || !g.source) fresh.rows = ", "if (0) fresh.rows = "],
   // Adding new rows also rewrites the ones already there, blanking the person's own columns.
   appendover: ['/silo-build-core.mjs', "      if (was) {", "      if (was) { for (const n of own) was[n] = '';"],
   // Save writes over a build that changed since it was opened.
@@ -59,15 +69,13 @@ const MUTATIONS = {
   // An old change is laid over a build saved again since.
   oldchange: ['/silo-builds.mjs', "base.version === made.build_version ? { base } : { moved: base }", "{ base }"],
   // A copy is taken for the build its answer was saved as.
-  copyasks: ['/silo-builds.mjs', "        delete copy.spec.asks;\n", ""],
+  copyasks: ['/silo-builds.mjs', "        delete copy.spec.asks; delete", "        delete"],
   // A second build of the same name is saved without a word.
   samename: ['/silo-builds.mjs', "        if (there) {", "        if (0) {"],
   // An edit not saved yet looks like any other.
   quietedit: ['/silo-builds.mjs', "    if (flag) flag.hidden = false;", ""],
   // A failed save is said once and gone.
   fleeting: ['/silo-builds.mjs', "m) => { st.problem = m; say(", "m) => { say("],
-  // After a save, the list still opens the copy from before it.
-  stalecopy: ['/today-canvas.js', "return s === state || buildOf(s).id !== b.id; });\n        if (S.siloBuild && S.siloBuild !== state && buildOf(S.siloBuild).id === b.id) S.siloBuild = null;", "return true; });"],
   // A change made in an answer is gone when the page moves on.
   answerlost: ['/today-canvas.js', "[S.siloBuild, S.ask].forEach(", "[S.siloBuild].forEach("],
   // A change typed to SILO over an open build becomes a new build.
@@ -383,7 +391,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq([upd.spec.asks, upd.schedule, upd.rows.length], [['r-1'], BRETT.schedule, 1], 'and keeps its rows and schedule');
     await back.close();
 
-    R.test('once one copy is saved, an older one still held is not what the list opens', async () => {});
+    R.test('what was typed and not saved is kept when a chat is reopened', async () => {});
     back = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), ...CHAT(DUE), silo_builds: [{ ...HELD, id: 'b-9', version: 4 }] }, { cachedCompany: CO, ready: READY, rpc: RPC });
     const boards = async () => { await back.getByRole('button', { name: 'Workflows', exact: true }).click(); await back.getByRole('button', { name: 'Boards', exact: true }).click();
       await until(back, () => !!document.querySelector('[data-build-row="b-9"]')); };
@@ -395,8 +403,35 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await back.evaluate(() => { window.__FIXTURE_UPDATE_ONE__ = (t, patch) => { if (t !== 'silo_builds') return undefined; const row = Object.assign({}, window.__FIXTURE_TABLES__.silo_builds[0], JSON.parse(JSON.stringify(patch)), { version: 5 }); window.__FIXTURE_TABLES__.silo_builds = [row]; return row; }; });
     await back.click('[data-ask="done"] [data-build-save]');
     await until(back, () => /✓ Saved/.test((document.querySelector('[data-ask="done"] [data-build-save]') || {}).textContent || ''));
+    R.eq((await writes(back, 'silo_builds', 'update'))[0].patch.rows.map((r) => r.Notes), ['older edit'], 'the change went on top of it');
     await boards();
     R.eq(/Not saved/.test(await back.locator('[data-build-row="b-9"]').innerText()), false);
+    await back.close();
+
+    R.test('where a change cannot go on top of what was typed, what was typed opens', async () => {});
+    const STEPS = { ...HELD, id: 'b-9', version: 4, schedule: null, spec: { kind: 'tracker', sources: [], blocks: [{ type: 'grid', title: 'Steps', columns: [{ name: 'Step', type: 'text' }, { name: 'Notes', type: 'text' }] }] },
+      rows: [{ _key: 'r1', _manual: true, Step: 'Call supplier', Notes: 'typed' }] };
+    back = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), ...CHAT({ title: 'Mail', spec: { ...STEPS.spec, blocks: [{ ...STEPS.spec.blocks[0], columns: [...STEPS.spec.blocks[0].columns, { name: 'Due', type: 'date' }] }] }, rows: STEPS.rows, revision: 'revise', build_id: 'b-9', build_version: 4 }), silo_builds: [STEPS] }, { cachedCompany: CO, ready: READY, rpc: RPC });
+    await boards(); await back.click('[data-build-row="b-9"] .sb-open');
+    await until(back, () => !!document.querySelector('.tc-private-build [data-silo-build="b-9"]'));
+    await back.fill('[aria-label="Notes"]', 'confirmed Friday'); await back.dispatchEvent('[aria-label="Notes"]', 'change');
+    await back.click('[data-chats-toggle]'); await back.click('[data-chat="c-1"]');
+    await until(back, () => /has changes not saved yet/.test(document.getElementById('status').textContent));
+    await until(back, () => !!document.querySelector('.tc-private-build [data-silo-build="b-9"]'));
+    R.eq(await shown(back), { id: 'b-9', save: 'Save', due: false, note: 'confirmed Friday' });
+    await back.close();
+
+    R.test('a change to a build SILO reads itself keeps a typed row its read no longer finds', async () => {});
+    const PO = { id: 'R1', kind: 'sql', sql: 'select po_id, vendor, due from POGRID' };
+    const POS = (cols) => ({ kind: 'tracker', sources: [PO], blocks: [{ type: 'grid', title: 'POs', source: 'R1', key: 'po_id', columns: [{ name: 'Vendor', type: 'text', field: 'vendor' }, { name: 'Notes', type: 'text' }, ...cols] }] });
+    back = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), ...CHAT({ title: 'Mail', spec: POS([{ name: 'Due', type: 'date', field: 'due' }]), removed_rows: ['C'], revision: 'revise', build_id: 'b-9', build_version: 4 }),
+      silo_builds: [{ ...HELD, id: 'b-9', version: 4, schedule: null, spec: POS([]), rows: [{ _key: 'A', _source: 'R1', Vendor: 'Acme', Notes: 'typed' }, { _key: 'C', _source: 'R1', Vendor: 'Gone', Notes: 'x' }] }] },
+      { cachedCompany: CO, ready: READY, rpc: { ...RPC, chat_run_readonly_query: (args) => String((args && args.query) || '').includes('POGRID') ? [{ po_id: 'B', vendor: 'Beta', due: '2026-12-30' }, { po_id: 'C', vendor: 'Gone', due: '2026-12-30' }] : [] } });
+    await back.click('[data-chats-toggle]'); await back.click('[data-chat="c-1"]');
+    await until(back, () => !!document.querySelector('[data-ask="done"] tr[data-row="B"]'));
+    await back.click('[data-build-save]');
+    await until(back, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'));
+    R.eq((await writes(back, 'silo_builds', 'update'))[0].patch.rows.map((r) => [r._key, r.Notes, r.Due]), [['B', '', '2026-12-30'], ['A', 'typed', '']]);
     await back.close();
 
     R.test('an old change is never laid over a build saved again since', async () => {});
@@ -493,6 +528,32 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const [made0, put0] = await twin('update');
     R.eq([made0.length, put0[0].filters.find((f) => f.col === 'id').val, put0[0].patch.rows.map((r) => r._key + (r.Notes || ''))], [0, 'b-9', ['t8', 't1typed']], 'Update it keeps its rows');
     R.eq((await twin('new'))[0].length, 1);
+    const LIST = { ...STEPS, rows: [{ _key: 'r1', _manual: true, Step: 'Call supplier', Notes: 'confirmed Friday' }] };
+    const other = async (answer, first) => {
+      const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [LIST] }, { cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: { answer: 'Here is your build.', queries_run: [], canvas_build: answer } } } });
+      if (first) await first(p);
+      await askIt(p, 'list the steps');
+      await until(p, () => !!document.querySelector('[data-ask="done"] [data-build-save]'));
+      await p.click('[data-build-save]');
+      await until(p, () => !!document.querySelector('[data-build-question]'));
+      return p;
+    };
+    let list = await other({ title: 'Mail', spec: STEPS.spec, rows: [{ _key: 'r1', _manual: true, Step: 'Book freight', Notes: '' }] });
+    await list.click('[data-build-answer="update"]');
+    await until(list, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'));
+    R.eq((await writes(list, 'silo_builds', 'update'))[0].patch.rows.map((r) => [r.Step, r.Notes]).sort(), [['Book freight', ''], ['Call supplier', 'confirmed Friday']], 'two builds\' first rows are two rows');
+    await list.close();
+    list = await other({ ...DUE, revision: undefined, rows: [] });
+    R.eq(await list.locator('[data-build-answer]').evaluateAll((e) => e.map((x) => x.dataset.buildAnswer)), ['new'], 'a build whose rows cannot be matched is only ever a new one');
+    await list.close();
+    list = await other({ title: 'Mail', spec: STEPS.spec, rows: [] }, async (p) => {
+      await p.getByRole('button', { name: 'Workflows', exact: true }).click(); await p.getByRole('button', { name: 'Boards', exact: true }).click();
+      await p.click('[data-build-row="b-9"] .sb-open');
+      await until(p, () => !!document.querySelector('.tc-private-build [data-silo-build="b-9"]'));
+      await p.fill('[aria-label="Notes"]', 'not saved'); await p.dispatchEvent('[aria-label="Notes"]', 'change');
+    });
+    R.ok('one with edits not saved is not written past them', /with changes not saved/.test(await text(list, '[data-build-question]')) && await list.locator('[data-build-answer="update"]').count() === 0);
+    await list.close();
 
     // ── 5d: delete ──────────────────────────────────────────────────────
     R.test('Delete asks once, says what happened, and leaves the page', async () => {});

@@ -3973,12 +3973,10 @@
       rowWork: function (node, board) { state.work = rowWork(node, board); return state.work.table; },
       // A change SILO made to a saved build is not saved until the person saves it.
       changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
-      // The saved one is the only one: an older copy still held is let go.
       onSaved: function (b) {
         state.build = b;
-        S.unsavedBuilds = (S.unsavedBuilds || []).filter(function (s) { return s === state || buildOf(s).id !== b.id; });
-        if (S.siloBuild && S.siloBuild !== state && buildOf(S.siloBuild).id === b.id) S.siloBuild = null;
-      }, onDeleted: buildGone };
+        if (S.siloBuild && S.siloBuild !== state && buildOf(S.siloBuild).id === b.id && !S.siloBuild.buildCtl.dirty) S.siloBuild = null;
+      }, onDeleted: buildGone, heldBuild: function (id) { return unsavedBuilds().some(function (s) { return s !== state && buildOf(s).id === id; }); } };
   }
   function buildOf(s) { return (s && ((s.buildCtl && s.buildCtl.build) || s.build)) || {}; }
   /** A build that was deleted leaves the page too: open, held or scheduled. */
@@ -4570,6 +4568,12 @@
         try { was = await B.reopened({ db: S.db, companyId: S.company && S.company.id }, res.build, res.requestId); }
         catch (e) { was = null; }
         if (S.ask !== a) return;
+        // Edits not saved yet are the person's: the change goes on top of them
+        // where they only filled in rows; otherwise they are what opens.
+        var is = was && (was.saved || was.moved || was.base);
+        var held = is && unsavedBuilds().filter(function (s) { return buildOf(s).id === is.id; })[0];
+        if (held && was.base && B.sameDesign(was.base, buildOf(held))) was.base = buildOf(held);
+        else if (held) { status('“' + clip(is.title, 60) + '” has changes not saved yet. Save or discard them first.', 'warn', 8000); S.ask = null; resumeBuild(held); return; }
         if (!was || was.saved || was.moved) {
           res.build = res.tiles = null;
           res.answer = !was ? 'This build could not be read. Open it from Boards.'
@@ -4578,7 +4582,7 @@
           arrive(a);
           return;
         }
-        if (was.base) a.buildRevision = { base: was.base, mode: 'revise', context: B.contextOf(was.base, 'revise'), changed: true };
+        if (was.base) a.buildRevision = { base: was.base, mode: 'revise', context: B.contextOf(was.base, 'revise'), changed: true, from: held || undefined };
       }
       if (made) B.liveDates(made, a.q);
       if (made && a.buildRevision) made = B.applyRevision(a.buildRevision.base, made, a.buildRevision.mode);
