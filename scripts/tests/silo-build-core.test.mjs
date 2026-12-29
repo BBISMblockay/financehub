@@ -103,3 +103,74 @@ test('manual refresh rejects mixed valid and malformed rows rather than blanking
     assert.deepEqual(build.rows,before);
   } finally { globalThis.fetch=original; }
 });
+
+// A change to a build (applyRevision, v2/silo-builds.mjs). 2026-12-28: a change
+// to a tracker read Gmail again, and the one email it found replaced every row.
+const { applyRevision, normalise } = await import('../../v2/silo-builds.mjs');
+const APP = { id: 'C1', kind: 'app', connection: 'Mail', tool: 'search', arguments: { q: 'a' } };
+const made = (columns, rows, { schedule, source = APP, key = 'id', ...more } = {}) => normalise({ title: 'T', rows, schedule, ...more,
+  spec: { sources: source ? [source] : [], blocks: [{ type: 'grid', title: 'T', ...(source ? { source: source.id } : {}), ...(key ? { key } : {}), columns }] } });
+const SUBJ = { name: 'Subject', field: 'subject' }, BODY = { name: 'Body', field: 'body' }, NOTE = { name: 'Notes' };
+const gridOf = (b) => b.spec.blocks[0];
+
+test('a change that reads again keeps the rows its read did not find, in every mode', () => {
+  const rows = [{ _key: 'a', Subject: 'A', Notes: 'typed' }, { _key: 'b', Subject: 'B', Notes: '' }, { _key: 'c', Subject: 'C', Notes: '' }, { _key: 'm', _manual: true, Subject: 'mine', Notes: '' }];
+  const read = [{ _key: 'c', Subject: 'C', Body: 'text c' }, { _key: 'd', Subject: 'D', Body: 'text d' }];
+  for (const schedule of [undefined, { cadence: 'daily', at: '07:00', mode: 'refresh' }, { cadence: 'daily', at: '07:00', mode: 'append' }]) {
+    const out = applyRevision(made([SUBJ, NOTE], rows, { schedule }), made([SUBJ, BODY, NOTE], read), 'revise');
+    const by = Object.fromEntries(out.rows.map((r) => [r._key, r]));
+    assert.deepEqual(Object.keys(by).sort(), ['a', 'b', 'c', 'd', 'm'], JSON.stringify(schedule));
+    assert.equal(by.a.Notes, 'typed'); assert.equal(by.c.Body, 'text c'); assert.equal(by.d.Body, 'text d');
+  }
+});
+
+test('more than 30 rows: the new rows and the new column still arrive', () => {
+  const rows = Array.from({ length: 40 }, (_, i) => ({ _key: 'k' + i, Subject: 'S' + i, Notes: 'n' + i }));
+  const out = applyRevision(made([SUBJ, NOTE], rows, { schedule: { cadence: 'daily', mode: 'append' } }), made([SUBJ, BODY, NOTE], [{ _key: 'k3', Subject: 'S3', Body: 'x' }, { _key: 'new', Subject: 'N', Body: 'y' }]), 'revise');
+  assert.equal(out.rows.length, 41);
+  assert.deepEqual(out.rows.find((r) => r._key === 'k3'), { _key: 'k3', Subject: 'S3', Body: 'x', Notes: 'n3' });
+});
+
+test('a refreshing build that now reads something else drops only rows nobody typed in', () => {
+  const rows = [{ _key: 'a', Subject: 'A', Notes: 'typed' }, { _key: 'b', Subject: 'B', Notes: '' }];
+  const out = applyRevision(made([SUBJ, NOTE], rows), made([SUBJ, NOTE], [{ _key: 'c', Subject: 'C' }], { source: { ...APP, arguments: { q: 'other' } } }), 'revise');
+  assert.deepEqual(out.rows.map((r) => r._key), ['c', 'a']);
+});
+
+test('a column typed in is never handed to the source', () => {
+  const base = made([SUBJ, NOTE], [{ _key: 'a', Subject: 'A', Notes: 'mine' }]);
+  const same = applyRevision(base, made([SUBJ, { name: 'Notes', field: 'body' }], [{ _key: 'a', Subject: 'A', Notes: 'from mail' }]), 'revise');
+  assert.deepEqual(gridOf(same).columns.map((c) => [c.name, c.field]), [['Subject', 'subject'], ['Notes', undefined], ['Notes (source)', 'body']]);
+  assert.deepEqual(same.rows, [{ _key: 'a', Subject: 'A', Notes: 'mine', 'Notes (source)': 'from mail' }]);
+  const renamed = applyRevision(base, made([SUBJ, { name: 'Body', field: 'body', from: 'Notes' }], [{ _key: 'a', Subject: 'A', Body: 'from mail' }]), 'revise');
+  assert.deepEqual(renamed.rows, [{ _key: 'a', Subject: 'A', Notes: 'mine', Body: 'from mail' }]);
+});
+
+test('a written list loses a row only when the change names it', () => {
+  const base = made([{ name: 'Step' }, NOTE], [{ _key: 'r1', _manual: true, Step: 'One', Notes: 'x' }, { _key: 'r2', _manual: true, Step: 'Two', Notes: '' }, { _key: 'r3', _manual: true, Step: 'Three', Notes: '' }], { source: null, key: null });
+  const out = applyRevision(base, made([{ name: 'Step' }, NOTE], [{ _key: 'r3', _manual: true, Step: 'Three', Notes: 'done' }], { source: null, key: null, removed_rows: ['r2'] }), 'revise');
+  assert.deepEqual(out.rows.map((r) => [r._key, r.Notes]), [['r3', 'done'], ['r1', 'x']]);
+  assert.deepEqual(out.removed_rows, ['r2'], 'kept out of the draft\'s next read too');
+});
+
+test('a changed statement keeps knowing rows by the key it still selects', () => {
+  const sql = (s) => ({ id: 'R1', kind: 'sql', sql: s });
+  const base = made([SUBJ, NOTE], [{ _key: 'a', Subject: 'A', Notes: 'x' }], { source: sql('select po_id, subject from t'), key: 'po_id' });
+  assert.equal(gridOf(applyRevision(base, made([SUBJ, BODY, NOTE], undefined, { source: sql('select po_id, subject, body from t'), key: null }), 'revise')).key, 'po_id');
+  assert.equal(gridOf(applyRevision(base, made([SUBJ, BODY, NOTE], undefined, { source: sql('select vendor, subject from t'), key: null }), 'revise')).key, undefined);
+});
+
+test('choices make a choice column, whatever the answer called it', () => {
+  for (const type of ['dropdown', 'text', undefined, 'choice'])
+    assert.deepEqual(C.cleanColumn({ name: 'Status', type, options: ['New', 'Done'] }), { name: 'Status', type: 'choice', options: ['New', 'Done'] });
+  assert.equal(C.cleanColumn({ name: 'Body', type: 'text' }).type, 'text');
+  assert.equal(C.cleanColumn({ name: 'Due', type: 'date', options: ['x'] }).type, 'date');
+});
+
+test('which typed lines are about the open build', async () => {
+  const { changeOf } = await import('../../v2/silo-builds.mjs');
+  const b = made([SUBJ, NOTE, { name: 'Action Item' }], []);
+  for (const q of ['Make Status a dropdown: New, Waiting, Done', 'please add a due date column', 'put overdue rows on top', 'add a chart of rows by owner', 'make Status a dropdown in this tracker', 'please add a column to the tracker']) assert.equal(changeOf(q, b), 'change', q);
+  for (const q of ['add the description or notes containing the actual email content', 'change this to weekly', 'make a tracker of open POs', 'show me a table of late shipments', 'add another tracker for Jenny']) assert.equal(changeOf(q, b), 'maybe', q);
+  for (const q of ['add a task for Jenny to call the factory', 'what is overdue in the tracker?', 'which rows are late', 'create a purchase order']) assert.equal(changeOf(q, b), '', q);
+});

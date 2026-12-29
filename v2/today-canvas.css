@@ -1198,6 +1198,11 @@ table.bcn-table.tc-tile-table th.tc-n, table.bcn-table.tc-tile-table td.tc-n { t
 .sb-pills .bcn-pill { font-size: 11px; }
 .sb-bad { color: var(--bcn-neg); }
 .sb-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sb-unsaved { background: color-mix(in oklab, var(--bcn-warn) 18%, transparent); color: var(--bcn-ink); border-color: var(--bcn-warn); }
+.sb-pills [hidden], .sb-actions > [hidden] { display: none; }
+.bcn-card.sb-ask { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; }
+.sb-ask > span { flex: 1 1 auto; }
+.sb-once { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
 .sb-panel { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; }
 .sb-panel .bcn-field { width: auto; }
 .sb-versions table.bcn-table { width: 100%; }

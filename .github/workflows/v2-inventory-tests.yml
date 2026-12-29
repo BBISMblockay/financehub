@@ -764,15 +764,17 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/silo-builds.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the builds suite"; exit 1; fi
-          for m in $names; do
-            out="$(SILO_BUILDS_MUTATION="$m" node v2/tests/browser/silo-builds.test.js 2>&1)" && rc=0 || rc=$?
+          one() {
+            out="$(SILO_BUILDS_MUTATION="$1" node v2/tests/browser/silo-builds.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the builds suite -- the guard it removes is untested"; exit 1
+              echo "::error::mutation $1 did not fail the builds suite -- the guard it removes is untested"; return 1
             fi
             if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
             fi
-          done
+          }
+          export -f one
+          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
       - name: A saved dashboard opens on the canvas as itself
         run: node v2/tests/browser/silo-boards.test.js
       - name: The board guards, removed, must break it

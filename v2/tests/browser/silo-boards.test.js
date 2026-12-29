@@ -46,7 +46,7 @@ const MUTATIONS = {
   // A link that carries filters opens without them.
   nofilters: ['/today-canvas.js', "if (k.indexOf('f.') === 0) carried.set(k, v);", ''],
   // Opening another build drops the edits on this one.
-  dropsbuild: ['/today-canvas.js', 'return S.unsavedBuilds = all.filter(', 'return all.filter('],
+  dropsbuild: ['/today-canvas.js', 'return S.unsavedBuilds = held;', 'return held;'],
   // A build with unsaved edits reads like any other in the list.
   hidesunsaved: ['/silo-builds.mjs', "for (const u of o.unsaved || []) {", 'for (const u of []) {'],
   // A reload of a filtered board comes back unfiltered.
