@@ -127,8 +127,12 @@ test('every Affiliate Studio guard and step belongs to a shard that runs', () =>
   });
   const names = /for m in (.+); do/.exec(steps[0])[1].split(' ');
   assert.equal(new Set(names).size, names.length, 'no guard is listed twice');
+  // Both ways: eight guards sat in the suite for weeks in no shard's list.
   const suite = read('v2/tests/browser/affiliate-studio.test.js');
-  for (const m of names) assert.match(suite, new RegExp(`^ {2}${m}: \\[`, 'm'), `${m} is a mutation the suite knows`);
+  const map = suite.slice(suite.indexOf('const MUTATIONS = {'));
+  const known = [...map.slice(0, map.indexOf('\n};')).matchAll(/^ {2}([A-Za-z0-9_]+): \[/gm)].map((m) => m[1]);
+  assert.deepEqual([...names].sort(), known.sort(), 'the list is exactly the guards the suite defines');
+  assert.ok(read(FILES[1]).includes("'v2/tests/browser/affiliate-studio.test.js'"), 'and a guard added to the suite alone runs this');
 });
 
 test('every scope output a gate reads is declared and written by the Scope job', () => {

@@ -873,10 +873,16 @@ const openFind = async (page) => {
 const openProspectMore = async (page, id) => {
   await toDiscovery(page);
   if (await page.$(`#prospectsBody [data-act="prospect-more"][data-id="${id}"]`)) {
-    // The last row sits under the status line: press the line away first, as a
-    // person would, rather than wait the five seconds it stays.
-    const under = await page.$eval(`#prospectsBody [data-act="prospect-more"][data-id="${id}"]`, (el) => { el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.id === 'status'; });
-    if (under) await page.click('#status');
+    // The last row sits under the status line, so it is pressed away as a
+    // person would, rather than waited out for five seconds. The look and the
+    // press are one step in the page: the line hides itself on a timer, and a
+    // press sent after it went would wait for a line that is not coming back.
+    await page.$eval(`#prospectsBody [data-act="prospect-more"][data-id="${id}"]`, (el) => {
+      el.scrollIntoView({ block: 'nearest' });
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      if (top?.id === 'status') top.click();
+    });
     await page.click(`#prospectsBody [data-act="prospect-more"][data-id="${id}"]`);
     await page.waitForSelector('#afDialogBody .af-actions', { timeout: 5000 });
   }
