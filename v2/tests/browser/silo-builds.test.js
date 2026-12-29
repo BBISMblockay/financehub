@@ -49,7 +49,11 @@ const MUTATIONS = {
   // The email SILO linked can be opened and never changed.
   replyfixed: ['/silo-builds.mjs', "cell.replaceWith(field); field.focus();", ""],
   // Opened again while typed in: the row as it was before comes up.
-  reopenold: ['/today-canvas.js', "|| !await typedIn()) return m;", "|| 1) return m;"],
+reopenold: ['/today-canvas.js', "going = going.filter(function (s) { return s.buildCtl.saving; });", "going = [];"],
+  // A read older than what was saved meanwhile takes its place.
+  reopenolder: ['/today-canvas.js', "> (m.version || 0); })[0]; };", "> 1e9; })[0]; };"],
+  // Only a build opened by itself is looked after, not one in an answer.
+  reopenanswer: ['/today-canvas.js', "var shown = function () { return [S.siloBuild, S.ask]", "var shown = function () { return [S.siloBuild]"],
   // A renamed column is no longer the one replies go in.
   replyrename: ['/silo-builds.mjs', "keepReplies(g, was.name, col.name)", "keepReplies(g)"],
   // A mailbox that could not be searched reads as checked.
@@ -296,6 +300,9 @@ const keeps = (page) => page.evaluate(() => { window.__FIXTURE_UPDATE_ONE__ = (t
   if (i < 0) return null;
   rows[i] = Object.assign({}, rows[i], JSON.parse(JSON.stringify(patch)), { version: rows[i].version + 1 });
   return rows[i]; }; });
+/** The next opening read is answered with the build as it was when asked, once __LET__ is called. */
+const holdOpening = (page) => page.evaluate(() => { const load = window.SiloBuilds.load; let held = false;
+  window.SiloBuilds = { ...window.SiloBuilds, load: async (...x) => { const was = await load(...x); if (!held) { held = true; await new Promise((ok) => { window.__LET__ = ok; }); } return was; } }; });
 const offline = (page) => page.evaluate(() => { window.__FIXTURE_UPDATE_ONE__ = () => { throw new Error('network'); }; });
 const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs.map((tr) => [tr.getAttribute('data-row'),
   ...[...tr.querySelectorAll('td')].slice(0, 4).map((td) => { const i = td.querySelector('input,select'); return i ? (i.type === 'checkbox' ? String(i.checked) : i.value) : td.textContent.trim(); })]));
@@ -507,6 +514,13 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq((await writes(back, 'silo_builds', 'update'))[0].patch.rows.map((r) => r.Notes), ['older edit'], 'the change went on top of it');
     await boards();
     R.eq(/Not saved/.test(await back.locator('[data-build-row="b-9"]').innerText()), false);
+    // The saved build in the answer is typed in while it is opened from the list.
+    await keeps(back); await holdOpening(back);
+    await back.click('[data-build-row="b-9"] .sb-open'); await until(back, () => !!window.__LET__);
+    await back.locator('[data-ask="done"] [aria-label="Notes"]').fill('from the answer'); await back.dispatchEvent('[data-ask="done"] [aria-label="Notes"]', 'change');
+    await back.evaluate(() => window.__LET__());
+    await until(back, () => !!document.querySelector('.tc-private-build [data-silo-build="b-9"]'));
+    R.eq([await back.locator('.tc-private-build [aria-label="Notes"]').inputValue(), (await back.evaluate(() => window.__FIXTURE_TABLES__.silo_builds[0])).rows[0].Notes], ['from the answer', 'from the answer']);
     await back.close();
 
     R.test('a change that takes a row out does not take what was typed in it since', async () => {});
@@ -1393,25 +1407,24 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await tk.close();
 
     R.test('typing in the build on screen while it is opened again: what was typed is what comes up', async () => {});
-    for (const fails of [false, true]) {
+    for (const when of ['typing', 'saved', 'refused']) {
+      const fails = when === 'refused';
       tk = await openLate(LATE({ spec: { ...LATE().spec, blocks: [{ ...LATE().spec.blocks[0], columns: [...LATE().spec.blocks[0].columns, { name: 'Note', type: 'text' }] }] } }), ANSWERED);
       await tk.getByRole('button', { name: 'Workflows', exact: true }).click(); await tk.getByRole('button', { name: 'Boards', exact: true }).click();
       await tk.getByRole('button', { name: 'Late orders', exact: true }).first().waitFor();
-      await tk.evaluate(() => {
-        document.querySelector('[data-silo-build]').setAttribute('data-was-open', '');
-        // The reopening read is answered with the row as it was when asked, late.
-const load = window.SiloBuilds.load; let held = false;
-        window.SiloBuilds = { ...window.SiloBuilds, load: async (...x) => { const was = await load(...x); if (!held) { held = true; await new Promise((ok) => { window.__LET__ = ok; }); } return was; } };
-      });
+      await tk.evaluate(() => document.querySelector('[data-silo-build]').setAttribute('data-was-open', ''));
+      await holdOpening(tk);
       if (fails) await offline(tk);
       await tk.getByRole('button', { name: 'Late orders', exact: true }).first().click();
       const note = tk.locator('[data-row="PO-7"] [aria-label="Note"]');
       await until(tk, () => !!window.__LET__);
       await note.fill('call Mia');
+      // Saved by itself before the older read lands.
+      if (when === 'saved') { await note.blur(); await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 2); await tk.waitForTimeout(200); }
       await tk.evaluate(() => window.__LET__());
       if (!fails) await until(tk, () => !document.querySelector('[data-was-open]') && !!document.querySelector('[data-build-run]:not(:disabled)'));
       else await tk.waitForTimeout(1500);
-      R.eq([await note.inputValue(), (await stored(tk)).rows[0].Note || ''], ['call Mia', fails ? '' : 'call Mia'], fails ? 'one that could not be saved stays on screen' : undefined);
+      R.eq([await note.inputValue(), (await stored(tk)).rows[0].Note || ''], ['call Mia', fails ? '' : 'call Mia'], when);
       await tk.close();
     }
 
