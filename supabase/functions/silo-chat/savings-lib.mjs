@@ -1,8 +1,8 @@
 // Ways to send less with each question, each behind its own name so they can
 // be compared on the same asks before any is switched on for people.
 //
-// LIVE_SAVINGS is what every ordinary question gets. It is empty: nothing here
-// changes an answer until a name is moved into it. A scenario-bank ask may
+// LIVE_SAVINGS is what every ordinary question gets: the two that send the
+// model the same words for less (measured 2026-12-29). A scenario-bank ask may
 // name others (bank_savings), only in a workspace that allows the bank.
 //
 //   transcript  cache the growing conversation, so a later round reads the
@@ -18,7 +18,7 @@
 import { buildConnectionsSection, mayCall, mayPropose, resolveConnection } from './connections-lib.mjs';
 
 export const SAVINGS = Object.freeze(['transcript', 'steady', 'apps', 'index']);
-export const LIVE_SAVINGS = Object.freeze([]);
+export const LIVE_SAVINGS = Object.freeze(['transcript', 'steady']);
 
 /** Whether a workspace lets the scenario bank choose how it is answered.
  *  @param {unknown} meta the active workspace's entities.meta */

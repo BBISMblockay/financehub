@@ -316,6 +316,15 @@ export async function pastQuestions(admin, company, ids) {
   });
 }
 
+/** What a request cost the provider: every hold it took, because one that moved
+ *  to the full model holds one per model. Unknown (null) if any is unpriced. */
+export async function reservationOf(admin, requestId, audit) {
+  const ids = audit?.diagnostics?.context?.credit_requests || [requestId];
+  const { data } = await admin.from('ai_credit_reservations').select('provider_cost_micros').in('id', ids);
+  if (!data || data.length !== ids.length || data.some((r) => r.provider_cost_micros == null)) return null;
+  return { provider_cost_micros: data.reduce((a, r) => a + Number(r.provider_cost_micros), 0) };
+}
+
 /** One replayed question as it may be published: ids, usage, never words. */
 export function replayRow(id, got, audit, reservation) {
   return { id, request_id: got.requestId, ok: Boolean(got.response) && !got.response.error, seconds: got.seconds,
@@ -323,6 +332,7 @@ export function replayRow(id, got, audit, reservation) {
     // Refused something it would read or do when asked for real: its cost says nothing.
     comparable: Array.isArray(audit?.diagnostics?.context?.replay_refused) && !audit.diagnostics.context.replay_refused.length,
     savings_used: audit?.diagnostics?.context?.savings ?? null,
+    quick: audit?.diagnostics?.context?.quick ?? null,
     provider_cents: cents(null, reservation).provider };
 }
 
@@ -346,8 +356,7 @@ async function replay(admin, args, url, anon) {
   for (const q of past) {
     const got = await ask(url, anon, who, args.company, q.text, q.history, args);
     const audit = await admin.from('silo_chat_audit_log').select('tool_rounds, model, diagnostics').eq('request_id', got.requestId).maybeSingle();
-    const held = await admin.from('ai_credit_reservations').select('provider_cost_micros').eq('id', got.requestId).maybeSingle();
-    rows.push(replayRow(q.id, got, audit.data, held.data));
+    rows.push(replayRow(q.id, got, audit.data, await reservationOf(admin, got.requestId, audit.data)));
     console.log(JSON.stringify(rows[rows.length - 1]));
   }
   writeFileSync(args.out, JSON.stringify({ at: new Date().toISOString(), model: args.model, savings: args.savings, rows }, null, 2));
@@ -381,10 +390,9 @@ async function main() {
     const usage = [];
     const models = new Set();
     for (const r of conv.sent) {
-      const audit = await admin.from('silo_chat_audit_log').select('tool_rounds, model').eq('request_id', r.requestId).maybeSingle();
+      const audit = await admin.from('silo_chat_audit_log').select('tool_rounds, model, diagnostics').eq('request_id', r.requestId).maybeSingle();
       if (audit.data?.model) models.add(audit.data.model);
-      const reservation = await admin.from('ai_credit_reservations').select('provider_cost_micros').eq('id', r.requestId).maybeSingle();
-      usage.push({ seconds: r.seconds, rounds: audit.data?.tool_rounds ?? null, ...cents(r.response, reservation.data) });
+      usage.push({ seconds: r.seconds, rounds: audit.data?.tool_rounds ?? null, ...cents(r.response, await reservationOf(admin, r.requestId, audit.data)) });
     }
     const u = totalUsage(usage);
     const s = conv.failedTurn == null
