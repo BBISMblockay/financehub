@@ -171,7 +171,13 @@ const people=[{basis:'salary'},{basis:'hourly'}];
 assert.equal(navFixture(people,0)['aria-label'],'Person navigation');
 assert.deepEqual(navFixture(people,0).children.map(b=>[b.textContent,b.disabled]),[['Previous',true],['Next',false]]);
 assert.deepEqual(navFixture(people,1).children.map(b=>[b.textContent,b.disabled]),[['Previous',false],['Next',true]]);
-assert.ok(src.indexOf("controls.append(node('span',(personIndex+1)")<src.indexOf('drawSupport(p,support);'));
+// Benefits support the decision: below the market range, and the import button leaves once a file is saved.
+const support=src.slice(src.indexOf('function drawSupport('));
+assert.match(support,/support\.append\(band\);\s*if\(total\)support\.append\(total\);/);
+assert.doesNotMatch(src,/Employer benefits \/ yr|support\.append\(section\);\s*return chosen/);
+assert.match(src,/id\('import-benefits'\)\.hidden = !canImportBenefits\(\) \|\| Boolean\(review\.benefits_import\)/);
+assert.match(src,/if\(canImportBenefits\(\)\)\{\s*const replace=/);
+assert.ok(src.indexOf("controls.append(node('span',(personIndex+1)")<src.indexOf('drawSupport(p,support,total);'));
 console.log('PASS: person navigation stays in the header and handles first/last rows');
 
 // Synthetic evidence covers different source shapes without any employee identifiers.

@@ -4051,7 +4051,7 @@ await test('Stop on a question that changed models settles both holds once, as c
 });
 
 await test('a small-model answer that hands the work back is never what the person gets', async () => {
-  for (const [why, round] of [['dead_end', say("I can't find that store.")], ['takes_back', say("Net sales were $9. My last answer was not verified.")], ['asked', useTool('hand_over', {})], ['empty', { content: [], stop_reason: 'end_turn' }], ['declined', { content: [], stop_reason: 'refusal' }],
+  for (const [why, round] of [['dead_end', say("I can't find that store.")], ['takes_back', say("Net sales were $9. I also need to correct my earlier replies: that list has three, not two.")], ['asked', useTool('hand_over', {})], ['empty', { content: [], stop_reason: 'end_turn' }], ['declined', { content: [], stop_reason: 'refusal' }],
     ['needs_tool', useTool('call_connected_tool', { connection: 'Mailbox', tool: 'search', arguments: {} })]]) {
     const model = installModel([round, say('Net sales were $10.')]);
     const { client, json } = await ask(BASIC, QUICK);
