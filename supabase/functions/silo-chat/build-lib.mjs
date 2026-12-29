@@ -10,9 +10,10 @@
 // holds.
 // Bundles _shared/silo-build-core.mjs: a merge that changes only the shared
 // file deploys nothing, so a change there touches this folder too (last:
-// 2026-12-29, signatures with nothing marking them).
+// 2026-12-29, builds that look for replies).
+import { REPLY_TOOL } from '../_shared/silo-reply-match.mjs';
 import {
-  BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, ROWS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, cleanWords, LINES, LINE_MAX, detailText, newRow, rowsFromSource, findRows, appResultRows, pick,
+  BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, ROWS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, cleanReplies, cleanWords, LINES, LINE_MAX, detailText, newRow, rowsFromSource, findRows, appResultRows, pick,
 } from '../_shared/silo-build-core.mjs';
 import { checkCalculation, calculationSchema, ARTIFACT_KINDS } from './canvas-tracker-lib.mjs';
 import { isDiagnosticSql } from './canvas-tiles-lib.mjs';
@@ -47,6 +48,7 @@ export const BUILD_TOOL = {
     + 'Rows already there are only touched when the person asked for that: name those columns in `fill_blank` and their blank cells get the same. '
     + '`sort` is the order the grid is kept in (overdue on top: the due column, asc); finished rows go last by themselves. '
     + '`detail`, on a grid from a connected app whose list gives only a preview: the read tool that returns ONE row in full, the argument that takes the row\'s `key`, and `text`, the dotted path to its full text (`last` is a list\'s last item, e.g. messages.last.body). Call that tool once in this answer, for one of the rows, before you name it. Every new row is then read in full, opens beside the grid, and is what `fill` reads. For a grid of messages always give it. '
+    + '`replies`, on a grid with a `key`, of records somebody was emailed about (a purchase order sent to a vendor), when the person wants to know who answered: `source` is a search_threads read of their mailbox that ran in this answer (C1; run one for any of the records), `to`, `name` and `since` are the grid\'s SOURCE columns holding the address written to, the record\'s own name and the time it was sent, and `words`, `date` and `link` are columns with no `field`, `fill` or `start` (text, date, link) where SILO puts what they wrote, the arrival date they gave and the email. Every refresh and every scheduled run then looks again for each row; it only searches. Never put the replies in by hand. '
     + 'A list of open items holds EVERY open row: never drop a row because a date, owner or other field the person did not filter on is empty, and never sort it out of a LIMIT. '
     + 'A board leads with the figure it is named for, as the TOTAL the source defines (a cash board leads with cash across every account the source counts, per currency, never one account), and a figure that is not current says so in its title ("last known", "as of <date>"). '
     + 'Lead with 2 to 4 kpi blocks when there are headline figures, then one chart, then the grid or table. '
@@ -79,6 +81,8 @@ export const BUILD_TOOL = {
           sort: { type: 'object', additionalProperties: false, required: ['column'], properties: { column: { type: 'string', maxLength: 40 }, dir: { type: 'string', enum: ['asc', 'desc'] } } },
           detail: { type: 'object', additionalProperties: false, required: ['tool', 'argument', 'text'], properties: {
             tool: { type: 'string', maxLength: 120 }, argument: { type: 'string', maxLength: 60 }, text: { type: 'string', maxLength: 120 } } },
+          replies: { type: 'object', additionalProperties: false, properties: { ...Object.fromEntries(['to', 'name', 'since', 'words', 'date', 'link'].map((k) => [k, { type: 'string', maxLength: 40 }])),
+            source: { type: 'string', pattern: '^C[1-9][0-9]{0,2}$' }, off: { type: 'boolean' } } },
           remove_rows: { type: 'array', maxItems: 60, items: { type: 'string', maxLength: 200 } },
           items: { type: 'array', maxItems: 40, items: { type: 'object', additionalProperties: false, required: ['text'], properties: { text: { type: 'string', maxLength: 200 }, done: { type: 'boolean' } } } },
           text: { type: 'string', maxLength: 4000 },
@@ -121,7 +125,7 @@ export function cleanBuildContext(raw) {
   });
   // A row's full text and SILO's own marks on it are not the model's to read here.
   const rows = (Array.isArray(raw.rows) ? raw.rows : []).slice(0, 30).map((r) => r && typeof r === 'object' && !Array.isArray(r)
-    ? Object.fromEntries(Object.entries(r).filter(([k]) => !['_full', '_ai', '_due', '_miss'].includes(k))) : r);
+    ? Object.fromEntries(Object.entries(r).filter(([k]) => !['_full', '_ai', '_due', '_miss', '_look'].includes(k))) : r);
   const { asks: _asks, words: _words, ...design } = spec;
   const lines = (v) => Object.fromEntries(Object.entries(cleanWords(v)).map(([k, w]) => [k, w.t]));
   const instructions = lines(raw.instructions), edited = lines(raw.edited);
@@ -238,6 +242,21 @@ function provenDetail(raw, source, was, wasSource, appReads) {
   return { detail: cleanDetail({ ...said, arguments: read.arguments }) };
 }
 
+/** Where a grid looks for replies: a mailbox search that ran in this answer, or
+ *  what the build already has, under the names its columns go by now. */
+function provenReplies(raw, columns, was, appReads, key) {
+  const now = (n) => (columns.find((c) => c.name === n) || columns.find((c) => c.from === n))?.name;
+  const had = was?.replies || null;
+  const kept = had ? cleanReplies({ ...had, ...Object.fromEntries(['to', 'name', 'since', 'words', 'date', 'link'].map((k) => [k, now(had[k])])) }, columns) : null;
+  if (raw.replies === undefined || raw.replies?.off === true) return { replies: raw.replies ? null : kept, ...(had && !raw.replies && !kept ? { why: 'a column it needs is gone' } : {}) };
+  const ran = (appReads || []).find((r) => r?.id === raw.replies?.source && r.tool === REPLY_TOOL);
+  const connection = ran?.connection || had?.connection;
+  if (!connection) return { replies: null, why: `replies: run ${REPLY_TOOL} on the person's mailbox once in this answer and name it as source` };
+  if (!key) return { replies: null, why: 'replies needs the grid\'s `key`: the source field that names each row' };
+  const said = cleanReplies({ ...raw.replies, connection }, columns);
+  return said ? { replies: said } : { replies: kept, why: 'replies needs `to`, `name` and `since` as columns with a `field`, and `words` as a text column with no field, fill or start' };
+}
+
 /**
  * The build the model asked for, kept only where it stands on what ran.
  * @param input        the tool call's input
@@ -310,6 +329,9 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
       const { detail, why } = provenDetail(raw, s, wasGrid, wasGrid && (context.spec.sources || []).find((x) => x.id === wasGrid.source), appReads);
       if (detail) b.detail = detail;
       if (why) leftOut.push({ title: `the full text of ${b.title}`, type: 'grid', why });
+      const look = provenReplies(raw, columns, wasGrid, appReads, b.key);
+      if (look.replies) b.replies = look.replies;
+      if (look.why) leftOut.push({ title: `the replies of ${b.title}`, type: 'grid', why: look.why });
       if (!s && columns.some((c) => c.fill)) { columns.forEach((c) => { delete c.fill; }); leftOut.push({ title: `the filled columns of ${b.title}`, type: 'grid', why: 'fill needs a grid with a source' }); }
       const actions = (Array.isArray(raw.actions) ? raw.actions : []).flatMap((a) => {
         const skill = text(a?.skill, 80);

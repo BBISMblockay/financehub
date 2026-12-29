@@ -9,8 +9,11 @@
 // The person's own column may carry a `start` (what a new row begins with) or
 // a `fill` (what SILO writes there from the row). A grid read from a connected
 // app may carry a `detail`: a second read, by the row's key, for its full text.
+// A grid may also look for `replies`: an answer by email about each row
+// (silo-reply-match.mjs), written in columns of its own and marked in `_ai`.
 // A row waiting for either carries `_due` ({ n: tries, cols? }); `_full` is
-// that text, `_ai` what SILO wrote by column, `_miss` why it could not.
+// that text, `_ai` what SILO wrote by column, `_miss` why it could not, and
+// `_look` which email a row's reply was last looked for by, and when.
 
 export const COLUMN_TYPES = ['text', 'money', 'number', 'percent', 'date', 'choice', 'person', 'checkbox', 'link', 'record'];
 export const BLOCK_TYPES = ['kpi', 'line', 'bars', 'table', 'grid', 'checklist', 'notes', 'what_if'];
@@ -22,7 +25,7 @@ export const FULL_MAX = 6000;
 export const FILL_LIMIT = 25;
 export const TRIES_MAX = 3;
 const BYTES_MAX = 850000;
-const MARKS = ['_source', '_manual', '_link', '_full', '_ai', '_due', '_miss'];
+const MARKS = ['_source', '_manual', '_link', '_full', '_ai', '_due', '_miss', '_look'];
 
 const MAX_DEPTH = 6;
 const ID_KEY = /^(?:id|uuid|key|identifier|threadId|thread_id|messageId|message_id|number|slug)$/;
@@ -197,7 +200,7 @@ export function mergeRows(current, incoming, columns, mode = 'refresh', detail =
     if (!was) added += 1;
     const row = { ...r };
     for (const n of own) row[n] = was && n in was ? was[n] : (row[n] ?? '');
-    if (was) for (const k of ['_full', '_ai', '_due', '_miss']) if (k in was) row[k] = was[k];
+    if (was) for (const k of ['_full', '_ai', '_due', '_miss', '_look']) if (k in was) row[k] = was[k];
     out.push(was ? row : newRow(row, columns, detail)); used.add(String(r._key));
   }
   for (const r of now) if (r._manual && !used.has(String(r._key))) out.push(r);
@@ -344,6 +347,18 @@ export function cleanDetail(raw) {
   if (!tool || !/^[A-Za-z_][\w-]*$/.test(argument) || !FIELD.test(path)) return null;
   const rest = raw.arguments && typeof raw.arguments === 'object' && !Array.isArray(raw.arguments) ? Object.fromEntries(Object.entries(raw.arguments).filter(([k]) => k !== argument)) : {};
   return { tool, argument, text: path, ...(Object.keys(rest).length && JSON.stringify(rest).length <= 2000 ? { arguments: rest } : {}) };
+}
+
+/** Where a grid's rows look for an answer: whose mailbox, the source columns
+ *  that say who was written to, by what name and when, and the columns SILO
+ *  writes what came back in. */
+export function cleanReplies(raw, columns) {
+  const col = (n, ok) => (columns || []).find((c) => c.name === text(n, 40) && ok(c))?.name;
+  const from = (c) => !!c.field, free = (type) => (c) => !c.field && !c.fill && c.start === undefined && c.type === type;
+  const connection = text(raw?.connection, 80), to = col(raw?.to, from), name = col(raw?.name, from), since = col(raw?.since, from), words = col(raw?.words, free('text'));
+  if (!connection || !to || !name || !since || !words) return null;
+  const date = col(raw.date, free('date')), link = col(raw.link, free('link'));
+  return { connection, to, name, since, words, ...(date ? { date } : {}), ...(link ? { link } : {}) };
 }
 
 /** The arguments of one row's second read. */
@@ -524,7 +539,7 @@ const gridIn = (b) => ((b && b.spec && b.spec.blocks) || []).find((x) => x && x.
 export function partOf(build, line) {
   const g = gridIn(build), sources = (build.spec.sources || []), cols = (g && g.columns) || [];
   const part = {
-    reads: () => sources.map((s) => s.kind === 'sql' ? { sql: s.sql } : { connection: s.connection, tool: s.tool, arguments: s.arguments || {} }),
+    reads: () => sources.map((s) => s.kind === 'sql' ? { sql: s.sql } : { connection: s.connection, tool: s.tool, arguments: s.arguments || {} }).concat(g && g.replies ? [{ replies: g.replies }] : []),
     shows: () => [(build.spec.blocks || []).filter((b) => b.type !== 'grid').map((b) => [b.type, b.title || '']), cols.map((c) => [c.name, c.type, c.options || null])],
     writes: () => cols.filter((c) => c.fill).map((c) => [c.name, c.fill]),
     // A choice is sorted by where it stands in its list, so the list is part of the order.
@@ -541,7 +556,7 @@ export function partOf(build, line) {
 export function lineFor(build, line) {
   const g = gridIn(build), cols = (g && g.columns) || [];
   if (line === 'reads') {
-    return [...new Set((build.spec.sources || []).map((s) => {
+    const reads = (build.spec.sources || []).map((s) => {
       if (s.kind === 'app') {
         const said = Object.entries(s.arguments || {}).filter(([k, v]) => typeof v === 'string' && v.trim() && !/token|cursor/i.test(k)).map(([, v]) => sought(v.trim()));
         return s.connection + (said.length ? ': ' + said.join(', ').slice(0, 200) : '');
@@ -550,7 +565,9 @@ export function lineFor(build, line) {
       const made = new Set([...String(s.sql || '').matchAll(/\b([a-z_][a-z0-9_]*)\s+as\s+(?:not\s+)?(?:materialized\s*)?\(/gi)].map((m) => m[1]));
       const from = [...new Set(names.filter((n) => !made.has(n)))].map((n) => n.replace(/^silo_/, '').replace(/_v\d*$/, '').replace(/_/g, ' '));
       return from.length ? 'SILO: ' + list(from) : 'SILO';
-    }))].map((t) => t + '.').join(' ');
+    });
+    if (g && g.replies) reads.push(g.replies.connection + ': replies about each ' + g.replies.name);
+    return [...new Set(reads)].map((t) => t + '.').join(' ');
   }
   if (line === 'shows') {
     const blocks = (build.spec.blocks || []).filter((b) => b.type !== 'grid').map((b) => b.title || b.type.replace(/_/g, ' '));
