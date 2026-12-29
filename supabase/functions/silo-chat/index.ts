@@ -198,6 +198,7 @@ import {
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
 import { readOnlyClient, readOnlyFetch } from './rehearsal-lib.mjs';
 import { requestSavings, bankAllowed, cacheTranscript, briefConnectionsSection, describeConnectedTools, DESCRIBE_CONNECTED_TOOL, namesOnlyIndex } from './savings-lib.mjs';
+import { redoNote, unconfirmedNote, unmatchedFigures, wrongWeekdays } from './figures-lib.mjs';
 import { DEFAULT_QUICK_MODEL, HAND_OVER_LATEST_MS, QUICK_RULE, QUICK_READS, handOverReason, mergeCredit, withoutThinking, quickModelOn, quickTools, startsQuick, withoutTakeBack } from './quick-model-lib.mjs';
 import { DEFAULT_CHAT_MODEL, modelRequestControls, resolveEffort, steerForcedTool, bankChatModel } from './model-request-lib.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
@@ -2366,6 +2367,22 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     });
     let onQuick = start.quick;
     let handedOver: { why: string; round: number } | null = null;
+    // Every result's rows, for checking the figures in the small model's answer
+    // (figures-lib.mjs), and what it was sent back over.
+    const resultsRead: unknown[] = [];
+    const sentBackFor: string[] = [];
+    // Turns about one draft: an answer cut off part-way and the instruction to
+    // carry on with it, or what was wrong with one that was not sent.
+    const cutOffTurns = new Set<unknown>();
+    const misstated = (answer: string) => ({
+      figures: unmatchedFigures(answer, {
+        results: resultsRead,
+        // What it was told, never what it wrote on the way here.
+        texts: [...history.map((m) => String(m?.content || '')), JSON.stringify(systemPrompt),
+          ...messages.filter((m: { role: string }) => m.role === 'user' && !cutOffTurns.has(m)).map((m: { content: unknown }) => JSON.stringify(m.content))],
+      }),
+      days: wrongWeekdays(answer, new Date().getUTCFullYear()),
+    });
     let requestModel = actionMode ? ACTION_MODEL : onQuick ? QUICK_MODEL : fullModel;
     const schemaSlice = buildSchemaSection(about ? `${question} ${aboutWords(about)}` : question, (catalogRows ?? []) as CatalogRow[], { include: indexInclude });
     // Which specialised guidance (marketing/launch, SEO) this request carries.
@@ -2644,7 +2661,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       request_mode_reason: trackerRequest ? artifactKind : routed.reason,
       model: requestModel,
       // Which model started, why, and what made it hand over.
-      ...(start.reason === 'off' ? {} : { quick: { started: start.quick, why: start.reason, handed_over: handedOver } }),
+      ...(start.reason === 'off' ? {} : { quick: { started: start.quick, why: start.reason, handed_over: handedOver, ...(sentBackFor.length ? { sent_back_for: sentBackFor } : {}) } }),
       model_calls: modelCalls,
       ...(creditIds.length > 1 ? { credit_requests: creditIds } : {}),
       // A scenario-bank ask that chose its savings: which it asked for, which
@@ -2733,7 +2750,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // so a stray block is never shown as text.
       rawText = gmailCheckedAnswer(rawText, gmailReadIntent, gmailReadPlan);
       // Still the small model's words: no hand-over was to be had.
-      if (onQuick) rawText = withoutTakeBack(rawText);
+      if (onQuick) {
+        rawText = withoutTakeBack(rawText);
+        rawText += unconfirmedNote(misstated(rawText).figures);
+      }
       if (trackerRequest) rawText = buildResultText(canvasBuild, buildContext, buildLeftOut);
       const { text: stepped, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });
       const text = scrubInternalNames(stepped, [
@@ -2943,6 +2963,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         // ever be unsourced.
         const content = renderQueryResult(query, rows, catalogIndex, { resultId, knownDates });
         harvestDates(rows);
+        resultsRead.push(rows);
         for (const rel of relationsInStatement(query)) relationsQueried.add(rel);
         queryLog.push({
           result_id: resultId,
@@ -3168,8 +3189,6 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       return true;
     };
     let handOverRefused = false;
-    // An answer cut off part-way, and the instruction to carry on with it.
-    const cutOffTurns = new Set<unknown>();
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       if (elapsedMs() >= WALL_CLOCK_BUDGET_MS) {
@@ -3271,13 +3290,31 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // Before anything the small model asked for has run: whatever it may not
       // do, or would have ended without, is the full model's.
       if (onQuick && !handOverRefused && elapsedMs() < HAND_OVER_LATEST_MS) {
-        const why = handOverReason({
+        const said = answerSoFar + blocks.map((b: { text?: string }) => b.text || '').join('');
+        let why = handOverReason({
           tools: toolUses.map((u: { name: string }) => u.name),
-          text: answerSoFar + blocks.map((b: { text?: string }) => b.text || '').join(''),
+          text: said,
           stopReason: data.stop_reason, round,
           looked: queryLog.filter((q) => q.ok === true).length,
           failed: queryLog.filter((q) => q.ok === false).length,
         });
+        // A finished answer, its figures against what was read. Once back to the
+        // model that wrote it, which costs a tenth of moving it; then it moves.
+        if (!why && !toolUses.length && data.stop_reason === 'end_turn') {
+          const { figures, days } = misstated(said);
+          if (figures.length || days.length) {
+            const again = sentBackFor.length > 0 || Boolean(answerSoFar);
+            sentBackFor.push(...figures, ...days);
+            if (again) why = 'figures';
+            else {
+              sealPausedTurn();
+              const note = { role: 'user', content: redoNote(figures, days) };
+              messages.push(note);
+              cutOffTurns.add(note);
+              continue;
+            }
+          }
+        }
         if (why) {
           if (await handOver(why, round)) continue;
           handOverRefused = true;
