@@ -42,7 +42,7 @@ test('a question for a connected app starts on the full model, by the workspace 
 });
 
 test('the small model is told not to disown an earlier answer for want of its look-up, to list every row, and to look twice', () => {
-  for (const words of [/absence here is not evidence that they were not run/, /Keep any estimate or doubt an earlier answer stated/, /look it up again or call hand_over/, /means every row, in a table/, /look a second way/, /never call an item out of stock from one location/, /A day your own dates left out is not missing data/, /count only what lacks it in all of them/]) assert.match(Q.QUICK_RULE, words);
+  for (const words of [/look-ups behind them are left out here only to save room/, /never add a correction to one/, /Keep any estimate or doubt an earlier answer stated/, /asks where a figure came from, call hand_over/, /means every row, in a table/, /look a second way/, /never call an item out of stock from one location/, /A day your own dates left out is not missing data/, /count only what lacks it in all of them/]) assert.match(Q.QUICK_RULE, words);
 });
 
 test('on by the workspace, or by a bank ask that says so', () => {
@@ -81,6 +81,21 @@ test('an earlier answer called unchecked is set aside; a real correction and a s
     "My last answer covered November; December is 40.\n\nI didn't check the 30-day window.", 'These are claims, not verified sales.', 'BANK-1 was not checked in before Friday.',
     "My last answer covered November; December is 40. I haven't checked the 30-day window.", "My last answer covered November; I haven't checked December.",
     "My last answer was wrong: the new query shows 7. December sales were $40. I haven't checked refunds, so December is gross."]) assert.equal(Q.takesBack(t), false, t);
+});
+
+test('any doubt about an earlier answer is the full model\'s, right or wrong', () => {
+  for (const t of [
+    "Two can be fixed today, and I need to correct my last answer. The open list has three requests, not two.",
+    "I need to correct my earlier answer. I didn't check the account connections in this session, so those claims aren't supported.",
+    "I need to correct my earlier answer. I said May was the month to close. The reports I just ran don't show any of that, so please disregard it.",
+    "There are two.\n\nI also need to correct my earlier replies. I have no connection to that app, so that list was not from a real lookup.",
+    "**Correction to my previous answer:** that table covered the wrong days.",
+    'My earlier figure of 5 was wrong: the same match returns 7, so use 7.',
+    'I labelled that table with the wrong day.',
+  ]) assert.equal(Q.handOverReason({ text: t, looked: 2 }), 'takes_back', t);
+  for (const t of ["There are 12 open. I haven't checked QuickBooks.", "BANK-1 is still open, as in my last answer.\n\nNo refunds are in this figure, and I haven't checked them.",
+    'The correct total is 7.', 'Orders were wrong-sized twice in May.', 'The previous month was $40, so this is up 4%.',
+    'The earlier figures cover May; June is $40.']) assert.equal(Q.handOverReason({ text: t, looked: 2 }), null, t);
 });
 
 test('with no full model to be had, only the take-back goes', () => {

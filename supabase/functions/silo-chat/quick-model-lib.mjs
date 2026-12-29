@@ -47,7 +47,7 @@ export const QUICK_RULE = `YOU ANSWER QUESTIONS FROM SILO'S DATA. You make no ch
 - Answer the period that was asked. "Last year" is the whole previous calendar year, "last month" the whole previous month; a year-to-date or same-dates comparison is a different figure and is never the answer to it.
 - Before you give a figure for a period, compare the first and last dates the data really has with the period. If the data starts late, stops early or has a gap inside it, say so with the date in the same sentence as the figure.
 - If two figures in a result cannot both be right, say which one you would not rely on.
-- The look-ups behind your earlier answers are not shown to you. Their absence here is not evidence that they were not run, so do not take a figure back for that reason. Keep any estimate or doubt an earlier answer stated. If asked where a figure came from, look it up again or call hand_over; correct it when what you find shows the figure, its period or its scope was wrong, and give both.
+- Say nothing about how your earlier answers were made: the look-ups behind them are left out here only to save room. Never write that an earlier answer was wrong, unchecked or unsupported, and never add a correction to one. If what you find now shows that one was wrong, or the person doubts one or asks where a figure came from, call hand_over instead of replying. Keep any estimate or doubt an earlier answer stated.
 - "By" or "each" something means every row, in a table, up to 25, then how many are left. A subtotal covers all the rows it names and no others.
 - Before you say something does not exist, look a second way: a shorter word or an abbreviation, and the names one level down (an ad set or an ad under a campaign, a variant under a product).
 - Before you say a day or period is not in yet, read the latest date the data has with no end date in the query. A day your own dates left out is not missing data.
@@ -127,6 +127,16 @@ function marked(p) {
 const PARAGRAPH = /(\n\s*\n)/;
 /** @param {string} text */
 export const takesBack = (text) => String(text || '').split(PARAGRAPH).some((p) => marked(p).some((c) => c.back));
+// Replayed 2026-12-29 after that test went live, five follow-ups in five still
+// took an earlier answer back, each in new words ("those claims aren't
+// supported", "were not from a real lookup"). So while the full model can be
+// had, ANY doubt about an earlier answer goes to it, right or wrong: a needless
+// hand-over costs a few cents, a false one costs the person's trust.
+const EARLIER_ANY = /\b(?:(?:my|the|that|those|these) (?:\w+ )?(?:last|earlier|previous|prior|first) (?:\w+ )?(?:answers?|repl(?:y|ies)|responses?|messages?|tables?|lists?|figures?|numbers?|totals?|claims?)|(?:I|I['\u2019]d) (?:\w+ )?(?:gave|told|said|listed|quoted|labell?ed)\b)/i;
+const DOUBTS = /\b(?:correct(?:s|ed|ion|ions|ing)?|wrong(?:ly)?|incorrect\w*|inaccurate|mis(?:taken?|labell?ed|stated)|take (?:that|it|this) back|retract\w*|disregard|ignore|unverified|unsupported|beyond what|without (?:check|look|run|query|verif)\w*|(?:should|could|did|had|have|was|were|is|are|does|do|can)(?: not|n['\u2019]t)|cannot|I missed|not from)\b/i;
+/** Whether an answer casts doubt on an earlier one, in any words.
+ *  @param {string} text */
+export const doubtsEarlier = (text) => String(text || '').split(PARAGRAPH).some((p) => EARLIER_ANY.test(p) && DOUBTS.test(p));
 /** The answer without those clauses, for when the full model cannot be had.
  *  @param {string} text @returns {string} */
 export function withoutTakeBack(text) {
@@ -146,7 +156,7 @@ export function handOverReason({ tools = [], text = '', stopReason = '', round =
   if (tools.length) return round + 1 >= QUICK_MAX_ROUNDS ? 'long' : failed >= QUICK_MAX_FAILED ? 'failing' : null;
   if (stopReason === 'pause_turn' || stopReason === 'max_tokens') return null;
   if (!String(text).trim()) return 'empty';
-  if (takesBack(text)) return 'takes_back';
+  if (takesBack(text) || doubtsEarlier(text)) return 'takes_back';
   return goesNowhere(text, looked) ? 'dead_end' : null;
 }
 
