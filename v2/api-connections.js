@@ -187,6 +187,29 @@
      Its own tick box like every write. */
   const REPORTS_SCOPE = 'reports:write';
 
+  /* Only notify a connection that predates the optional permission. A
+     recent re-consent without it is a choice, not a stale connection. Match
+     the one-time personal bell release's cutoff and logical app/slot. */
+  const DASHBOARD_UPGRADE_AT = Date.parse('2026-12-22T21:00:00Z');
+  function dashboardUpgradeGrants(grants, companyId, userId, now) {
+    if (!companyId || !userId) return [];
+    const latest = new Map();
+    function compare(a, b) {
+      return Date.parse(a.consented_at) - Date.parse(b.consented_at)
+        || Number(a.generation || 0) - Number(b.generation || 0)
+        || String(a.id).localeCompare(String(b.id));
+    }
+    for (const g of grants || []) {
+      if (g.company_entity_id !== companyId || g.user_id !== userId
+          || grantStatus(g, now) !== 'active' || !Number.isFinite(Date.parse(g.consented_at))
+          || !Number.isFinite(Date.parse(g.expires_at))) continue;
+      const key = JSON.stringify([g.app_key || g.client_id, g.slot || 0]);
+      if (!latest.has(key) || compare(g, latest.get(key)) > 0) latest.set(key, g);
+    }
+    return [...latest.values()].filter(g => Date.parse(g.consented_at) < DASHBOARD_UPGRADE_AT
+      && Array.isArray(g.scopes) && !g.scopes.includes(REPORTS_SCOPE) && !g.writes_paused_at);
+  }
+
   /* A name to show when the client has none. Not "Unknown application" as a
      label on its own -- the client_id is the only identifying thing left, so
      show it rather than nothing. */
@@ -200,7 +223,7 @@
   const api = {
     IDLE_DAYS, SILO_SCOPES, WRITE_SCOPE, OUTREACH_SCOPE, CODES_SCOPE, RECEIVING_SCOPE, PO_STATUS_SCOPE,
     PO_EMAIL_SCOPE,
-    REPORTS_SCOPE,
+    REPORTS_SCOPE, DASHBOARD_UPGRADE_AT, dashboardUpgradeGrants,
     STATUS_COPY, SCOPE_COPY,
     grantStatus, describeScopes, planFromAuthorizationDetails,
     scopeList, clientIdOf, clientNameOf, displayName,
