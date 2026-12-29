@@ -49,6 +49,7 @@ const MUTATIONS = {
   'no-wake-on-open': [['refreshBootstrapJobs().then(wakeWaitingImports);', 'refreshBootstrapJobs();']],
   'toggle-queues-nothing': [['        await importIfNeverImported(connectionId);', "        setStatus('on');"]],
   'toggle-reimports': [['      if (imported) {', '      if (false) {']],
+  'stock-waits': [["try { await syncRun({ action: 'inventory_snapshot', connection_id: job.connection_id }); } catch (_) { /* the queued import brings it */ }", '']],
   'spent-tries-not-woken': [["(j.attempts || 0) <= (j.deferrals || 0)", '!j.attempts']],
   'remedy-nobody-can-do': [['        ? !remedy.text\n', '        ? false\n']],
   'toggle-guesses': [['      if (imported === null) {', '      if (false) {']],
@@ -213,10 +214,14 @@ const updates = () => (window.__QUERIES__ || [])
       shopify_connections: [live],
       integration_bootstrap_jobs: [waitingJob, { ...waitingJob, id: 'job-other', integration: 'ga4', connection_id: 'x' },
         { ...waitingJob, id: 'job-cooling', connection_id: 'y', deferrals: 1 }],
-    }, { ready, rpc: { is_admin_user: true }, edge: { 'integration-bootstrap-wake': wakeOk } });
+    }, { ready, rpc: { is_admin_user: true }, edge: { 'integration-bootstrap-wake': wakeOk, 'shopify-sync-run': { status: 200, body: { ok: true, result: { inventory_rows_upserted: 3 } } } } });
     await opened.waitForTimeout(2500);
     R.eq(JSON.stringify(await opened.evaluate(wakes)), '["job-waiting"]',
       'the waiting Shopify import is started once, when the page opens');
+    const stock = await opened.evaluate(() => (window.__EDGE_CALLS__ || [])
+      .filter((c) => c.name === 'shopify-sync-run').map((c) => c.body && [c.body.action, c.body.connection_id].join(' ')));
+    R.eq(JSON.stringify(stock), JSON.stringify([`inventory_snapshot ${CONN}`]),
+      'and its stock comes in without waiting for the worker');
     await opened.close();
 
     // ── Switching Sync on imports a store that never was, and only that one.

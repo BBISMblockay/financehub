@@ -76,6 +76,16 @@ begin
     lease_until = case when j.status = 'pending' then null else j.lease_until end,
     updated_at = now()
   returning j.id into v_job;
+
+  -- The full import waits for a worker, up to 20 minutes on a busy day. The
+  -- minute job that rebuilds single days does not, so the newest orders come in
+  -- through it meanwhile. day_date is the SHOP's own date, which can be a day
+  -- either side of ours, so all three are asked for, today's first.
+  insert into public.shopify_live_refresh_days as d (connection_id, day_date, company_entity_id, dirty_at)
+  select p_connection, current_date + o.days, v_c.company_entity_id, now() - o.first * interval '1 second'
+    from (values (0, 3), (1, 2), (-1, 1)) as o(days, first)
+  on conflict (connection_id, day_date) do update
+    set dirty_at = greatest(d.dirty_at, excluded.dirty_at), attempts = 0;
   return v_job;
 end;
 $function$;

@@ -1282,7 +1282,11 @@
     async function wakeWaitingImports() {
       const waiting = _bootstrapJobs.filter((j) => j.integration === 'shopify'
         && j.status === 'pending' && (j.attempts || 0) <= (j.deferrals || 0));
-      for (const job of waiting) await wakeBootstrap(job, job.integration);
+      for (const job of waiting) {
+        await wakeBootstrap(job, job.integration);
+        // The worker can take a while to start; stock does not have to wait for it.
+        try { await syncRun({ action: 'inventory_snapshot', connection_id: job.connection_id }); } catch (_) { /* the queued import brings it */ }
+      }
     }
 
     // Queues the server-side first sync for a connection somebody has just

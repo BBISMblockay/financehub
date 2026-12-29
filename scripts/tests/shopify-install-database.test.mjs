@@ -31,6 +31,7 @@
 //   SHOPIFY_INSTALL_DB_MUTATION=spent-job      (a job out of attempts blocks the reconnect)
 //   SHOPIFY_INSTALL_DB_MUTATION=failed-counts  (an import that failed passes for one that landed)
 //   SHOPIFY_INSTALL_DB_MUTATION=reuse-attempts (an old worker can write over the new run)
+//   SHOPIFY_INSTALL_DB_MUTATION=no-first-days  (a new store shows nothing until a worker is free)
 //   SHOPIFY_INSTALL_DB_MUTATION=old-import-counts (an import from before the store closed covers the gap)
 //   SHOPIFY_INSTALL_DB_MUTATION=keep-cooldown  (a reconnect still waits out the last failure)
 //   SHOPIFY_INSTALL_DB_MUTATION=queue-fails-claim (a refused queue write undoes the connection)
@@ -44,7 +45,7 @@ import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/co
 const mutation = process.env.SHOPIFY_INSTALL_DB_MUTATION || '';
 assert.ok(['', 'grant-back', 'exec-granted', 'overwrite', 'multi-park', 'no-actor',
   'drop-refresh', 'no-start', 'no-reopen-start', 'ignore-pause', 'ignore-history', 'snapshot-counts',
-  'failed-counts', 'spent-job', 'reuse-attempts', 'old-import-counts', 'keep-cooldown', 'queue-fails-claim', 'start-granted'].includes(mutation), `Unknown mutation ${mutation}`);
+  'failed-counts', 'spent-job', 'reuse-attempts', 'no-first-days', 'old-import-counts', 'keep-cooldown', 'queue-fails-claim', 'start-granted'].includes(mutation), `Unknown mutation ${mutation}`);
 
 const db = new PGlite({ extensions: { pgcrypto } });
 const root = new URL('../../', import.meta.url);
@@ -141,6 +142,15 @@ if (!mutation) await db.exec(expiring);
 
 // The real queue, then 20261229230000: connecting starts the first import.
 await db.exec(await read('supabase/migrations/20261013060000_integration_bootstrap_jobs.sql'));
+// The real minute queue and its claim, which bring the newest days in at once.
+{
+  const live = await read('supabase/migrations/20261214100000_shopify_order_webhooks.sql');
+  const from = live.indexOf('create table if not exists public.shopify_live_refresh_days (');
+  await db.exec(live.slice(from, live.indexOf('comment on table public.shopify_live_refresh_days', from)));
+  const horizon = await read('supabase/migrations/20261214170000_shopify_live_claim_horizon.sql');
+  const fn = horizon.indexOf('create or replace function public.shopify_claim_live_refresh');
+  await db.exec(horizon.slice(fn, horizon.indexOf('$$;', fn) + 3));
+}
 // The real claim, whose attempts column is what tells two workers apart.
 await db.exec(`create table if not exists public.ad_sync_leases (connection_id uuid, company_entity_id uuid, lease_until timestamptz);`);
 {
@@ -166,6 +176,7 @@ if (mutation === 'failed-counts') cutStart(" and s.status = 'success'");
 if (mutation === 'spent-job') cutStart("case when j.status = 'pending' then j.attempts else j.deferrals end", 'j.deferrals');
 if (mutation === 'old-import-counts') cutStart("\n       and s.created_at > coalesce(v_c.reopened_at, '-infinity'::timestamptz)");
 if (mutation === 'keep-cooldown') cutStart("    lease_until = case when j.status = 'pending' then null else j.lease_until end,\n");
+if (mutation === 'no-first-days') cutStart('(values (0, 3), (1, 2), (-1, 1))', '(select 0 as a, 0 as b where false)');
 if (mutation === 'reuse-attempts') cutStart("    deferrals = case when j.status = 'pending' then j.attempts else j.deferrals end,", '    attempts = 0, deferrals = 0,');
 if (mutation === 'queue-fails-claim') cutStart("exception when others then\n  raise warning 'first import not queued for connection %: %', p_connection, sqlerrm;\n  return null;\n");
 if (mutation === 'start-granted') cutStart('revoke all on function public.shopify_start_first_import(uuid, uuid) from public, anon, authenticated;');
@@ -408,6 +419,18 @@ await test('a store a person paused stays paused through a reinstall', async () 
     assert.equal((await conn(coA, shop)).sync_enabled, false, shop);
     assert.equal((await jobs(id)).length, 0, shop);
   }
+});
+
+await test("a new store's newest orders do not wait for the worker", async () => {
+  await q('delete from public.shopify_live_refresh_days');
+  await park('d1', 'first-days.myshopify.com');
+  await claim('d1', coA);
+  const order = [];
+  for (let i = 0; i < 4; i += 1) {
+    const [row] = await q(`select (day_date - current_date) as d from public.shopify_claim_live_refresh('t', 420, 1)`);
+    if (row) order.push(row.d);
+  }
+  assert.deepEqual(order, [0, 1, -1], 'today first, then the days a shop elsewhere may call today');
 });
 
 await test('an expired claim is refused and the purge removes only expired rows', async () => {

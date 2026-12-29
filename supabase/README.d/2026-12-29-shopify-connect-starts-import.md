@@ -11,4 +11,7 @@ worker and `v2/integration-enrolment.js` ask it the same way; a test holds the t
 import after it counts: the gap while it was closed was never synced. Reusing a pending job restarts its failure budget by
 raising `deferrals` and clears its wait; `attempts` never goes down, because it is the worker's ownership check.
 
+It also marks today (and the day either side, for shops in other timezones) in `shopify_live_refresh_days`, so the
+minute job shows the newest orders while the full import waits for a worker.
+
 Tests: `scripts/tests/shopify-install-database.test.mjs`.
