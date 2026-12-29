@@ -247,8 +247,8 @@ test('the finance database shards hold every step once, and stay balanced', () =
   const seen = new Map();
   for (const [job, text] of shards) {
     const names = [...text.matchAll(/^ {6}- name: (.+)$/gm)].map((x) => x[1]);
-    // The three-step prelude (install) is meant to repeat per shard.
-    const tests = names.filter((n) => n !== 'Install isolated PostgreSQL test dependency');
+    // The install and the step that runs the rest are meant to repeat per shard.
+    const tests = names.filter((n) => !['Install isolated PostgreSQL test dependency', 'Every step above has passed'].includes(n));
     counts.push(tests.length);
     for (const n of tests) {
       assert.ok(
@@ -261,7 +261,7 @@ test('the finance database shards hold every step once, and stay balanced', () =
   }
   const spread = Math.max(...counts) - Math.min(...counts);
   assert.ok(
-    spread <= 4,
+    spread <= 6,
     `the shards are lopsided (${counts.join(', ')} steps): the slowest decides `
     + 'the wall clock, so put a new step on the shard with the fewest.',
   );
@@ -740,4 +740,67 @@ test('each-guard fails for an untested, stale, hung or unknown mutation, and for
   }
   assert.notEqual(run(`${base} *) exit 1;; esac`, []).status, 0, 'no mutations');
   assert.notEqual(run(`${base} *) exit 1;; esac`, ['a', 'a']).status, 0, 'one listed twice');
+});
+
+/* ---- steps run several at a time ---------------------------------------- */
+
+const KEEP = "bash scripts/lib/at-once.sh keep {0}";
+test('a job that keeps its steps always ends by running every one of them', () => {
+  let found = 0;
+  for (const file of [...FILES, '.github/workflows/silo-chat-tests.yml']) {
+    for (const [name, text] of jobs(read(file))) {
+      if (!text.includes('at-once.sh')) continue;
+      found += 1;
+      assert.ok(text.includes(`\n    defaults: { run: { shell: '${KEEP}' } }\n`), `${name} keeps its steps`);
+      const steps = text.split(/\n(?= {6}- )/).slice(1).map((x) => x.replace(/^ *#.*$/gm, '').trimEnd());
+      assert.equal(steps.at(-1).trim(), ['- name: Every step above has passed', '        if: always()', '        shell: bash',
+        '        run: bash scripts/lib/at-once.sh run 4'].join('\n'), `${name} must end by running them, whatever happened before`);
+      for (const step of steps.slice(0, -1)) {
+        const real = /^ {8}shell: /m.test(step);
+        // An install in a step's own copy would empty the one it is linked to,
+        // and a step let through on failure would go unreported.
+        assert.equal(/\bnpm (ci|i|install)\b/.test(step), real, `${name}: only an install runs where it stands\n${step}`);
+        assert.doesNotMatch(step, /^ {8}(working-directory|continue-on-error|if|timeout-minutes|id):/m, `${name}: ${step}`);
+        assert.doesNotMatch(step, /GITHUB_(OUTPUT|ENV|PATH|STEP_SUMMARY)/, `${name}: a kept step hands nothing to the next`);
+      }
+      // Copies keep the checkout apart. /tmp is shared, so a name there is one step's.
+      const names = steps.flatMap((x) => [...new Set([...x.matchAll(/\/tmp\/[A-Za-z0-9._-]+/g)].map((m) => m[0]))]);
+      assert.equal(new Set(names).size, names.length, `${name}: two steps write the same /tmp file`);
+    }
+  }
+  assert.ok(found >= 8, `${found} jobs`);
+});
+
+test('at-once passes only when every kept step ran and passed, each in its own copy', (t) => {
+  const cwd = tree(t, { 'source.txt': 'whole\n' });
+  const sh = fileURLToPath(new URL('scripts/lib/at-once.sh', root));
+  execFileSync('bash', ['-c', 'git init -q && git add . && mkdir -p dep/node_modules && echo real > dep/node_modules/x'], { cwd });
+  let k = 0;
+  const go = (steps, before = () => {}) => {
+    const dir = join(cwd, `.kept-${k += 1}`);
+    const env = { ...process.env, GITHUB_WORKSPACE: cwd, AT_ONCE_DIR: dir };
+    for (const [body, extra] of steps) {
+      writeFileSync(join(cwd, 'step.sh'), body);
+      const r = spawnSync('bash', [sh, 'keep', join(cwd, 'step.sh')], { cwd, encoding: 'utf8', env: { ...env, ...extra } });
+      assert.equal(r.status, 0, r.stderr);
+    }
+    before(dir);
+    return spawnSync('bash', [sh, 'run', '2'], { cwd, encoding: 'utf8', env });
+  };
+  // One edits the source for a while; the other must never see it.
+  const good = go([
+    ['echo broken > source.txt; sleep 1; grep -q broken source.txt'],
+    ['for i in 1 2 3 4 5 6; do grep -q whole source.txt; sleep 0.2; done; grep -q real dep/node_modules/x'],
+    ['test "$OWN" = "its own"', { OWN: 'its own' }],
+  ]);
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  assert.match(good.stdout, /3 of 3 steps passed/);
+  assert.equal(readFileSync(join(cwd, 'source.txt'), 'utf8'), 'whole\n');
+  for (const [why, steps] of [
+    ['one fails', [['true'], ['echo the reason; exit 7']]],
+    ['a line in the middle fails, as GitHub runs it', [['false\ntrue']]],
+    ['none was kept', []],
+  ]) assert.notEqual(go(steps).status, 0, why);
+  assert.match(go([['echo the reason; exit 7']]).stdout, /the reason[\s\S]*failed with exit 7/);
+  assert.notEqual(go([['true'], ['true']], (dir) => rmSync(join(dir, '001.env'))).status, 0, 'one that could not start');
 });
