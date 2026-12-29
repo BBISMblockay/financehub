@@ -402,18 +402,25 @@ await test('Stop is pressed by the asker, with the page code, only on a replay',
   const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
   assert.ok(wf.includes('[ -n "$STOP" ] && args+=(--stop "$STOP")') && wf.includes('STOP: ${{ inputs.stop }}'));
 });
+await test('a stopped question is waited for as long as the canvas waits', async () => {
+  const src = readFileSync(join(BANK, 'run.mjs'), 'utf8'); const page = readFileSync(join(ROOT, 'v2/today-ask.js'), 'utf8');
+  assert.equal(Number(src.match(/const STOP_WAIT_MS = ([\d_]+)/)[1].replaceAll('_', '')), Number(page.match(/WAIT_MS = (\d+);/)[1]));
+  assert.ok(src.includes('waitMs = stopAfter == null ? WAIT_MS : STOP_WAIT_MS'));
+});
 await test('a press never lands on a finished question, and an answer after a late press is waited for', async () => {
-  const run = async ({ status = 202, body = { pending: true }, answerAt = Infinity, stopped = true, waitMs = 200 }) => {
-    const t0 = Date.now(); let presses = 0;
+  const run = async ({ status = 202, body = { pending: true }, answerAt = Infinity, stopped = true, waitMs = 200, poll = 10 }) => {
+    const t0 = Date.now(); let presses = 0; const removed = [];
     const read = { select: () => read, eq: () => read, maybeSingle: async () => ({ data: Date.now() - t0 >= answerAt ? { response: stopped ? { error: 'Stopped.', stopped: true } : { answer: 'a' } } : null }) };
-    const got = await R.ask('u', 'a', { token: 't', db: { from: () => read } }, 'co', 'q', [], { stopAfter: 0.1, poll: 10, waitMs,
+    const got = await R.ask('u', 'a', { token: 't', db: { from: (t) => (t === 'silo_chat_progress' ? { delete: () => ({ eq: async (_c, v) => { removed.push(v); } }) } : read) } }, 'co', 'q', [], { stopAfter: 0.1, poll, waitMs,
       press: async () => { presses += 1; return true; }, send: async () => ({ status, json: async () => body }) });
     await new Promise((r) => setTimeout(r, 150));
+    assert.equal(removed.length, got.stop.saved && got.stop.ended === false ? 1 : 0, 'a mark was left on a finished question, or taken off a running one');
     return { presses, stop: got.stop };
   };
   const over = { after: 0.1, pressed: false, saved: null, ended: null };
   assert.deepEqual(await run({ status: 200, body: { answer: 'a' } }), { presses: 0, stop: over }, 'answered at once');
   assert.deepEqual(await run({ answerAt: 20, stopped: false }), { presses: 0, stop: over }, 'answered before the press');
+  assert.deepEqual(await run({ answerAt: 70, poll: 60, stopped: false }), { presses: 0, stop: over }, 'answered between two looks, just before the press');
   assert.deepEqual(await run({ answerAt: 130 }), { presses: 1, stop: { after: 0.1, pressed: true, saved: true, ended: true } });
   // Later than the wait counted from the question, inside the wait counted from the press.
   assert.deepEqual((await run({ answerAt: 230 })).stop.ended, true, 'gave up before the stop could be seen');

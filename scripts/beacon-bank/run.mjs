@@ -42,6 +42,8 @@ export const WATCHED = ['po_headers', 'po_lines', 'payment_requests', 'launch_ca
   'affiliate_outreach_drafts', 'beacon_catalog_po_requests'];
 
 const WAIT_MS = 120_000;
+// As long as the canvas waits: Stop lets a slow step finish before it ends.
+const STOP_WAIT_MS = 330_000;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** The browser's own public key, so the bank signs in exactly as a page does. */
@@ -241,13 +243,17 @@ export async function pressStop(db, company, requestId, root = process.cwd()) {
 }
 
 export async function ask(url, anon, who, company, text, history = [], { model = null, savings = null, replay = null, stopAfter = null,
-  press = pressStop, send = fetch, poll = 2000, waitMs = WAIT_MS } = {}) {
+  press = pressStop, send = fetch, poll = 2000, waitMs = stopAfter == null ? WAIT_MS : STOP_WAIT_MS } = {}) {
   const requestId = randomUUID();
   const t0 = Date.now();
   // A question that ends first is never stopped: the press is called off, so no
   // mark is left behind for a question that is over.
-  let saved = null;
-  const timer = stopAfter == null ? null : setTimeout(() => { saved = Promise.resolve(press(who.db, company, requestId)).catch(() => false); }, stopAfter * 1000);
+  const stored = async () => (await who.db.from('silo_chat_responses').select('response').eq('request_id', requestId).maybeSingle()).data?.response ?? null;
+  let pressing = null;
+  // null = not pressed, or whether the mark was saved. An answer stored since the last look counts as ended.
+  const timer = stopAfter == null ? null : setTimeout(() => {
+    pressing = (async () => (await stored() ? null : Boolean(await press(who.db, company, requestId))))().catch(() => false);
+  }, stopAfter * 1000);
   // Stop lets the step under way finish, so its answer gets the full wait from the press.
   const until = t0 + (stopAfter ?? 0) * 1000 + waitMs;
   let data;
@@ -263,8 +269,8 @@ export async function ask(url, anon, who, company, text, history = [], { model =
       data = null;
       while (Date.now() < until) {
         await new Promise((r) => setTimeout(r, poll));
-        const got = await who.db.from('silo_chat_responses').select('response').eq('request_id', requestId).maybeSingle();
-        if (got.data?.response) { data = got.data.response; break; }
+        data = await stored();
+        if (data) break;
       }
       if (!data) data = { error: 'timeout' };
     }
@@ -272,8 +278,11 @@ export async function ask(url, anon, who, company, text, history = [], { model =
   const out = { requestId, response: data, seconds: Math.round((Date.now() - t0) / 100) / 10 };
   if (stopAfter == null) return out;
   // ended: whether Stop is what ended it. null = not pressed, or no answer to say.
-  return { ...out, stop: { after: stopAfter, pressed: saved !== null, saved: saved === null ? null : await saved,
-    ended: saved === null || data?.error === 'timeout' ? null : data?.stopped === true } };
+  const saved = await pressing;
+  const ended = saved === null || data?.error === 'timeout' ? null : data?.stopped === true;
+  // It answered as Stop was being saved: the mark is on a question that is over.
+  if (saved && ended === false) await who.db.from('silo_chat_progress').delete().eq('request_id', requestId);
+  return { ...out, stop: { after: stopAfter, pressed: saved !== null, saved, ended } };
 }
 
 /**
