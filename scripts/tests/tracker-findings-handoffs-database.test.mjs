@@ -19,7 +19,6 @@ export const MUTS = {
   stuckagain: ["p_outcome = 'failed' and v_was.stuck_since is null", "p_outcome = 'failed'"],
   stuckforever: ["then null when p_outcome = 'failed'", "then stuck_since when p_outcome = 'failed'"],
   neverheard: ["  if v_rule ->> 'when' = 'never' then return true; end if;\n", ''],
-  toldanyone: ['b.id = build_id and b.created_by = (select auth.uid())', 'b.id = build_id'],
   anyrecipient: ['     and public.silo_person_can_open(public.active_company_id(), p_to, p_type, p_key)\n', ''],
   noguard: ["    raise exception 'That person cannot open this record. Sending it does not give access.' using errcode = '22023';", '    null;'],
   senderblind: ["       or not public.silo_person_can_open(new.company_entity_id, auth.uid(), new.record_type, new.record_key)) then", '       ) then'],

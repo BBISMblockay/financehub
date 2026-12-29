@@ -1658,6 +1658,8 @@ export function mount(host, build, o) {
     },
     /** The figures as just read for a question, where one of them moved. */
     showNow(data) { st.data = data; showFigures(); },
+    /** Drawn again where nobody is typing. */
+    redraw() { if (!root.contains(document.activeElement)) draw(); },
     schedule() { st.panel = 'schedule'; draw(); } };
 }
 

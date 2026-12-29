@@ -45,7 +45,7 @@ export function runWords(b, trouble, now = new Date()) {
 /** This workspace's switches, as they are now. */
 export function switches(meta) { return { notices: !!meta && meta.tracker_notices === 'on', handoffs: !!meta && meta.handoffs === 'on' }; }
 
-/** o = { db, companyId, userId, on, say(words, tone), changed(), openBuild(id), openItems(), record(host, rec) -> bool, work() } */
+/** o = { db, companyId, userId, on, say(words, tone), changed(), openBuild(id), openItems(), record(host, rec) -> bool, team() } */
 export function create(o) {
   let tell = [], list = [], unread = false, turn = 0, picked = null, giving = false, busy = false;
   const fresh = new Map(), rules = new Map(), lines = new Map();
@@ -228,9 +228,9 @@ export function create(o) {
   }
 
   return { load, home, page, show, arrive, opened, read, noticeLine, watchWho,
+    telling: (id) => tell.some((t) => t.source_id === id),
     freshRows: (id) => fresh.get(id) || null,
-    leave() { picked = null; giving = false; sideOf = ''; },
-    count: () => tell.length + mineOf().filter((x) => x.state === 'open').length };
+    leave() { picked = null; giving = false; sideOf = ''; } };
 }
 
 if (typeof window !== 'undefined') window.SiloItems = Object.freeze({ create, switches, noticeRule, runWords });

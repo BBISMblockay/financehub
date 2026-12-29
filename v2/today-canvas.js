@@ -3335,6 +3335,10 @@
     ]);
     got[0].forEach(function (b) {
       var bad = !!window.SiloBuilds.runTrouble(b);
+      if (S.on.notices) {
+        var w = window.SiloItems.runWords(b, window.SiloBuilds.runTrouble(b));
+        return rows.push({ title: b.title, note: w.line, bad: w.bad, pill: w.word, why: w.why, open: function () { openSavedBuild(b.id); } });
+      }
       rows.push({ title: b.title, note: core.scheduleLabel(core.cleanSchedule(b.schedule)) + (bad ? ' · last run did not finish' : at(b.next_run_at)), bad: bad, open: function () { openSavedBuild(b.id); } });
     });
     var names = {};
@@ -3387,9 +3391,13 @@
     });
   }
   async function loadScheduled() {
-    var r = await S.db.from('silo_builds').select('id, title, spec, schedule, next_run_at, last_run_at, last_run_outcome, last_run_added').eq('company_entity_id', S.company.id).eq('created_by', S.userId).not('schedule', 'is', null).limit(100);
+    var r = await S.db.from('silo_builds').select('id, title, spec, schedule, next_run_at, last_run_at, last_run_outcome, last_run_added, last_run_note').eq('company_entity_id', S.company.id).eq('created_by', S.userId).not('schedule', 'is', null).limit(100);
     S.scheduledBad = !!r.error;
     if (!r.error) S.scheduled = (r.data || []).filter(function (b) { return b.schedule; });
+    if (r.error || !S.on.notices || !S.scheduled.length) return;
+    // The last run that worked, beside the last run.
+    var ok = await S.db.from('silo_builds').select('id, last_ok_at, last_ok_added').in('id', S.scheduled.map(function (b) { return b.id; }));
+    (ok.data || []).forEach(function (x) { S.scheduled.forEach(function (b) { if (b.id === x.id) { b.last_ok_at = x.last_ok_at; b.last_ok_added = x.last_ok_added; } }); });
   }
   async function loadAsked() {
     var r = await S.db.from('silo_chat_audit_log').select('question, created_at').eq('company_entity_id', S.company.id).eq('created_by', S.userId)
@@ -3459,6 +3467,8 @@
     if (S.ask && (S.ask.phase === 'reading' || (S.ask.picturePending && !S.ask.shown) || S.ask.unseen)) mineNow.push({ key: 'ask', title: clip(S.ask.q, 90), note: !S.ask.unseen ? 'SILO is working on this' : S.ask.phase === 'failed' ? 'Could not be answered' : 'Answered', open: function () { go('ask'); } });
     unsavedBuilds().forEach(function (s) { mineNow.push({ key: 'build:' + s.key, title: s.buildCtl.build.title || 'A new board', note: 'Not saved', open: function () { resumeBuild(s); } }); });
     (S.scheduled || []).forEach(function (b) {
+      // Its own notice above already says it.
+      if (S.items && S.items.telling(b.id)) return;
       var open = function () { openSavedBuild(b.id); };
       if (window.SiloBuilds.runTrouble(b)) failed.push({ key: 'run:' + b.id, icon: '_run', area: 'Scheduled', headline: b.title + ' did not run', label: '', first: true, open: open });
       else if (b.last_run_outcome === 'ok' && Number(b.last_run_added) > 0 && new Date(b.last_run_at) > day) ran.push({ key: b.id, title: b.title + ': ' + b.last_run_added + ' new', at: b.last_run_at, open: open });
@@ -3483,6 +3493,7 @@
 
   /** Setup still to finish leads the home, whichever home it is. */
   function withSetup(pane) {
+    if (S.items && !(S.items.home.parentNode === pane && !S.setup)) pane.prepend(S.items.home);
     if (S.setup && pane.firstChild !== S.setup.row) pane.prepend(S.setup.row);
     return pane;
   }
@@ -3578,13 +3589,14 @@
     // longer leaves it -- a check keeps its last answer while pending -- so
     // there is nothing to hold back and the page redraws normally.
     // Never move an active editor out of the DOM during background reads.
-    var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within, [data-native-work]:focus-within, [data-story-record]:focus-within');
+    var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within, [data-native-work]:focus-within, [data-story-record]:focus-within, [data-my-items]:focus-within');
     if (edited && ((S.mode === 'ask' && S.ask?.editorRoot && edited.contains(S.ask.editorRoot))
         || (S.mode === 'private-build' && S.privateBuild?.editorRoot && edited.contains(S.privateBuild.editorRoot))
         || (S.mode === 'silo-build' && S.siloBuild?.editorRoot && edited.contains(S.siloBuild.editorRoot))
         || (S.mode === 'kept' && edited.dataset.reportRename === S.keptSel)
         || (S.mode === 'review' && S.review?.root && edited.contains(S.review.root))
         || (S.mode === 'story' && edited === S.storyWork?.host)
+        || (S.mode === 'items' && edited === S.items?.page)
         || (S.mode === 'native-work' && edited.contains(S.nativeWork?.root)))) return;
 
     if (S.preview && S.mode === 'story' && S.cur && !pending &&
@@ -3616,6 +3628,7 @@
     var id, node;
     if (landing) { id = 'beacon-home'; node = focusBeaconLanding(list, pending, broke, all.length); }
     else if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
+    else if (S.mode === 'items' && S.items) { id = 'items'; node = focusItems(); }
     else if (S.mode === 'setup' && S.setup) { id = 'setup'; node = S.setup.host; }
     else if (S.mode === 'ask' && S.ask) { id = 'ask:' + S.ask.at + ':' + S.ask.phase; node = focusAsk(S.ask); }
     else if (S.mode === 'kept') { id = 'kept:' + S.keptSel; node = focusKept(S.keptSel); }
@@ -3749,6 +3762,8 @@
     if (S.drill && !(mode === 'story' && key === S.drill.check)) S.drill = null;
     var wasAsk = S.mode === 'ask';
     S.mode = mode;
+    if (mode !== 'items' && S.items) { S.items.leave(); if (S.itemWork) S.itemWork.destroy(); S.itemWork = null; }
+    if (!arrived && S.cameBy && S.cameBy !== mode) leaveAddress();
     if (mode === 'ask' && S.ask) S.ask.unseen = false;
     if (S.preview && ((wasAsk && mode !== 'ask') || (!wasAsk && mode === 'ask' && S.ask && S.ask.phase === 'done'))) saveBeaconThread();
     if (S.storyWork && !(mode === 'story' && key === S.storyWork.check)) closeStoryRecord();
@@ -4097,6 +4112,7 @@
       ask: function (t) { submitCanvasQuestion(t); },
       rowWork: function (node, board) { state.work = rowWork(node, board); return pickable(function () { return placeOf(state); }, state.work.table).table; },
       onPoint: pick.point, onGrid: pick.grid,
+      noticeLine: function (b) { return S.items && S.items.noticeLine(b); }, freshRows: function (id) { return S.items && S.items.freshRows(id); },
       // A change SILO made to a saved build is not saved until the person saves it.
       changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
       // Instructions whose change did not come back stay written.
@@ -4209,7 +4225,7 @@
     var companyId = S.company && S.company.id, userId = S.userId;
     var here = function () { return S.company?.id === companyId && S.userId === userId; };
     return window.SiloBoardWork.createWork({ root: root, board: board, db: S.db, companyId: companyId, userId: userId, isCurrent: here, say: status,
-      types: function () { return S.types; }, run: run, fill: fill, keys: keysLiteral,
+      types: function () { return S.types; }, handoffs: function () { return S.on.handoffs ? S.items : null; }, run: run, fill: fill, keys: keysLiteral,
       card: function (type, key, row) { S.cards[type + '|' + key] = row; return card({ type: type, key: key }); },
       steps: function (rec, actions, done, fresh) {
         // A step already carried out, or refused, can be asked for again.
@@ -6577,6 +6593,7 @@
     if (S.reading) return;
     S.reading = true;
     try {
+      if (S.items) void S.items.load().catch(function () {});
       await Promise.all([runChecks(), runPulses(), runHandoffs(), runKeptAll(), loadPrep().catch(function () { S.prep = []; }), loadFindings().catch(function () { if (S.found) S.found.failed = true; }), loadSteps().catch(function () { S.steps = []; })].concat(Object.keys(S.loops || {}).map(runLoop)));
       announce();
       render();
@@ -6587,13 +6604,38 @@
   }
 
   /** This workspace's switch, read as it is now rather than as the tab kept it. */
-  async function aboutSwitch() {
+  async function companySwitches() {
     try {
       var got = await S.db.from('entities').select('meta').eq('id', S.company.id).maybeSingle();
-      if (got.error || !got.data || !got.data.meta || got.data.meta.ask_about !== 'on') return;
+      var meta = !got.error && got.data && got.data.meta;
+      var on = function (k) { return meta[k] === 'on'; };
+      if (!meta || !(on('ask_about') || on('tracker_notices') || on('handoffs'))) return;
       if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
-      if (window.SiloAskAbout) S.about = window.SiloAskAbout.create({ open: aboutOpen, changed: paintAbout, say: function (m) { status(m, 'info', 4000); } });
+      if (window.SiloItems) S.on = window.SiloItems.switches(meta);
+      if (on('ask_about') && window.SiloAskAbout) S.about = window.SiloAskAbout.create({ open: aboutOpen, changed: paintAbout, say: function (m) { status(m, 'info', 4000); } });
     } catch (e) { /* asked as before */ }
+  }
+
+  /* -------------------------------------------- what is with this person */
+  function itemsView() {
+    var worker = function () { return S.itemWork = S.itemWork || recordWork(); };
+    return window.SiloItems.create({ db: S.db, companyId: S.company.id, userId: S.userId, on: S.on, say: status,
+      changed: function (build) { if (build) [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl && buildOf(s).id === build) s.buildCtl.redraw(); }); else if (beaconLanding() && findingsOn()) render(); },
+      openBuild: openSavedBuild, openItems: function () { if (S.mode !== 'items') go('items', null); },
+      team: function () { return worker().team(); },
+      record: function (host, rec) { if (S.itemWork) S.itemWork.destroy(); S.itemWork = null; return worker().openIn(host, rec); } });
+  }
+  function focusItems() {
+    var box = el('div', 'tc-focus-ask');
+    box.append(back(), S.items.page);
+    return box;
+  }
+  /** What a notice's link opened is left: a reload does not go back to it. */
+  function leaveAddress() {
+    S.cameBy = null;
+    var url = new URL(window.location.href);
+    ['build', 'notice', 'item'].forEach(function (k) { url.searchParams.delete(k); });
+    window.history.replaceState(window.history.state, '', url.toString());
   }
 
   async function boot(opts) {
@@ -6602,7 +6644,8 @@
     S.siloBuild = null;
     S.unsavedBuilds = [];
     S.board = null;
-    S.about = S.side = null;
+    S.about = S.side = S.items = S.itemWork = S.cameBy = null;
+    S.on = { notices: false, handoffs: false };
     S.keptBoard = null;
     S.nativeWork = null;
     S.found = S.control = S.moreUi = S.asked = S.mapUi = S.libraryUi = null;
@@ -6619,7 +6662,7 @@
     S.root = document.getElementById('tc-root');
     S.preview = opts.beaconPreview === true
       && typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
-    var switched = S.preview ? aboutSwitch() : null;
+    var switched = S.preview ? companySwitches() : null;
     S.firstName = S.preview ? String(opts.profileName || '').trim().split(/\s+/)[0].slice(0, 32) : '';
     var user = null;
     try {
@@ -6630,6 +6673,7 @@
       if (S.preview && !S.firstName) S.firstName = String(m.given_name || m.full_name || m.name || '').trim().split(/\s+/)[0].slice(0, 32);
     } catch (e) { S.userId = null; }
     await switched;
+    if (S.userId && (S.on.notices || S.on.handoffs)) S.items = itemsView();
     loadBeaconThread();
     var bootMove = S.moves;
     shell(S.root);
@@ -6651,18 +6695,29 @@
       asked.forEach(function (v, k) { if (k.indexOf('f.') === 0) carried.set(k, v); });
       openBoard(asked.get('board'), carried);
     }
+    // A notice opens on what it is about: the tracker's new rows, or the item.
+    var buildAsked = !boardAsked && S.preview && S.userId && UUID.test(asked.get('build') || ''), itemAsked = !boardAsked && !buildAsked && S.on.handoffs && !!S.items && UUID.test(asked.get('item') || '');
+    if (buildAsked) {
+      if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
+      S.cameBy = 'silo-build';
+      openSavedBuild(asked.get('build'));
+      if (S.items && UUID.test(asked.get('notice') || '')) void S.items.opened(asked.get('notice'), asked.get('build')).catch(function () {});
+    }
+    if (S.items) document.addEventListener('visibilitychange', function () { if (!document.hidden && S.items) void S.items.load().catch(function () {}); });
     if (S.preview && S.userId && window.SiloCanvasSetup) {
       S.setup = guidedSetup(user, bootMove);
       void S.setup.start();
     }
     try {
       await loadAll();
+      // The record beside it is drawn from what was just read.
+      if (itemAsked && S.moves === bootMove) { S.cameBy = 'items'; void S.items.arrive(asked.get('item')).catch(function () {}); }
       if (S.preview) {
         try {
           await loadChats();
           // A reload comes back to the chat it was on, whole, unless the
           // person has already asked for something else.
-          if (!boardAsked && S.moves === bootMove && S.ask && S.ask.restored && chatOf(S.askConversationId)) await openChat(S.askConversationId);
+          if (!boardAsked && !buildAsked && !itemAsked && S.moves === bootMove && S.ask && S.ask.restored && chatOf(S.askConversationId)) await openChat(S.askConversationId);
         } catch (e) { S.chats = S.chats || []; }
       }
       // Kept answers are personal and optional: before 20261215100000 is
