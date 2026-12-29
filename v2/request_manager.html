@@ -17,7 +17,7 @@
   <script src="v2-shell.js" defer></script>
   <script src="../pages/config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="dept-guard.js" data-departments="exec,finance,logistics"></script>
+  <script src="dept-guard.js" data-departments="exec,finance,logistics" data-own-record="request:payment_requests"></script>
   <script src="nav-config.js"></script>
   <script src="suite-nav.js"></script>
   <script src="avatar.js"></script>
@@ -1021,9 +1021,9 @@
       const size = 1000;
 
       while (true) {
-        const { data, error } = await supabaseClient
-          .from("payment_requests_v")
-          .select("*")
+        let query = supabaseClient.from("payment_requests_v").select("*");
+        if (state.ownRecord) query = query.eq("id", state.ownRecord);
+        const { data, error } = await query
           .order("submitted_at", { ascending: false })
           .range(from, from + size - 1);
 
@@ -2684,7 +2684,7 @@
       const message = text => {
         const el = document.createElement("p"); el.className = "rm-preview-message"; el.textContent = text; host.replaceChildren(el);
       };
-      if (!file) { message("No attachment. Add a document below to keep it with this request."); return; }
+      if (!file) { message(state.ownRecord ? "No attachment." : "No attachment. Add a document below to keep it with this request."); return; }
       // Only private storage PDFs and raster images are embedded. Legacy/external URLs and
       // active formats (HTML/SVG) stay on the existing explicit Open original path.
       if (resolveExternalFileUrl(file) || !file.file_path) {
@@ -2794,6 +2794,7 @@
     }
 
     function closeDrawer({ force = false } = {}) {
+      if (state.ownRecord && !force) return false;   // there is no queue behind it
       if (!force && !canLeaveRequest()) return false;
       const previousId = state.currentRow?.id;
       previewGeneration++;
@@ -3330,6 +3331,13 @@
           window.location.href = (window.__SILO_CONFIG__?.loginUrl?.() || '/pages/login.html');
           return;
         }
+        // Someone outside these departments, opening a request they raised:
+        // that request alone, to read. The guard decides which visit this is.
+        const visit = await window.SiloDeptGuard;
+        if (visit?.away) return;
+        state.ownRecord = visit?.own || null;
+        document.body.classList.toggle("rm-own-record", !!state.ownRecord);
+        els.fAmountDue.readOnly = !!state.ownRecord;
         wireEvents();
 
         // Deep link: ?queue=<key> pre-selects one of the existing queue

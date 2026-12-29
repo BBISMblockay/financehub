@@ -302,6 +302,26 @@ const { startSuite, fakeSupabaseScript } = require('../lib/harness');
       await missing.waitForFunction(() => /not available to you/.test(document.getElementById('statusText')?.textContent || ''));
       assert.equal(await missing.locator('#workbenchDrawer').isVisible(), false);
     });
+    // A notice about a request goes to the person who raised it, in any department.
+    await check('outside finance, a link to your own request opens it alone, to read', async () => {
+      const mine = rows.map((r, i) => ({ ...r, created_by: i === 1 ? 'test-user' : 'someone-else', internal_notes: 'finance only' }));
+      const world = { ...fixture, profiles: [{ ...fixture.profiles[0], role: 'member', department: 'marketing' }], payment_requests_v: mine, payment_requests: mine };
+      const own = await suite.open('/v2/request_manager.html?request=request-1', world, { ready: () => document.getElementById('drawerTitle')?.textContent === 'Harbor Freight' });
+      assert.match(own.url(), /request_manager\.html\?request=request-1$/);
+      assert.equal(await own.evaluate(() => document.getElementById('rowCount').textContent), '1', 'no other request is loaded');
+      for (const sel of ['.rm-queue-pane', '#requestTabs', '.rm-search-toolbar', '#summaryCards', '#saveDrawerBtn', '#markPaidBtn', '#forwardMelioBtn', '[data-detail-tab="processing"]', '#fInternalNotes', '#closeDrawerBtn'])
+        assert.equal(await own.locator(sel).first().isVisible(), false, sel);
+      assert.equal(await own.locator('#fAmountDue').evaluate((e) => e.readOnly), true);
+      assert.equal(await own.locator('#drawerStatusRow').isVisible(), true);
+      await own.keyboard.press('Escape');
+      assert.equal(await own.locator('#workbenchDrawer').isVisible(), true, 'there is no queue to go back to');
+      await own.close();
+      for (const url of ['/v2/request_manager.html?request=request-0', '/v2/request_manager.html']) {
+        const away = await suite.open(url, world, { ready: () => /finance\.html/.test(location.pathname) });
+        assert.match(away.url(), /\/v2\/finance\.html/, url);
+        await away.close();
+      }
+    });
     console.log(`${passed} Request Manager checks passed`);
   } finally { await suite.close(); }
 })().catch(err=>{ console.error(err); process.exit(1); });
