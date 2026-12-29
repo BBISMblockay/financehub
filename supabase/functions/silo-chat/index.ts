@@ -1270,9 +1270,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     }
     // From here on every read, write and call in this handler goes through
     // these two names, so a replay is read-only without each tool knowing.
+    const replayRefused: string[] = [];
     if (body?.bank_replay) callerClient = readOnlyClient(callerClient);
     const fetch: typeof globalThis.fetch = body?.bank_replay
-      ? readOnlyFetch(SUPABASE_URL) : (input, init) => globalThis.fetch(input, init);
+      ? readOnlyFetch(SUPABASE_URL, replayRefused) : (input, init) => globalThis.fetch(input, init);
 
     // Named workflow rather than a boolean: Product Concept is the first
     // structured workflow behind this boundary, not the only one intended.
@@ -1283,6 +1284,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       typeof body?.workflow === 'string' ? body.workflow
       : body?.conceptMode === true ? 'product_concept'
       : null;
+    // The runner asks this before it sends anyone's words: a function that
+    // does not know about replays answers it with the 400 below.
+    if (body?.bank_replay && Array.isArray(history) && !history.length) return reply({ replay_ready: true }, 200);
     if (!Array.isArray(history) || !history.length) {
       return reply({ error: 'history (array of {role, content}) is required' }, 400);
     }
@@ -2548,6 +2552,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       model: requestModel,
       // A scenario-bank ask that chose its savings: which it asked for, which
       // this question really used, and what each part of the prompt weighed.
+      ...(body?.bank_replay ? { replay_refused: [...replayRefused] } : {}),
       ...(Array.isArray(body?.bank_savings) && bankAllowed(workspaceMeta) ? {
         savings_asked: [...savings],
         savings: [

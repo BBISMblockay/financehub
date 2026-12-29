@@ -54,12 +54,15 @@ export function readOnlyClient(client) {
 
 /** fetch, with every call to SILO's own functions refused.
  *  @param {string} supabaseUrl
+ *  @param {string[]} [refusals] each refused call, by function name: an answer that
+ *  was refused something it read when it was asked for real cannot be compared
  *  @returns {typeof globalThis.fetch} */
-export function readOnlyFetch(supabaseUrl) {
+export function readOnlyFetch(supabaseUrl, refusals = []) {
   return async (input, init) => {
     const url = String(/** @type {any} */ (input)?.url ?? input);
     const method = String(init?.method || /** @type {any} */ (input)?.method || 'GET').toUpperCase();
     if (method !== 'GET' || url.startsWith(supabaseUrl)) {
+      refusals.push(url.startsWith(supabaseUrl) ? String(new URL(url).pathname.split('/').pop()) : 'outside');
       return new Response(JSON.stringify({ ok: false, error: REFUSED }), { status: 409, headers: { 'Content-Type': 'application/json' } });
     }
     return await globalThis.fetch(input, init);

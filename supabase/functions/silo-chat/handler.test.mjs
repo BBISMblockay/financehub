@@ -160,7 +160,7 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     foundshared: ['      connectionsSection,\n', '      connectionsSection: connectionsSection + foundSection,\n'],
     foundnoconv: ["if (conversationId) {\n                try {\n                  const things", "if (true) {\n                try {\n                  const things"],
     replaywrites: ['if (body?.bank_replay) callerClient = readOnlyClient(callerClient);', ''],
-    replaycalls: ['? readOnlyFetch(SUPABASE_URL) :', '? ((input, init) => globalThis.fetch(input, init)) :'],
+    replaycalls: ['? readOnlyFetch(SUPABASE_URL, replayRefused) :', '? ((input, init) => globalThis.fetch(input, init)) :'],
     replayanywhere: ['if (body?.bank_replay && !bankAllowed(workspaceMeta))', 'if (false)'],
     bankprefix: ['...(bankAsk && bankAllowed(workspaceMeta)', '...(false'],
     savingany: ['requestSavings(body?.bank_savings, workspaceMeta)', "requestSavings(body?.bank_savings, { scenario_bank: 'allowed' })"],
@@ -3744,6 +3744,17 @@ await test('a replayed question changes nothing, whoever asks and whatever it sa
     await ask(convo(said), opts);
     eq(calls.route.length, 1, `"${said}", the control`);
   }
+  // A connected read it was refused is on the record, so the answer is not
+  // compared with one that had the read.
+  installModel([useTool('call_connected_tool', { connection: 'Mailbox', tool: 'search', arguments: {} }), say('I could not read that.')]);
+  const reader = [{ ...PILOT_CONNECTION[0], tool_allowlist: ['search'], write_allowlist: [], tools: [{ name: 'search', inputSchema: { type: 'object' } }] }];
+  const read = await ask(REPLAY, { ...ALLOWED, connections: reader, siloActionsEnabled: true });
+  eq(auditRow(read.client).diagnostics.context.replay_refused, ['silo-action-run'], 'refused reads');
+  eq(auditRow(client).diagnostics.context.replay_refused, [], 'nothing refused');
+  // What the runner asks first, without anyone's words in it.
+  const probe = installModel([say('ok')]);
+  eq((await ask({ history: [], bank_replay: true }, ALLOWED)).json, { replay_ready: true }, 'ready');
+  eq(probe.sent.length, 0, 'the check cost a model call');
   // Where the bank is not allowed it is refused, never asked for real.
   const none = installModel([say('ok')]);
   await ask(REPLAY, { workspaceMeta: {} });

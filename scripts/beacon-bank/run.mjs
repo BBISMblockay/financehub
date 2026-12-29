@@ -320,13 +320,28 @@ export async function pastQuestions(admin, company, ids) {
 export function replayRow(id, got, audit, reservation) {
   return { id, request_id: got.requestId, ok: Boolean(got.response) && !got.response.error, seconds: got.seconds,
     rounds: audit?.tool_rounds ?? null, model: audit?.model ?? null,
+    // Refused something it would read or do when asked for real: its cost says nothing.
+    comparable: Array.isArray(audit?.diagnostics?.context?.replay_refused) && !audit.diagnostics.context.replay_refused.length,
     savings_used: audit?.diagnostics?.context?.savings ?? null,
     provider_cents: cents(null, reservation).provider };
+}
+
+/** Stops unless the DEPLOYED function knows a replay is read-only. An older one
+ *  would answer a past question for real, so this asks with no question in it. */
+export async function replayReady(url, anon, token, company, send = fetch) {
+  const res = await send(`${url}/functions/v1/silo-chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: anon, Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ history: [], bank_replay: true, company_entity_id: company }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.replay_ready !== true) throw new Error('bank: the deployed function cannot replay safely, nothing was asked');
 }
 
 async function replay(admin, args, url, anon) {
   const past = await pastQuestions(admin, args.company, args.replay);
   const who = await signIn(url, anon, admin, await roleUser(admin, args.company, 'owner', args), args.company);
+  await replayReady(url, anon, who.token, args.company);
   const rows = [];
   for (const q of past) {
     const got = await ask(url, anon, who, args.company, q.text, q.history, args);
