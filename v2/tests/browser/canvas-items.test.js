@@ -47,7 +47,11 @@ const MUTATIONS = {
   // A second press is a second task.
   newideach: [W, "p_id: id, p_to: s.value", "p_id: crypto.randomUUID(), p_to: s.value"],
   // The item is changed on what it was, not what was read.
-  unreviewed: [I, 'p_reviewed_to: had', 'p_reviewed_to: null'],
+  unreviewed: [I, 'p_rev: x.rev', 'p_rev: null'],
+  // The sender finishes what somebody else has, from the record.
+  senderdone: [W, 't.handoff_rev === undefined || t.assigned_to_user_id === o.userId', 'true'],
+  // The record's own button goes round the check on what was read.
+  rounddone: [W, 'if (t.handoff_rev !== undefined) {', 'if (false) {'],
   // A refusal reads as done.
   falsedone: [I, 'try { await ask(o.db.rpc(', 'try { await (o.db.rpc('],
   // Why it stopped is not said.
@@ -102,8 +106,8 @@ const TABLES = (meta = { tracker_notices: 'on', handoffs: 'on' }, more = {}) => 
   silo_notifications_v: [notice(N1, 'tracker.found', 'Vendor emails: 1 needs you', 'Approve INV-20418', B1, '#'), notice(N2, 'tracker.stuck', 'Mill replies did not finish', 'Gmail needs signing in again.', B2, '#'), notice(N3, 'task.assigned', 'Sam gave you: Check the total', 'INV-1', T1, '#')],
   silo_build_told: [{ build_id: B1, row_key: 't1', notification_id: N1 }, { build_id: B1, row_key: 't3', notification_id: N2 }],
   silo_my_items_seed: [
-    { kind: 'task', id: T1, side: 'mine', what: 'Check the total', label: 'INV-1', who_id: SAM, who: 'Sam Reyes', due: date(2), state: 'open', record_type: 'bill', record_key: BILL, at: iso(0, 0) },
-    { kind: 'task', id: T2, side: 'sent', what: 'Ask for the tracking number', label: null, who_id: LEE, who: 'Lee Park', due: null, state: 'open', record_type: null, record_key: null, at: iso(0, 0) },
+    { kind: 'task', id: T1, side: 'mine', what: 'Check the total', label: 'INV-1', who_id: SAM, who: 'Sam Reyes', due: date(2), state: 'open', record_type: 'bill', record_key: BILL, at: iso(0, 0), rev: 4 },
+    { kind: 'task', id: T2, side: 'sent', what: 'Ask for the tracking number', label: null, who_id: LEE, who: 'Lee Park', due: null, state: 'open', record_type: null, record_key: null, at: iso(0, 0), rev: 7 },
     { kind: 'task', id: T3, side: 'sent', what: 'Send the samples', label: null, who_id: SAM, who: 'Sam Reyes', due: null, state: 'done', record_type: null, record_key: null, at: iso(-1, 0) }],
   dashboards_v: [{ id: D1, name: 'Bills', description: null, visibility: 'company', source: 'user', created_by: USER, created_by_name: 'Jenny', company_entity_id: CO.id, updated_at: iso(-1, 9), filter_state: {}, widget_count: 1 }],
   dashboard_widgets_v: [{ id: 'W1', dashboard_id: D1, title: 'Open bills', visual_type: 'table', visual_config: {}, layout: { x: 0, y: 0, w: 12, h: 6 }, sort_order: 0, report_id: 'R1', report_title: 'Open bills', query_sql: 'select BILLS', query_index: 0, report_query_count: 1, report_source: 'user', report_visibility: 'company', report_columns_metadata: null, report_parameters: null }],
@@ -124,7 +128,7 @@ const RPC = {
   silo_notifications_mark_read: (args) => { window.__FIXTURE_TABLES__.silo_notifications_v.forEach((n) => { if (args.p_ids.includes(n.id)) n.is_read = true; }); return args.p_ids.length; },
   silo_handoff_can_open: (args) => args.p_to.endsWith('3') ? { __delay: 600, rows: false } : true,
   silo_handoff_send: (args) => (window.__SEND_BAD__ ? (window.__SEND_BAD__ = false, { __error: { message: 'The connection was lost.' } }) : args.p_id),
-  silo_handoff_change: (args) => { if (window.__REFUSE__) return { __error: { message: 'This moved since you opened it. Read it again.' } }; const x = window.__ITEMS__.find((y) => y.id === args.p_id); x.state = args.p_action === 'done' ? 'done' : args.p_action === 'back' ? 'back' : 'open'; if (args.p_action === 'give') { x.who_id = args.p_to; x.who = 'Lee Park'; } return true; },
+  silo_handoff_change: (args) => { if (window.__REFUSE__) return { __error: { message: 'This moved since you opened it. Read it again.' } }; const x = window.__ITEMS__.find((y) => y.id === args.p_id) || {}; x.state = args.p_action === 'done' ? 'done' : args.p_action === 'back' ? 'back' : 'open'; if (args.p_action === 'give') { x.who_id = args.p_to; x.who = 'Lee Park'; } return true; },
 };
 const EDGE = { 'silo-chat': { body: { answer: 'ok', queries_run: [] } }, 'silo-action-run': { body: { ok: true, structured: {} } } };
 const CANVAS = '/v2/today.html?canvas=beacon';
@@ -194,7 +198,7 @@ const says = (page, words) => until(page, (w) => document.querySelector('#status
     await page.evaluate(() => { window.__REFUSE__ = false; });
     await page.click('.ci-side button:has-text("Mark done")');
     await until(page, (id) => document.querySelector(`[data-my-items] [data-item="${id}"] .bcn-pill`).textContent === 'Done', T1);
-    R.eq(JSON.stringify((await calls(page, 'rpc:silo_handoff_change')).at(-1)), JSON.stringify({ p_id: T1, p_action: 'done', p_reviewed_to: USER, p_to: null }), 'one item, as it was read');
+    R.eq(JSON.stringify((await calls(page, 'rpc:silo_handoff_change')).at(-1)), JSON.stringify({ p_id: T1, p_action: 'done', p_rev: 4, p_to: null }), 'one item, as it was read');
     R.ok('its sender is said to be told', await says(page, 'Sam is told'));
     await page.click(`[data-my-items] [data-item="${T2}"] button`);
     await page.click('[data-items-give]');
@@ -203,7 +207,7 @@ const says = (page, words) => until(page, (w) => document.querySelector('#status
     await page.click('.ci-side button:has-text("Cancel")');
     await page.click('.ci-side button:has-text("Take it back")');
     R.ok('taken back', await says(page, 'Taken back from Lee'));
-    R.eq((await calls(page, 'rpc:silo_handoff_change')).at(-1).p_reviewed_to, LEE);
+    R.eq((await calls(page, 'rpc:silo_handoff_change')).at(-1).p_rev, 7);
     await page.evaluate(() => { window.__ITEMS_BAD__ = true; });
     await page.click('.tc-back:visible');
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -245,6 +249,18 @@ const says = (page, words) => until(page, (w) => document.querySelector('#status
     R.eq(JSON.stringify([sent[1].p_to, sent[1].p_ask, sent[1].p_due, sent[1].p_type, sent[1].p_key, sent[1].p_label]), JSON.stringify([SAM, 'Is this total right?', null, 'bill', BILL, 'INV-1']), 'who, their words, the record');
     await shot(board, 'sent');
     await board.close();
+
+    R.test('4. what is handed over, seen from the record', async () => {});
+    const task = (id, to, title) => ({ id, company_entity_id: CO.id, task_title: title, status: 'open', assigned_to_user_id: to, created_by: USER, record_type: 'bill', record_key: BILL, handoff_rev: 5, notes: null });
+    const rec = await suite.open(CANVAS + '&board=' + D1, TABLES(undefined, { launch_tasks: [task(T2, SAM, 'With Sam'), task(T3, USER, 'With me')] }), opts());
+    await until(rec, () => document.querySelector('.dw[data-widget-id="W1"] .tc-row-open'));
+    await rec.click('.dw[data-widget-id="W1"] .tc-row-open');
+    await until(rec, () => document.querySelectorAll('.tc-row-task').length === 2);
+    R.eq(JSON.stringify(await rec.$$eval('.tc-row-task', (es) => es.map((e) => [/With (Sam|me)/.exec(e.textContent)[0], !!e.querySelector('button')]))), JSON.stringify([['With Sam', false], ['With me', true]]), 'only the person who has it can finish it');
+    await rec.click('.tc-row-task button');
+    await until(rec, () => /Task done: With me/.test(document.querySelector('.tc-row-detail').innerText), null, 4000).catch(() => {});
+    R.eq(JSON.stringify(await calls(rec, 'rpc:silo_handoff_change')), JSON.stringify([{ p_id: T3, p_action: 'done', p_rev: 5, p_to: null }]), 'as it was read');
+    await rec.close();
 
     R.test('5. how a schedule stands', async () => {});
     const runs = await suite.open(CANVAS, TABLES({ tracker_notices: 'on', silo_findings: 'on' }), opts());

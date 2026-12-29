@@ -166,6 +166,9 @@ alter table public.launch_tasks add column if not exists record_key text;
 alter table public.launch_tasks add column if not exists record_id uuid;
 alter table public.launch_tasks add column if not exists record_label text;
 alter table public.launch_tasks add column if not exists taken_back_at timestamptz;
+-- Counts every change, so an item that moved away and came back is not taken
+-- for the one that was read. Set by the guard below, never by a caller.
+alter table public.launch_tasks add column if not exists handoff_rev integer not null default 0;
 create index if not exists launch_tasks_assignee_idx on public.launch_tasks (company_entity_id, assigned_to_user_id) where status = 'open';
 create index if not exists launch_tasks_sender_idx on public.launch_tasks (company_entity_id, created_by);
 
@@ -204,14 +207,26 @@ $$;
 revoke all on function public.silo_handoff_can_open(uuid, text, text) from public, anon;
 grant execute on function public.silo_handoff_can_open(uuid, text, text) to authenticated;
 
--- Whatever page or API moves the task, its record goes only to someone who can
--- open it, and never changes under them.
+-- Whatever page or API moves the task: its record goes only to someone who can
+-- open it and never changes under them, it stays between the two people on it,
+-- and only the one who has it can finish it.
 create or replace function public.silo_task_record_guard()
 returns trigger language plpgsql security definer set search_path to '' as $$
 begin
+  new.handoff_rev := case when tg_op = 'UPDATE' then old.handoff_rev + 1 else 0 end;
+  if new.record_type is not null and not new.is_private then
+    raise exception 'A task about a record stays private to the people on it.' using errcode = '22023';
+  end if;
   if tg_op = 'UPDATE' then
     if (new.record_type, new.record_key, new.record_id, new.record_label) is distinct from (old.record_type, old.record_key, old.record_id, old.record_label) then
       raise exception 'The record on a task does not change.' using errcode = '22023';
+    end if;
+    if new.record_type is not null and new.created_by is distinct from old.created_by then
+      raise exception 'Who sent a task does not change.' using errcode = '22023';
+    end if;
+    if new.record_type is not null and new.status is distinct from old.status and auth.uid() is not null
+       and coalesce(old.assigned_to_user_id, old.created_by) is distinct from auth.uid() then
+      raise exception 'Only the person who has it can mark it done.' using errcode = '42501';
     end if;
     if new.record_type is null or new.assigned_to_user_id is not distinct from old.assigned_to_user_id then return new; end if;
   end if;
@@ -277,9 +292,9 @@ returns boolean language sql stable security definer set search_path to '' as $$
   select auth.uid() is not null and public.silo_company_switch(public.active_company_id(), 'handoffs')
 $$;
 
--- Done, given to someone else, or taken back: one task throughout, against who
--- had it when the person looked.
-create or replace function public.silo_handoff_change(p_id uuid, p_action text, p_reviewed_to uuid, p_to uuid default null)
+-- Done, given to someone else, or taken back: one task throughout, against the
+-- revision the person was looking at.
+create or replace function public.silo_handoff_change(p_id uuid, p_action text, p_rev integer, p_to uuid default null)
 returns jsonb language plpgsql security definer set search_path to '' as $$
 declare v_co uuid := public.active_company_id(); v_t public.launch_tasks; v_me uuid := auth.uid();
 begin
@@ -288,7 +303,7 @@ begin
   select * into v_t from public.launch_tasks t where t.id = p_id and t.company_entity_id = v_co
      and (t.created_by = v_me or t.assigned_to_user_id = v_me) for update;
   if v_t.id is null then raise exception 'That item is not yours any more.' using errcode = '40001'; end if;
-  if v_t.status <> 'open' or v_t.assigned_to_user_id is distinct from p_reviewed_to then
+  if v_t.status <> 'open' or v_t.handoff_rev is distinct from p_rev then
     raise exception 'This changed since you opened it.' using errcode = '40001';
   end if;
   if p_action = 'done' then
@@ -314,7 +329,7 @@ end $$;
 -- What is with me and what I have out, as the person asking: their own row
 -- security decides which bills, orders and tasks are here at all.
 create or replace function public.silo_my_items()
-returns table (kind text, id uuid, side text, what text, label text, who_id uuid, who text, due date, state text, record_type text, record_key text, at timestamptz)
+returns table (kind text, id uuid, side text, what text, label text, who_id uuid, who text, due date, state text, record_type text, record_key text, at timestamptz, rev integer)
 language sql stable set search_path to '' as $$
   with me as (select auth.uid() as id, public.active_company_id() as co where public.silo_handoffs_on()),
   t as (
@@ -323,7 +338,7 @@ language sql stable set search_path to '' as $$
            case when t.created_by = me.id then t.assigned_to_user_id else t.created_by end,
            t.due_date, case when t.status = 'done' then 'done' when t.taken_back_at is not null then 'back' else 'open' end,
            t.record_type, case when t.record_type = 'po' then coalesce((select h.po_name from public.po_headers h where h.id = t.record_id), t.record_key) else t.record_key end,
-           coalesce(t.completed_at, t.updated_at, t.created_at)
+           coalesce(t.completed_at, t.updated_at, t.created_at), t.handoff_rev
       from public.launch_tasks t, me
      where t.company_entity_id = me.co and (t.created_by = me.id or t.assigned_to_user_id = me.id)
        and t.created_by is not null and (t.created_by is distinct from t.assigned_to_user_id or t.taken_back_at is not null) and t.assigned_to_user_id is not null
@@ -331,7 +346,7 @@ language sql stable set search_path to '' as $$
   ), b as (
     select 'bill'::text, r.id, case when r.assigned_to = me.id then 'mine' else 'sent' end,
            'Bill to review'::text, concat_ws(' · ', coalesce(nullif(btrim(r.vendor_name), ''), 'Bill'), nullif(btrim(r.invoice_number), '')),
-           case when r.assigned_to = me.id then a.created_by else r.assigned_to end, r.due_date, 'open'::text, 'bill'::text, r.id::text, a.created_at
+           case when r.assigned_to = me.id then a.created_by else r.assigned_to end, r.due_date, 'open'::text, 'bill'::text, r.id::text, a.created_at, null::integer
       from public.payment_requests r cross join me
       join lateral (select x.created_by, x.created_at from public.payment_request_activity x where x.payment_request_id = r.id and x.activity_type = 'assignment_changed'
                      order by x.created_at desc limit 1) a on true
@@ -341,19 +356,19 @@ language sql stable set search_path to '' as $$
   ), p as (
     select 'po'::text, h.id, case when h.assigned_to = me.id then 'mine' else 'sent' end,
            'Purchase order to follow'::text, h.po_name, case when h.assigned_to = me.id then h.assigned_by else h.assigned_to end,
-           h.expected_arrival_date, 'open'::text, 'po'::text, h.po_name, h.assigned_at
+           h.expected_arrival_date, 'open'::text, 'po'::text, h.po_name, h.assigned_at, null::integer
       from public.po_headers h, me
      where h.company_entity_id = me.co and h.assigned_to is not null and h.assigned_by is distinct from h.assigned_to and (h.assigned_to = me.id or h.assigned_by = me.id)
        and exists (select 1 from public.po_status_options so where so.company_entity_id = me.co and so.is_open and lower(btrim(so.name)) = lower(btrim(coalesce(h.status, ''))))
-  ), u(kind, id, side, what, label, who_id, due, state, record_type, record_key, at) as (select * from t union all select * from b union all select * from p)
-  select u.kind, u.id, u.side, u.what, u.label, u.who_id, coalesce(nullif(btrim(w.name), ''), 'Someone'), u.due, u.state, u.record_type, u.record_key, u.at
+  ), u(kind, id, side, what, label, who_id, due, state, record_type, record_key, at, rev) as (select * from t union all select * from b union all select * from p)
+  select u.kind, u.id, u.side, u.what, u.label, u.who_id, coalesce(nullif(btrim(w.name), ''), 'Someone'), u.due, u.state, u.record_type, u.record_key, u.at, u.rev
     from u left join public.profiles w on w.id = u.who_id
    order by (u.state <> 'open'), u.due nulls last, u.at desc limit 200
 $$;
 revoke all on function public.silo_handoffs_on(), public.silo_handoff_send(uuid, uuid, text, date, text, text, text),
-  public.silo_handoff_change(uuid, text, uuid, uuid), public.silo_my_items() from public, anon;
+  public.silo_handoff_change(uuid, text, integer, uuid), public.silo_my_items() from public, anon;
 grant execute on function public.silo_handoffs_on(), public.silo_handoff_send(uuid, uuid, text, date, text, text, text),
-  public.silo_handoff_change(uuid, text, uuid, uuid), public.silo_my_items() to authenticated;
+  public.silo_handoff_change(uuid, text, integer, uuid), public.silo_my_items() to authenticated;
 
 -- ── who sent it, and what is over ──
 -- The name a notice carries: the person acting, where handoffs are on.

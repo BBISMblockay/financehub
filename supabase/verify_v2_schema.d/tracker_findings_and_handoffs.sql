@@ -1,6 +1,6 @@
 -- ── Tracker findings and handing a record over (20261229190000) ──
 -- Catalogs only, so this still parses between the merge and the apply.
-with f(sig) as (values ('public.silo_handoff_send(uuid,uuid,text,date,text,text,text)'), ('public.silo_handoff_change(uuid,text,uuid,uuid)'),
+with f(sig) as (values ('public.silo_handoff_send(uuid,uuid,text,date,text,text,text)'), ('public.silo_handoff_change(uuid,text,integer,uuid)'),
                        ('public.silo_handoff_can_open(uuid,text,text)'), ('public.silo_my_items()')),
 inner_only(sig) as (values ('public.silo_person_can_open(uuid,uuid,text,text)'), ('public.silo_build_store_run_v2(uuid,integer,jsonb,text,text,integer)'),
                            ('public.silo_notice_over(uuid,text,uuid,text,uuid)'))

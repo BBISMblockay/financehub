@@ -153,7 +153,7 @@ export function create(o) {
     const had = x.side === 'mine' || x.state === 'back' ? o.userId : x.who_id;
     const press = (action, to, said) => async (ev) => {
       if (busy) return; busy = true; ev.currentTarget.disabled = true;
-      try { await ask(o.db.rpc('silo_handoff_change', { p_id: x.id, p_action: action, p_reviewed_to: had, p_to: to ? to() : null })); giving = false; o.say(said(), 'pos'); window.dispatchEvent(new Event('silo-notices-changed')); }
+      try { await ask(o.db.rpc('silo_handoff_change', { p_id: x.id, p_action: action, p_rev: x.rev, p_to: to ? to() : null })); giving = false; o.say(said(), 'pos'); window.dispatchEvent(new Event('silo-notices-changed')); }
       catch (e) { fail(e); }
       finally { busy = false; sideOf = ''; await load(); }
     };

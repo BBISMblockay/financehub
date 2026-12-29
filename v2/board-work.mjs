@@ -872,7 +872,7 @@ export function createWork(o) {
         if (s.value === o.userId) {
           await allowed('create_silo_task');
           const r = await o.db.from('launch_tasks').insert({ company_entity_id: o.companyId, task_title: what.value.trim(), status: 'open', assigned_to_user_id: o.userId, due_date: due.value || null,
-            created_by: o.userId, record_type: ctx.rec.type, record_key: ctx.rec.key, record_label: ctx.rec.name });
+            created_by: o.userId, is_private: true, record_type: ctx.rec.type, record_key: ctx.rec.key, record_label: ctx.rec.name });
           if (r.error) throw Error('The task was not created. ' + r.error.message);
           ctx.at.who = 'you'; return 'Task created for you';
         }
@@ -884,9 +884,9 @@ export function createWork(o) {
   }
   async function openTasks(at, bill, before) {
     const name = (cards.get(at.type + '|' + at.key) || {}).name || at.key;
-    const all = () => o.db.from('launch_tasks').select('id,task_title,assigned_to_user_id,status').eq('company_entity_id', o.companyId).eq('status', 'open');
+    const all = (cols = 'id,task_title,assigned_to_user_id,status') => o.db.from('launch_tasks').select(cols).eq('company_entity_id', o.companyId).eq('status', 'open');
     const r = await all().in('notes', [about(at.type, name, bill)]).limit(3);
-    if (o.handoffs && o.handoffs()) { const h = await all().eq('record_type', at.type).eq('record_key', at.key).limit(3); if (!h.error) r.data = [...(r.data || []), ...(h.data || [])]; }
+    if (o.handoffs && o.handoffs()) { const h = await all('id,task_title,assigned_to_user_id,status,handoff_rev').eq('record_type', at.type).eq('record_key', at.key).limit(3); if (!h.error) r.data = [...(r.data || []), ...(h.data || [])]; }
     if (r.error || !r.data?.length) return;
     const list = await team().catch(() => []);
     if (closed || open !== at || !before.isConnected) return;
@@ -898,13 +898,17 @@ export function createWork(o) {
         if (!o.isCurrent()) return;
         b.disabled = true;
         try {
+          // Handed over about this record: finished as it was read, or not at all.
+          if (t.handoff_rev !== undefined) { await rpc('silo_handoff_change', { p_id: t.id, p_action: 'done', p_rev: t.handoff_rev, p_to: null }); H.load(); p.textContent = 'Task done: ' + t.task_title; return; }
           await allowed('field_task_complete');
           const done = await o.db.from('launch_tasks').update({ status: 'done', completed_at: new Date().toISOString(), completed_by: o.userId }).eq('id', t.id).eq('company_entity_id', o.companyId).eq('status', 'open').select('id');
           if (done.error || !done.data?.length) throw Error(done.error ? 'The task was not changed. ' + done.error.message : 'That task was changed by someone else.');
           p.textContent = 'Task done: ' + t.task_title;
         } catch (e) { b.disabled = false; o.say(String((e && e.message) || e), 'neg', 6000); }
       });
-      p.append('Open task: ' + t.task_title + (who ? ' · ' + (who.id === o.userId ? 'you' : who.name) : ''), b);
+      p.append('Open task: ' + t.task_title + (who ? ' · ' + (who.id === o.userId ? 'you' : who.name) : ''));
+      // Only the person who has a handed-over task finishes it.
+      if (t.handoff_rev === undefined || t.assigned_to_user_id === o.userId) p.append(b);
       before.before(p);
     }
   }

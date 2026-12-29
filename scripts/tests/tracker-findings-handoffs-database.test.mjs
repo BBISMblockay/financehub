@@ -27,7 +27,10 @@ export const MUTS = {
   notprivate: ["p_due, true, auth.uid(), p_type", "p_due, false, auth.uid(), p_type"],
   blindupdate: ["create policy launch_tasks_active_update on public.launch_tasks for update\n  using (company_entity_id = (select public.active_company_id())\n         and (not is_private or assigned_to_user_id = (select auth.uid()) or created_by = (select auth.uid())))", 'create policy launch_tasks_active_update on public.launch_tasks for update\n  using (company_entity_id = (select public.active_company_id()))'],
   resentchanged: ['and t.assigned_to_user_id = p_to and t.task_title = left(btrim(p_ask), 200) and ', 'and '],
-  stalechange: [' or v_t.assigned_to_user_id is distinct from p_reviewed_to', ''],
+  stalechange: [' or v_t.handoff_rev is distinct from p_rev', ''],
+  unprivate: ['  if new.record_type is not null and not new.is_private then', '  if false then'],
+  othersender: ['    if new.record_type is not null and new.created_by is distinct from old.created_by then', '    if false then'],
+  senderfinishes: ['       and coalesce(old.assigned_to_user_id, old.created_by) is distinct from auth.uid() then', '       and false then'],
   strangerchange: ['\n     and (t.created_by = v_me or t.assigned_to_user_id = v_me) for update', ' for update'],
   oldnotice: ["update public.silo_notifications n set resolved_at = now()", 'update public.silo_notifications n set resolved_at = null'],
   quietdone: ['       where new.created_by <> auth.uid() on conflict do nothing;', '       where false;'],
@@ -206,7 +209,9 @@ assert.match(await fails('select public.silo_build_store_run_v2($1, 1, null, $2,
 
 /* -------------------------------------------------------------- handoffs */
 const send = (n, to, type = 'bill', key = BILL) => fails('select public.silo_handoff_send($1, $2, $3, $4, $5, $6, $7)', [T(n), to, 'Confirm the quantity', '2027-01-01', type, key, 'Harbor Mill · INV-1']);
-const change = (n, action, was, to = null) => fails('select public.silo_handoff_change($1, $2, $3, $4)', [T(n), action, was, to]);
+// As the person asking read it, unless an older revision is named.
+const rev = async (n) => (await rows('select handoff_rev from public.launch_tasks where id = $1', [T(n)]))[0]?.handoff_rev ?? 0;
+const change = async (n, action, to = null, at = null) => fails('select public.silo_handoff_change($1, $2, $3, $4)', [T(n), action, at ?? await rev(n), to]);
 const bell = async (u) => { await as(u); return rows('select kind, title, detail, url from public.silo_notifications_v order by created_at desc, title'); };
 const items = async (u) => { await as(u); return rows('select * from public.silo_my_items()'); };
 
@@ -236,29 +241,48 @@ await as(LEE);
 assert.equal((await rows('select 1 from public.launch_tasks')).length, 0, 'private to the two');
 await db.query("update public.launch_tasks set task_title = 'x'"); await db.query("delete from public.launch_tasks");
 assert.equal((await owner("select 1 from public.launch_tasks where task_title = 'Confirm the quantity'")).length, 1, 'and untouched by a third, even blind');
-await as(LEE); assert.match(await change(1, 'done', SAM), /not yours/);
+await as(LEE); assert.match(await change(1, 'done'), /not yours/);
 // Straight at the table is no way round.
 await as(DANA);
 assert.match(await fails('update public.launch_tasks set assigned_to_user_id = $2 where id = $1', [T(1), LEE]), /cannot open this record/);
 assert.match(await fails("update public.launch_tasks set record_key = 'z' where id = $1", [T(1)]), /does not change/);
 await as(LEE);
-assert.match(await fails("insert into public.launch_tasks (company_entity_id, task_title, status, assigned_to_user_id, created_by, record_type, record_key) values ($1, 't', 'open', $2, $3, 'bill', $4)", [A, SAM, LEE, BILL]), /You cannot open this record/);
+assert.match(await fails("insert into public.launch_tasks (company_entity_id, task_title, status, assigned_to_user_id, created_by, is_private, record_type, record_key) values ($1, 't', 'open', $2, $3, true, 'bill', $4)", [A, SAM, LEE, BILL]), /You cannot open this record/);
 // Given on, stale, taken back, done.
 await owner('update public.entity_memberships set role = $1 where user_id = $2', ['admin', LEE]);
 await as(SAM);
-assert.equal(await change(1, 'give', SAM, LEE), '');
+assert.equal(await change(1, 'give', LEE), '');
 assert.equal((await bell(SAM)).length, 0, 'the old notice is over');
 assert.equal((await bell(LEE))[0].title, 'Sam Ortiz needs you: Confirm the quantity');
 assert.equal((await items(SAM)).length, 0);
 await as(DANA);
-assert.match(await change(1, 'back', SAM), /changed since/, 'against who had it when the person looked');
-assert.match(await change(1, 'done', LEE), /Only the person who has it/);
-await as(LEE); assert.match(await change(1, 'back', LEE), /Only the person who sent it/);
-await as(DANA); assert.equal(await change(1, 'back', LEE), '');
+assert.match(await change(1, 'back', null, 0), /changed since/, 'against what the person looked at');
+assert.match(await change(1, 'done'), /Only the person who has it/);
+await as(LEE); assert.match(await change(1, 'back'), /Only the person who sent it/);
+await as(DANA); assert.equal(await change(1, 'back'), '');
 assert.equal((await bell(LEE)).length, 0);
 assert.equal((await items(DANA))[0].state, 'back'); assert.equal((await items(LEE)).length, 0);
-await as(DANA); assert.equal(await change(1, 'give', DANA, SAM), '');
-await as(SAM); assert.equal(await change(1, 'done', SAM), '');
+await as(DANA); assert.equal(await change(1, 'give', SAM), '');
+// Away and back: with the same person, but not what was read.
+await as(DANA); const read = (await items(DANA))[0].rev;
+assert.equal(await change(1, 'give', LEE), ''); assert.equal(await change(1, 'give', SAM), '');
+assert.match(await change(1, 'back', null, read), /changed since/, 'who has it is the same, the item is not');
+// Nobody but the person who has it finishes it, by the item or by the table.
+assert.match(await fails("update public.launch_tasks set status = 'done' where id = $1", [T(1)]), /Only the person who has it/);
+assert.match(await fails("update public.launch_tasks set status = 'done', assigned_to_user_id = $2 where id = $1", [T(1), DANA]), /Only the person who has it/);
+// Either of the two, at the table: it stays theirs alone.
+await owner('update public.entity_memberships set role = $1 where user_id = $2', ['member', LEE]);
+for (const who of [DANA, SAM]) {
+  await as(who);
+  assert.match(await fails('update public.launch_tasks set is_private = false where id = $1', [T(1)]), /stays private/);
+  assert.match(await fails('update public.launch_tasks set created_by = $2 where id = $1', [T(1), LEE]), /does not change/);
+}
+await as(DANA);
+assert.match(await fails("insert into public.launch_tasks (company_entity_id, task_title, status, assigned_to_user_id, created_by, record_type, record_key) values ($1, 't', 'open', $2, $3, 'bill', $4)", [A, SAM, DANA, BILL]), /stays private/, 'nor made open to all');
+await as(LEE); assert.equal((await rows('select 1 from public.launch_tasks')).length, 0, 'a third person still sees nothing');
+await clear(); await as(DANA); await change(1, 'give', DANA); await as(DANA); await change(1, 'back');
+await as(DANA); assert.equal(await change(1, 'give', SAM), '');
+await as(SAM); assert.equal(await change(1, 'done'), '');
 assert.equal((await bell(SAM)).length, 0);
 got = await bell(DANA);
 assert.equal(got.length, 1); assert.equal(got[0].title, 'Sam Ortiz finished: Confirm the quantity');

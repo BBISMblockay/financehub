@@ -20,5 +20,10 @@ a record by being sent it, and email text never goes along.
 `tg_notify_payment_request()` was replaced starting from `20261229173000`; the
 next change to it must start from this one.
 
+At the table, whatever page writes it: a task with a record is always private to
+the two people on it, its sender never changes, only the person who has it can
+change whether it is done, and `handoff_rev` counts every change. A change names
+the revision it was made from, so one that went away and came back is refused.
+
 Tests: `scripts/tests/tracker-findings-handoffs-database.test.mjs`,
 `v2/tests/browser/canvas-items.test.js`. Rollback: turn both switches off.
