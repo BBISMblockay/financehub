@@ -406,6 +406,13 @@ export function sameBuild(a, b) {
   const of = (x) => JSON.stringify(sorted({ ...designOf(x), rows: rowOf(x).rows }));
   return of(a) === of(b);
 }
+/** What a fill was asked of: another source, second read or instruction is
+ *  another question, and an answer to the old one is not laid in. */
+const fillAsk = (b) => {
+  const g = b && b.spec.blocks.find((x) => x.type === 'grid');
+  return JSON.stringify(g ? sorted({ source: b.spec.sources.find((x) => x.id === g.source) || null, key: g.key || null, detail: g.detail || null,
+    fills: g.columns.filter((c) => c.fill).map((c) => [c.name, c.type, c.options || null, c.fill]) }) : null);
+};
 /** What this person typed since `base`, laid over what is saved now: by row and
  *  column where both still have them, with rows they added or took away. */
 export function laidOver(base, mine, now) {
@@ -414,16 +421,19 @@ export function laidOver(base, mine, now) {
   if (!g) return out;
   const was = new Map(((base && base.rows) || []).map((r) => [String(r._key), r])), here = new Map((mine.rows || []).map((r) => [String(r._key), r]));
   const own = g.columns.filter((c) => !c.field).map((c) => c.name);
+  const sameAsk = fillAsk(mine) === fillAsk(now), same = (a, b) => JSON.stringify(sorted(a ?? null)) === JSON.stringify(sorted(b ?? null));
   out.rows = (out.rows || []).filter((r) => here.has(String(r._key)) || !was.has(String(r._key))).map((r) => {
     const m = here.get(String(r._key)), w = was.get(String(r._key)) || {};
     if (!m) return r;
     const row = { ...r };
     for (const n of own) if (n in m && String(m[n] ?? '') !== String(w[n] ?? '')) {
-      row[n] = m[n];
-      if (C.siloWrote(m, n)) row._ai = { ...row._ai, [n]: m[n] };
+      if (!C.siloWrote(m, n)) { row[n] = m[n]; continue; }
+      // What SILO wrote goes only where a fill may: a cell still blank, for the same instruction.
+      if (sameAsk && (row[n] ?? '') === '') { row[n] = m[n]; row._ai = { ...row._ai, [n]: m[n] }; }
     }
-    if (m._full && !row._full) row._full = m._full;
-    if (row._due && !m._due) delete row._due;
+    if (sameAsk && m._full && !row._full) row._full = m._full;
+    // A wait that ended or began here, unless the row's own changed there too.
+    if (sameAsk && !same(m._due, w._due) && same(r._due, w._due)) for (const k of ['_due', '_miss']) { if (k in m) row[k] = m[k]; else delete row[k]; }
     return row;
   });
   const there = new Set(out.rows.map((r) => String(r._key)));
@@ -868,7 +878,7 @@ function drawWhatIf(host, b, bi, ctl) {
 export function mount(host, build, o) {
   const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null, touched: false, problem: '', question: null, draft: o.changed === true,
     // `wait`: something here is only kept by Save. Without it, what is typed saves itself.
-    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, more: false, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
+    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, more: false, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
   delete st.build.did;
   if (build.id && !st.wait) st.saved = clone(st.build);
   const root = el('section', 'sb-build');
@@ -908,14 +918,16 @@ export function mount(host, build, o) {
     async readRow(key) {
       const k = String(key), g = grid(), src = g && st.build.spec.sources.find((s) => s.id === g.source);
       if (!src || !g.detail || st.reads[k] === 'now') return;
-      st.reads[k] = 'now'; draw();
+      const reads = st.reads, asked = fillAsk(st.build);
+      reads[k] = 'now'; draw();
       try {
         const full = C.detailText(await readApp(o, { connection: src.connection, connection_id: src.connection_id, tool: g.detail.tool, arguments: C.detailArguments(g.detail, k) }), g.detail);
         if (!full) throw new Error('Could not be read');
-        const row = st.build.rows.find((r) => String(r._key) === k);
+        if (st.reads !== reads) return;
+        const row = asked === fillAsk(st.build) && st.build.rows.find((r) => String(r._key) === k);
         if (row) { row._full = full; delete row._miss; }
-        delete st.reads[k];
-      } catch (e) { st.reads[k] = String(e && e.message || e); }
+        delete reads[k];
+      } catch (e) { if (st.reads !== reads) return; reads[k] = String(e && e.message || e); }
       draw();
     },
     addRow() {
@@ -1023,7 +1035,7 @@ export function mount(host, build, o) {
             const g = fresh.spec.blocks.find((b) => b.type === 'grid');
             // Written rows are numbered r1, r2 in every build: these are other rows.
             if (!g || !g.source) fresh.rows = (fresh.rows || []).map((r) => ({ ...r, _key: 'm' + crypto.randomUUID().slice(0, 13) }));
-            st.build = applyRevision(there, fresh, 'revise'); delete st.build.did;
+            letGo(); st.build = applyRevision(there, fresh, 'revise'); delete st.build.did;
             for (const x of mine.spec.asks || []) cameFrom(st.build, x);
             st.dirty = st.draft = true; draw(); void save();
           }];
@@ -1048,7 +1060,7 @@ export function mount(host, build, o) {
             notSaved('Not saved: this build was deleted. Save again to keep it as a new one.');
             return;
           }
-          if (now.data) { st.build = normalise(now.data) || st.build; st.dirty = st.wait = st.draft = false; st.did = st.base = st.filled = null; kept(); draw(); }
+          if (now.data) { letGo(); st.build = normalise(now.data) || st.build; st.dirty = st.wait = st.draft = false; st.did = st.base = null; kept(); draw(); }
           notSaved('Not saved: this build changed since you opened it. Showing the latest; make your change again.');
           return;
         }
@@ -1105,19 +1117,27 @@ export function mount(host, build, o) {
     if (!at || !root.contains(at) || !at.matches('.sb-cell, textarea, .sb-revise input, .sb-col-menu input')) { draw(); return; }
     at.addEventListener('blur', () => setTimeout(() => { if (root.isConnected) quietDraw(); }, 250), { once: true });
   }
+  /** Another build takes this one's place: what is still being read for it goes nowhere. */
+  const letGo = () => { st.turn = null; st.filling = 0; st.filled = null; st.reads = {}; };
   /** The rows waiting for SILO, a run's worth at a time. */
   async function fillNew() {
     const g = grid(), src = g && g.source && st.build.spec.sources.find((s) => s.id === g.source);
     if (!src || !mine() || st.filling || !C.needsFill(g.columns, g.detail)) return;
     const due = C.dueRows(st.build.rows || []);
     if (!due.length) return;
+    const turn = st.turn = {}, asked = fillAsk(st.build), waited = new Map(due.map((r) => [String(r._key), JSON.stringify(r._due)]));
     st.filling = due.length; st.filled = null; quietDraw();
     try {
       const got = await fillFor(o, st.build, g, src, due);
-      const now = grid(), was = st.build.rows || [], laid = C.applyFill(was, now ? now.columns : [], got.patches || {});
+      if (st.turn !== turn) return;
+      // Asked something else meanwhile: that is asked instead.
+      if (asked !== fillAsk(st.build)) { letGo(); return fillNew(); }
+      // A row asked again meanwhile keeps waiting for that.
+      const was = st.build.rows || [], still = new Set(was.filter((r) => waited.get(String(r._key)) === JSON.stringify(r._due)).map((r) => String(r._key)));
+      const now = grid(), laid = C.applyFill(was, now ? now.columns : [], Object.fromEntries(Object.entries(got.patches || {}).filter(([k]) => still.has(k))));
       if (laid.rows.some((r, i) => r !== was[i])) { st.build.rows = laid.rows; st.dirty = true; st.seq++; }
       st.filled = { n: laid.filled, of: due.length, unread: got.unread || 0, stopped: got.stopped, writes: !!now && now.columns.some((c) => c.fill) };
-    } catch (e) { st.filled = { error: String(e && e.message || e) }; }
+    } catch (e) { if (st.turn !== turn) return; st.filled = { error: String(e && e.message || e) }; }
     st.filling = 0; quietDraw(); soon();
   }
   const blankFor = (names) => (st.build.rows || []).filter((r) => !r._manual && !r._due && names.some((n) => (r[n] ?? '') === '')).length;
@@ -1157,7 +1177,7 @@ export function mount(host, build, o) {
         const drop = btn('Discard', 'bcn-btn--ghost', () => {
           if (st.touched && drop.textContent === 'Discard') { drop.textContent = 'Discard your edits too'; return; }
           const back = st.base, held = o.baseDirty === true || !back.id;
-          st.build = back; st.did = st.base = st.filled = st.offer = null; st.draft = false; st.touched = held; st.problem = ''; st.panel = null; st.open = null;
+          letGo(); st.build = back; st.did = st.base = st.offer = null; st.draft = false; st.touched = held; st.problem = ''; st.panel = null; st.open = null;
           st.dirty = st.wait = held; st.seq++;
           if (!held) { kept(); if (o.onSaved) o.onSaved(clone(back)); }
           draw(); void readFigures(); say('The change is gone', 'pos');
@@ -1323,7 +1343,7 @@ export function mount(host, build, o) {
           const r = await o.db.from('silo_builds').select('*').eq('id', b.id).maybeSingle();
           const was = !r.error && r.data && normalise(r.data);
           if (!was) { say('The saved one could not be read.', 'error'); return false; }
-          st.build = was; st.dirty = st.touched = st.draft = st.wait = false; st.offer = st.filled = null; kept(); st.problem = ''; st.panel = null; st.versions = null;
+          letGo(); st.build = was; st.dirty = st.touched = st.draft = st.wait = false; st.offer = null; kept(); st.problem = ''; st.panel = null; st.versions = null;
           if (o.onSaved) o.onSaved(clone(was));
           draw(); void readFigures(); say('Back to the saved one', 'pos');
         }, { key: 'discard' });
