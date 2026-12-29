@@ -234,35 +234,46 @@ async function signIn(url, anon, admin, email, company) {
 }
 
 /** Presses Stop as the person who asked, with the canvas's own code. */
-export async function pressStop(db, company, requestId, seconds, { wait = (ms) => new Promise((r) => setTimeout(r, ms)), root = process.cwd() } = {}) {
+export async function pressStop(db, company, requestId, root = process.cwd()) {
   const page = {};
   new Function('window', readFileSync(join(root, 'v2/today-ask.js'), 'utf8'))(page);
-  await wait(seconds * 1000);
   return page.SiloTodayAsk.stop({ db, companyId: company, requestId });
 }
 
-async function ask(url, anon, who, company, text, history = [], { model = null, savings = null, replay = null, stopAfter = null } = {}) {
+export async function ask(url, anon, who, company, text, history = [], { model = null, savings = null, replay = null, stopAfter = null,
+  press = pressStop, send = fetch, poll = 2000, waitMs = WAIT_MS } = {}) {
   const requestId = randomUUID();
   const t0 = Date.now();
-  const pressed = stopAfter == null ? null : pressStop(who.db, company, requestId, stopAfter);
-  const res = await fetch(`${url}/functions/v1/silo-chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', apikey: anon, Authorization: `Bearer ${who.token}` },
-    body: JSON.stringify({ history: [...history, { role: 'user', content: text }], request_id: requestId, async: true,
-      company_entity_id: company, time_zone: 'UTC', surface: 'beacon', ...(model ? { bank_model: model } : {}), ...(savings ? { bank_savings: savings } : {}), ...(replay ? { bank_replay: true } : {}) }),
-  });
-  let data = await res.json().catch(() => ({}));
-  if (res.status === 202 && data?.pending) {
-    data = null;
-    while (Date.now() - t0 < WAIT_MS) {
-      await new Promise((r) => setTimeout(r, 2000));
-      const got = await who.db.from('silo_chat_responses').select('response').eq('request_id', requestId).maybeSingle();
-      if (got.data?.response) { data = got.data.response; break; }
+  // A question that ends first is never stopped: the press is called off, so no
+  // mark is left behind for a question that is over.
+  let saved = null;
+  const timer = stopAfter == null ? null : setTimeout(() => { saved = Promise.resolve(press(who.db, company, requestId)).catch(() => false); }, stopAfter * 1000);
+  // Stop lets the step under way finish, so its answer gets the full wait from the press.
+  const until = t0 + (stopAfter ?? 0) * 1000 + waitMs;
+  let data;
+  try {
+    const res = await send(`${url}/functions/v1/silo-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: anon, Authorization: `Bearer ${who.token}` },
+      body: JSON.stringify({ history: [...history, { role: 'user', content: text }], request_id: requestId, async: true,
+        company_entity_id: company, time_zone: 'UTC', surface: 'beacon', ...(model ? { bank_model: model } : {}), ...(savings ? { bank_savings: savings } : {}), ...(replay ? { bank_replay: true } : {}) }),
+    });
+    data = await res.json().catch(() => ({}));
+    if (res.status === 202 && data?.pending) {
+      data = null;
+      while (Date.now() < until) {
+        await new Promise((r) => setTimeout(r, poll));
+        const got = await who.db.from('silo_chat_responses').select('response').eq('request_id', requestId).maybeSingle();
+        if (got.data?.response) { data = got.data.response; break; }
+      }
+      if (!data) data = { error: 'timeout' };
     }
-    if (!data) data = { error: 'timeout' };
-  }
-  const seconds = Math.round((Date.now() - t0) / 100) / 10;
-  return { requestId, response: data, seconds, ...(pressed ? { stop: { after: stopAfter, saved: await pressed, stopped: data?.stopped === true } } : {}) };
+  } finally { if (timer) clearTimeout(timer); }
+  const out = { requestId, response: data, seconds: Math.round((Date.now() - t0) / 100) / 10 };
+  if (stopAfter == null) return out;
+  // ended: whether Stop is what ended it. null = not pressed, or no answer to say.
+  return { ...out, stop: { after: stopAfter, pressed: saved !== null, saved: saved === null ? null : await saved,
+    ended: saved === null || data?.error === 'timeout' ? null : data?.stopped === true } };
 }
 
 /**
