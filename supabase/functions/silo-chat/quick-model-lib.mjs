@@ -67,6 +67,9 @@ const WEIGHS = /\b(?:should|recommend\w*|advice|advise|suggest\w*|why|worth (?:i
 // Whether SILO holds or can reach something. The answer is a claim about all the
 // data there is, and a wrong "no" ends the matter for the person asking.
 const HELD = /\b(?:(?:have|got|get|gotten) access|(?:are|r|is) (?:you|u|we|silo|it) (?:\w+ly )?(?:pulling|tracking|importing|syncing|storing|capturing|collecting|recording|getting|reading|seeing)|(?:do|does) (?:you|u|we|silo|it) (?:(?:also|even|currently|already|actually) )?(?:track|pull|import|sync|store|capture|collect|record|log|hold|access|know|support)|does silo (?:have|get|see|show)|(?:do|does) (?:you|u|we|it) (?:have|get|see)\b[^.?!]{0,60}\bdata|(?:can|could) (?:you|u|we|silo|it) (?:access|track|see)|(?:you|u|we|silo) can (?:access|see))\b|^\s*(?:(?:hey|hi|so|ok(?:ay)?|and|k|um)[\s,]+)*(?:is|are) [^.?!]{1,60} (?:tracked|imported|captured|(?:available|stored|recorded|kept) (?:in|by) silo)\b/i;
+// The person doubts the last answer or asks what it rests on. The small model is
+// not shown those look-ups, so all it can do is disown them.
+const CHALLENGES = /\b(?:(?:are|r) (?:you|u) (?:sure|certain|positive)|(?:is|are) (?:that|this|it|those|these) (?:even )?(?:right|correct|accurate|true)|(?:that|this|it|those|these)(?:['\u2019]?s| is| are|['\u2019]re) (?:wrong|off|not right|incorrect)|(?:does|do|did)(?: not|n['\u2019]?t) (?:look|seem|sound|add up)|where (?:did|do|are|r) (?:you|u) (?:get|getting|pull|pulling|find)|where (?:is|are|does|do|did) (?:that|this|those|these|it)\b[^.?!]{0,20}\b(?:from|come)|how (?:do|did) (?:you|u) (?:know|get|calculate|come up)|(?:double|re)[ -]?check)\b|^\s*(?:no[\s,.]|(?:that|those|these|they|it)(?: is| are|['\u2019]s|['\u2019]re) not\b)/i;
 // A bare go-ahead means whatever the last answer offered, which may be a change.
 const GO_AHEAD = /^\s*(?:y|yes|yep|yeah|ya|sure|ok(?:ay)?|k|go|go ahead|do (?:it|that|both|them|all)|please|please do|sounds good|perfect|correct|confirm(?:ed)?|the (?:first|second|third|last|other) one|both|all of them|[0-9]{1,2})(?:\s+(?:please|thanks))?\s*[.!]*\s*$/i;
 const MAILBOX = /\b(?:g?mail|e-?mails?|inbox|mailbox|calendar)\b/i;
@@ -89,6 +92,7 @@ export function startsQuick({ on = false, question = '', connectionLabels = [], 
   if (connectionLabels.some((l) => { const w = String(l || '').toLowerCase().split(/[^a-z0-9]+/)[0]; return w.length >= 3 && words.has(w); })) return no('connected_app');
   if (!ASKS.test(text) && DOES.test(text)) return no('does_something');
   if (WEIGHS.test(text)) return no('weighs_up');
+  if (CHALLENGES.test(text)) return no('challenges_answer');
   if (HELD.test(text)) return no('what_is_held');
   return { quick: true, reason: 'question' };
 }
@@ -134,9 +138,11 @@ export const takesBack = (text) => String(text || '').split(PARAGRAPH).some((p) 
 // hand-over costs a few cents, a false one costs the person's trust.
 const EARLIER_ANY = /\b(?:(?:my|the|that|those|these) (?:\w+ )?(?:last|earlier|previous|prior|first) (?:\w+ )?(?:answers?|repl(?:y|ies)|responses?|messages?|tables?|lists?|figures?|numbers?|totals?|claims?)|(?:I|I['\u2019]d) (?:\w+ )?(?:gave|told|said|listed|quoted|labell?ed)\b)/i;
 const DOUBTS = /\b(?:correct(?:s|ed|ion|ions|ing)?|wrong(?:ly)?|incorrect\w*|inaccurate|mis(?:taken?|labell?ed|stated)|take (?:that|it|this) back|retract\w*|disregard|ignore|unverified|unsupported|beyond what|without (?:check|look|run|query|verif)\w*|(?:should|could|did|had|have|was|were|is|are|does|do|can)(?: not|n['\u2019]t)|cannot|I missed|not from)\b/i;
+// The same with no mention of an answer at all: "Those claims aren't supported."
+const DISOWNS = /\b(?:(?:those|these|that) (?:\w+ )?(?:claims?|details?|statements?|points?|list|figures?|numbers?)\b[^.!?\n]{0,30}(?:\bnot|n['\u2019]t|\bun)\s?(?:supported|backed|from (?:a|any)|based on|pulled from)|(?:not|\w+n['\u2019]t|without|no) [^.!?\n]{0,60}\bin this (?:session|conversation|chat)|not from (?:a|any) (?:real |actual )?(?:look-?up|query)|(?:please )?disregard (?:that|those|them|it)\b)/i;
 /** Whether an answer casts doubt on an earlier one, in any words.
  *  @param {string} text */
-export const doubtsEarlier = (text) => String(text || '').split(PARAGRAPH).some((p) => EARLIER_ANY.test(p) && DOUBTS.test(p));
+export const doubtsEarlier = (text) => String(text || '').split(PARAGRAPH).some((p) => DISOWNS.test(p) || (EARLIER_ANY.test(p) && DOUBTS.test(p)));
 /** The answer without those clauses, for when the full model cannot be had.
  *  @param {string} text @returns {string} */
 export function withoutTakeBack(text) {

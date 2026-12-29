@@ -83,6 +83,14 @@ test('an earlier answer called unchecked is set aside; a real correction and a s
     "My last answer was wrong: the new query shows 7. December sales were $40. I haven't checked refunds, so December is gross."]) assert.equal(Q.takesBack(t), false, t);
 });
 
+test('a question that doubts the last answer starts on the full model', () => {
+  const why = (question) => Q.startsQuick({ on: true, question }).reason;
+  for (const t of ['are you sure', 'r u sure?', 'is that right?', "that's wrong, there are three", "that doesn't look right", 'where did you get that number', 'where are you getting these', 'where is that from', 'how do you know', 'can you double check', 'No what sold fast', 'Those are not fast sellers'])
+    assert.equal(why(t), 'challenges_answer', t);
+  for (const t of ['where is PO 1009', 'which of those are open', 'how many are on hand in Chicago', 'where are those shipping to', 'what is the correct unit cost for BANK-1'])
+    assert.equal(why(t), 'question', t);
+});
+
 test('any doubt about an earlier answer is the full model\'s, right or wrong', () => {
   for (const t of [
     "Two can be fixed today, and I need to correct my last answer. The open list has three requests, not two.",
@@ -92,10 +100,13 @@ test('any doubt about an earlier answer is the full model\'s, right or wrong', (
     "**Correction to my previous answer:** that table covered the wrong days.",
     'My earlier figure of 5 was wrong: the same match returns 7, so use 7.',
     'I labelled that table with the wrong day.',
+    "Net sales were $10. That covers June.\n\nThose claims aren't supported by a real lookup.",
+    "There are 24.\n\nThe list of five was not from a real look-up.", "There are 24.\n\nThose details are unsupported.",
+    "There are 24.\n\nI didn't check the account connections in this session.", "There are 24.\n\nI can't confirm the dates, so please disregard them.",
   ]) assert.equal(Q.handOverReason({ text: t, looked: 2 }), 'takes_back', t);
   for (const t of ["There are 12 open. I haven't checked QuickBooks.", "BANK-1 is still open, as in my last answer.\n\nNo refunds are in this figure, and I haven't checked them.",
     'The correct total is 7.', 'Orders were wrong-sized twice in May.', 'The previous month was $40, so this is up 4%.',
-    'The earlier figures cover May; June is $40.']) assert.equal(Q.handOverReason({ text: t, looked: 2 }), null, t);
+    'These figures cover May and are not final.', 'Those two bills are not approved.', 'The earlier figures cover May; June is $40.']) assert.equal(Q.handOverReason({ text: t, looked: 2 }), null, t);
 });
 
 test('with no full model to be had, only the take-back goes', () => {
