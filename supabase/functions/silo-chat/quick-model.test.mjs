@@ -30,9 +30,9 @@ test('changes, builds, go-aheads and what-ifs do not', () => {
 test('whether SILO holds something is the full model to answer; asking for the figures is not', () => {
   for (const q of ['do you have access to the products in our catalog campaigns', 'are you pulling in one day cost per result', 'does SILO track return reasons', 'do you have any frequency data',
     'you can see what credit each channel gets right', 'can you see the click data', 'is it syncing refunds',
-    'Can you access return reasons?', 'Do you track return reasons?', 'do we store gift notes', 'could you see the ad comments', 'are return reasons tracked', 'do you already sync payouts']) assert.deepEqual(start(q), { quick: false, reason: 'what_is_held' }, q);
+    'Can you access return reasons?', 'Do you track return reasons?', 'do we store gift notes', 'could you see the ad comments', 'are return reasons tracked', 'Are return reasons available in SILO?', 'ok so is click data stored in silo', 'do you already sync payouts']) assert.deepEqual(start(q), { quick: false, reason: 'what_is_held' }, q);
   for (const q of ['how many hoodies do we have', 'do we have any open POs', 'can you pull sales yesterday', 'can you show me open POs with no cost', 'what data came in yesterday', 'do you have the total for March', 'how many products have zero cost',
-    'How many return reasons were recorded?', 'which orders were imported yesterday', 'do we have more hoodies than tees', 'can you get me sales by store']) assert.equal(start(q).quick, true, q);
+    'How many return reasons were recorded?', 'which orders were imported yesterday', 'How many orders are currently imported daily?', 'are hoodies available in Texas', 'do we have more hoodies than tees', 'can you get me sales by store']) assert.equal(start(q).quick, true, q);
 });
 
 test('a question for a connected app starts on the full model, by the workspace own labels', () => {
