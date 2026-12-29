@@ -15,7 +15,7 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=3';
+import * as C from './silo-build-core.mjs?v=4';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
 const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
@@ -137,6 +137,8 @@ export function normalise(raw) {
   if (Array.isArray(raw.fill_blank)) out.fill_blank = raw.fill_blank.map(String).slice(0, C.COLUMNS_MAX);
   if (raw.edited) out.edited = Object.fromEntries(Object.entries(C.cleanWords(raw.edited)).map(([k, w]) => [k, w.t]));
   if (Array.isArray(raw.undone)) out.undone = raw.undone.filter((u) => u && C.LINES.some(([k]) => k === u.line)).map((u) => ({ line: u.line, why: str(u.why, 200) }));
+  // An answer that read and found nothing is not one that did not read.
+  if (raw.revision === 'revise' && Array.isArray(raw.rows)) out.read_rows = true;
   if (raw.revision === 'revise' || raw.revision === 'fork') out.revision = raw.revision;
   return C.stampWords(out);
 }
@@ -296,7 +298,7 @@ export function applyRevision(base, result, mode) {
   if (!result) return base;
   const out = clone(result);
   sameIds(base, out);
-  delete out.revision; delete out.removed_rows; delete out.fill_blank; delete out.did; delete out.edited; delete out.undone;
+  delete out.revision; delete out.removed_rows; delete out.fill_blank; delete out.did; delete out.edited; delete out.undone; delete out.read_rows;
   const gone = [...new Set([...((mode !== 'fork' && base && base.removed_rows) || []), ...(result.removed_rows || [])])];
   if (gone.length && base && mode !== 'fork') { out.removed_rows = gone; result = { ...result, removed_rows: gone }; }
   if (!base) return out;
@@ -327,8 +329,8 @@ export function applyRevision(base, result, mode) {
   C.wordsAfter(base, out, { edited, undone: undone.map((u) => u.line) });
   out.did = whatChanged(base, out, names, edited, undone);
   // A list that adds rows keeps the ones its new read does not find, and says so.
-  if (was && now && now.source && [out.schedule, base.schedule].some((s) => s && s.mode === 'append') && readOf(base, was) !== readOf(result, (result.spec.blocks || []).find((b) => b.type === 'grid')) && (result.rows || []).length) {
-    const found = new Set(result.rows.map((r) => String(r._key)));
+  if (was && now && now.source && [out.schedule, base.schedule].some((s) => s && s.mode === 'append') && readOf(base, was) !== readOf(result, (result.spec.blocks || []).find((b) => b.type === 'grid')) && result.read_rows) {
+    const found = new Set((result.rows || []).map((r) => String(r._key)));
     const over = (out.rows || []).filter((r) => !r._manual && !found.has(String(r._key)));
     if (over.length) out.did.unmatched = { rows: over.map((r) => String(r._key)), typed: over.filter((r) => typedIn(r, now.columns)).map((r) => String(r._key)) };
   }
@@ -413,9 +415,19 @@ const CHANGE = /^(?:(?:please|can you|could you|now|also|and|then) )*(?:add|chan
 const SHAPE = /\b(?:columns?|rows?|drop ?-?downs?|tracker|build|table|chart|header|checklist|fields?|on top|at the top)\b/;
 // "Make a tracker of open POs" may well be a new build.
 const ANOTHER = /\b(?:(?:make|show|start|set|put)\b.*\b(?:a|an|new|another) (?:(?!(?:this|the|to|in|on|of)\b)[\w-]+ ){0,3}(?:tracker|build|table|chart|checklist)|add (?:a|another) (?:new )?(?:tracker|build))\b/;
+// "Have SILO fill…" is told to SILO as much as "fill…" is.
+const TOLD = /^((?:(?:please|can you|could you|now|also|and|then) )*)(?:(?:have|get|let|make|tell|ask) silo (?:to )?|silo (?:should|can|could|to|must) )/;
+const plainly = (q) => String(q || '').toLowerCase().replace(/\s+/g, ' ').trim().replace(TOLD, '$1');
+/** Whether a line could be a change at all, before the build it is about is read. */
+export const mayChange = (q) => { const said = plainly(q); return !/\?$/.test(said) && (CHANGE.test(said) || /^(?:(?:please|can you|could you|now|also|and|then) )*write\b/.test(said)); };
 export function changeOf(q, build) {
-  const said = String(q || '').toLowerCase().replace(/\s+/g, ' ').trim();
-  if (!CHANGE.test(said) || /\?$/.test(said)) return '';
+  const said = plainly(q);
+  if (/\?$/.test(said)) return '';
+  // Filling in, or starting, one of its columns by name is about nothing else.
+  const cols = ((build.spec.blocks.find((x) => x.type === 'grid') || {}).columns || []).map((c) => c.name.toLowerCase().replace(/\s+/g, ' '));
+  const asked = /^(?:(?:please|can you|could you|now|also|and|then) )*(?:(fill|write)(?: in| out| up)?|start) (?:the |every |each |a )?(.*)$/.exec(said);
+  if (asked && cols.some((n) => asked[2].startsWith(n) && (asked[1] ? !/^[\p{L}\p{N}]/u.test(asked[2].slice(n.length)) : /^ (?:as|with|at|on|blank|empty)\b/.test(asked[2].slice(n.length))))) return 'change';
+  if (!CHANGE.test(said)) return '';
   if (SHAPE.test(said)) return ANOTHER.test(said) ? 'maybe' : 'change';
   const g = build.spec.blocks.find((x) => x.type === 'grid');
   const names = g ? g.columns.flatMap((c) => c.name.toLowerCase().split(/[^\p{L}\p{N}]+/u)).filter((w) => w.length > 3) : [];
@@ -737,7 +749,10 @@ function drawSide(row, grid, ctl) {
   const x = btn('×', 'bcn-btn--ghost sb-x', () => ctl.openRow(null)); x.setAttribute('aria-label', 'Close'); x.setAttribute('data-side-close', '');
   head.appendChild(x); box.appendChild(head);
   const dl = el('dl');
-  grid.columns.slice(1).filter((c) => c.field && !C.siloWrote(row, c.name) && row[c.name] !== '' && row[c.name] != null).slice(0, 6).forEach((c) => {
+  // The source's short preview is the start of the text below it.
+  const plain = (v) => String(v).replace(/&#?\w+;/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ''), full = plain(row._full || '');
+  const preview = (v) => full && plain(v).length > 3 && full.startsWith(plain(v));
+  grid.columns.slice(1).filter((c) => c.field && !preview(row[c.name] ?? '') && !C.siloWrote(row, c.name) && row[c.name] !== '' && row[c.name] != null).slice(0, 6).forEach((c) => {
     const d = el('div'); d.append(el('dt', null, c.name)); const dd = el('dd'); dd.appendChild(cellInput(c, row[c.name], null, true, true)); d.appendChild(dd); dl.appendChild(d);
   });
   if (dl.children.length) box.appendChild(dl);
@@ -763,7 +778,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open) {
   const head = el('div', 'bcn-card-header sb-grid-head');
   head.appendChild(el('h3', null, grid.title || build.title));
   const side = el('div', 'sb-row');
-  side.appendChild(el('span', 'bcn-pill bcn-mono', (build.rows || []).length + ' rows'));
+  side.appendChild(el('span', 'bcn-pill bcn-mono', rowsSaid((build.rows || []).length)));
   if (canEdit && grid.columns.length < C.COLUMNS_MAX) {
     const add = btn('+ Column', 'bcn-btn--ghost', () => ctl.addColumn());
     add.setAttribute('data-col-add', '');
@@ -776,9 +791,13 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open) {
   const scroll = el('div', 'sb-grid-scroll');
   const table = el('table', 'bcn-table sb-table');
   const thead = el('thead'); const hr = el('tr');
+  let wide = 0;
   grid.columns.forEach((c, i) => {
     const th = el('th', NUMERIC.has(c.type) ? null : 'bcn-th-left');
     th.setAttribute('data-col', c.name);
+    // Room for what it holds: past that the table scrolls, it never squeezes.
+    const w = NUMERIC.has(c.type) ? 104 : c.type === 'checkbox' ? 84 : c.type === 'choice' ? 124 : c.type === 'date' ? 138 : c.fill || !i ? 190 : 164;
+    th.style.width = w + 'px'; wide += w;
     const way = grid.sort && grid.sort.column === c.name ? (grid.sort.dir === 'desc' ? 'descending' : 'ascending') : 'none';
     th.setAttribute('aria-sort', way);
     const arrow = way === 'none' ? '' : way === 'descending' ? ' ↓' : ' ↑';
@@ -798,6 +817,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open) {
   // when a row has one, so an empty or read-only grid has no blank column.
   const actCol = rows.length > 0 && (actions.length > 0 || (canEdit && rows.some((r) => r._manual)));
   if (actCol) hr.appendChild(el('th', 'sb-th-act'));
+  table.style.minWidth = wide + (actCol ? 120 : 0) + 'px';
   thead.appendChild(hr); table.appendChild(thead);
   const tb = el('tbody');
   const order = C.sortedIndexes(rows, grid.columns, grid.sort, (r) => settled(r, grid.columns));
@@ -1174,7 +1194,7 @@ export function mount(host, build, o) {
       const was = st.build.rows || [], still = new Set(was.filter((r) => waited.get(String(r._key)) === JSON.stringify(r._due)).map((r) => String(r._key)));
       const now = grid(), laid = C.applyFill(was, now ? now.columns : [], Object.fromEntries(Object.entries(got.patches || {}).filter(([k]) => still.has(k))));
       if (laid.rows.some((r, i) => r !== was[i])) { st.build.rows = laid.rows; st.dirty = true; st.seq++; }
-      st.filled = { n: laid.filled, of: due.length, unread: got.unread || 0, stopped: got.stopped, writes: !!now && now.columns.some((c) => c.fill) };
+      st.filled = { n: laid.filled, empty: laid.empty, of: due.length, unread: got.unread || 0, stopped: got.stopped, writes: !!now && now.columns.some((c) => c.fill) };
     } catch (e) { if (st.turn !== turn) return; st.filled = { error: String(e && e.message || e) }; }
     st.filling = 0; quietDraw(); soon();
   }
@@ -1207,7 +1227,13 @@ export function mount(host, build, o) {
     if (st.filling) say1('Reading ' + rowsSaid(st.filling) + '…', 'sb-muted', 'data-build-filling');
     else if (f) {
       if (f.error) say1(f.error, 'sb-bad', 'data-build-filled');
-      else say1((f.writes ? 'Filled on ' + f.n : 'Read ' + (f.of - f.unread)) + ' of ' + rowsSaid(f.of), null, 'data-build-filled');
+      else {
+        const words = !f.writes ? 'Read ' + (f.of - f.unread) + ' of ' + rowsSaid(f.of) : f.n ? 'Filled on ' + f.n + ' of ' + rowsSaid(f.of) : '';
+        if (words) say1(words, null, 'data-build-filled');
+        // Read and left blank is not the same as not read.
+        if (f.writes && f.empty) say1((words ? f.empty : rowsSaid(f.empty)) + ' read, nothing to fill in', null, words ? 'data-build-empty' : 'data-build-filled');
+        else if (!words && !f.unread) say1('Nothing filled in yet', null, 'data-build-filled');
+      }
       if (f.unread) say1(f.unread + ' could not be read', 'sb-bad');
       if (f.stopped === 'credit') say1('AI credit is used up', 'sb-bad');
     }
@@ -1702,5 +1728,5 @@ export async function load(o, id) {
 }
 
 if (typeof window !== 'undefined') {
-  window.SiloBuilds = Object.freeze({ missedRun, runTrouble, normalise, fromTiles, fromAnswer, liveDates, cameFrom, reopened, changeOf, sameBuild, sameDesign, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, whatChanged, laidOver, namedIn, pickNamed, findNamed, core: C });
+  window.SiloBuilds = Object.freeze({ missedRun, runTrouble, normalise, fromTiles, fromAnswer, liveDates, cameFrom, reopened, changeOf, mayChange, sameBuild, sameDesign, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, whatChanged, laidOver, namedIn, pickNamed, findNamed, core: C });
 }

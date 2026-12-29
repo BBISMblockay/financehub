@@ -168,11 +168,14 @@ test('choices make a choice column, whatever the answer called it', () => {
 });
 
 test('which typed lines are about the open build', async () => {
-  const { changeOf } = await import('../../v2/silo-builds.mjs');
+  const { changeOf, mayChange } = await import('../../v2/silo-builds.mjs');
+  for (const q of ['Have SILO fill Action Item', 'add a due date column']) assert.equal(mayChange(q), true, q);
+  for (const q of ['open sales week', 'how did hoodies do', 'set it to what?']) assert.equal(mayChange(q), false, q);
   const b = made([SUBJ, NOTE, { name: 'Action Item' }], []);
-  for (const q of ['Make Status a dropdown: New, Waiting, Done', 'please add a due date column', 'put overdue rows on top', 'add a chart of rows by owner', 'make Status a dropdown in this tracker', 'please add a column to the tracker']) assert.equal(changeOf(q, b), 'change', q);
+  for (const q of ['Make Status a dropdown: New, Waiting, Done', 'please add a due date column', 'put overdue rows on top', 'add a chart of rows by owner', 'make Status a dropdown in this tracker', 'please add a column to the tracker',
+    'Have SILO fill Action Item from each email, and start Status as New.', 'SILO should write the Action Item', 'start Action Item blank']) assert.equal(changeOf(q, b), 'change', q);
   for (const q of ['add the description or notes containing the actual email content', 'change this to weekly', 'make a tracker of open POs', 'show me a table of late shipments', 'add another tracker for Jenny']) assert.equal(changeOf(q, b), 'maybe', q);
-  for (const q of ['add a task for Jenny to call the factory', 'what is overdue in the tracker?', 'which rows are late', 'create a purchase order']) assert.equal(changeOf(q, b), '', q);
+  for (const q of ['add a task for Jenny to call the factory', 'what is overdue in the tracker?', 'which rows are late', 'create a purchase order', 'have SILO email Jenny', 'write an email about the status']) assert.equal(changeOf(q, b), '', q);
 });
 
 // ── Trackers that fill themselves ─────────────────────────────────────────
@@ -316,4 +319,19 @@ test('a change: the person\'s own words stay word for word; the rest move only w
   assert.deepEqual([said(C.wordsAfter(base, talked)).reads, said(talked).shows], ['Mail from Dana', 'The table']);
   const not = MAIL(); C.wordsAfter(base, not, { edited: { reads: 'my bank' }, undone: ['reads'] });
   assert.equal(said(not).reads, 'Brett\'s mail', 'what could not be done is not kept as if it were');
+});
+
+test('an order by choice is another order when the choices are put in another order', () => {
+  const b = MAIL({ words: { order: 'High first.' } }), g = b.spec.blocks[0];
+  g.columns.push({ name: 'Priority', type: 'choice', options: ['High', 'Low'] }); g.sort = { column: 'Priority', dir: 'asc' };
+  C.stampWords(b);
+  assert.equal(said(b).order, 'High first.');
+  g.columns.at(-1).options = ['Low', 'High'];
+  assert.equal(said(b).order, 'Priority, first choice on top. Finished rows last.');
+});
+
+test('a fill counts the rows it read and found nothing in, never one it could not read or a person filled', () => {
+  const cols = [{ name: 'A', type: 'text', fill: 'x' }], due = (k, A = '') => ({ _key: k, A, _due: { n: 0 } });
+  const r = C.applyFill([due('a'), due('b'), due('c'), due('d', 'typed'), due('e')], cols, { a: { cells: { A: 'Pay' } }, b: { cells: {} }, c: { n: 1, why: 'gone' }, d: { cells: {} } });
+  assert.deepEqual([r.filled, r.empty], [1, 1]);
 });

@@ -268,7 +268,7 @@ export function fillValue(col, value) {
  *  key, goes only in a cell still blank, and is remembered as SILO's. */
 export function applyFill(rows, columns, patches) {
   const fills = (columns || []).filter((c) => c.fill);
-  let filled = 0;
+  let filled = 0, empty = 0;
   const out = (rows || []).map((r) => {
     const p = r._due && patches && Object.hasOwn(patches, String(r._key)) ? patches[String(r._key)] : null;
     if (!p) return r;
@@ -282,11 +282,13 @@ export function applyFill(rows, columns, patches) {
       row[c.name] = v; row._ai = { ...row._ai, [c.name]: v }; wrote = true;
     }
     if (wrote) filled += 1;
+    // Read, and it holds nothing any of these columns asks for.
+    else if (p.cells && !Number.isInteger(p.n) && fills.some((c) => blank(row[c.name]) && (!r._due.cols || r._due.cols.includes(c.name)))) empty += 1;
     if (Number.isInteger(p.n) && p.n < TRIES_MAX) row._due = { ...row._due, n: p.n };
     else { delete row._due; if (Number.isInteger(p.n)) row._miss = text(p.why, 120) || 'Could not be read'; else delete row._miss; }
     return row;
   });
-  return { rows: fitRows(out), filled };
+  return { rows: fitRows(out), filled, empty };
 }
 
 /** Whether what a cell holds is still what SILO wrote there. */
@@ -475,7 +477,8 @@ export function partOf(build, line) {
     reads: () => sources.map((s) => s.kind === 'sql' ? { sql: s.sql } : { connection: s.connection, tool: s.tool, arguments: s.arguments || {} }),
     shows: () => [(build.spec.blocks || []).filter((b) => b.type !== 'grid').map((b) => [b.type, b.title || '']), cols.map((c) => [c.name, c.type, c.options || null])],
     writes: () => cols.filter((c) => c.fill).map((c) => [c.name, c.fill]),
-    order: () => (g && g.sort) || null,
+    // A choice is sorted by where it stands in its list, so the list is part of the order.
+    order: () => { const c = g && g.sort && cols.find((x) => x.name === g.sort.column); return c ? [g.sort, c.type, c.options || null] : null; },
     runs: () => [build.schedule || null, cols.filter((c) => c.start !== undefined).map((c) => [c.name, c.start])],
   }[line];
   if (!part) return '';

@@ -7,4 +7,9 @@ A build could only be changed by asking for each change. It now carries what it 
 - The purpose goes with every fill, on the page and on the schedule (`silo-build-fill.mjs`).
 - A list that adds rows keeps the ones a new read does not find, says how many and how many hold typing, and offers to take them out.
 
+Found by Blake on the live tracker the same night, fixed here:
+- "Have SILO fill Action Item…" typed in the page's own line under an open tracker was sent as a new request and began a second tracker. It is now a change to the open one, and a line typed while a tracker is still opening waits for it.
+- A row SILO read with nothing in it to fill said "Filled on 0 of 1 row". It says "1 row read, nothing to fill in", apart from a row that could not be read.
+- With a row open beside a wide table, long addresses ran over the next column. Columns keep their room and the table scrolls. The email's preview is not repeated over its full text.
+
 Files: `v2/silo-builds.mjs`, `v2/silo-build-core.mjs` and its `_shared` copy, `v2/today-canvas.js`, `v2/today-canvas.css`, `silo-chat/build-lib.mjs`, `_shared/silo-build-fill.mjs`, `silo-build-run/handler.mjs`, `silo-action-run/handler.mjs`. Three functions deploy on merge.
