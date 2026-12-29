@@ -1381,8 +1381,10 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
       const kept = (await stored(tk)).rows[0];
       R.eq([kept['Reply email'], await field.inputValue(), kept['Vendor said']], [mine, mine, SAID]);
       await tk.getByRole('button', { name: 'Workflows', exact: true }).click(); await tk.getByRole('button', { name: 'Boards', exact: true }).click();
+      // The copy already open stays on screen while it is read again: that one is not the reopened one.
+      await tk.evaluate(() => document.querySelector('[data-silo-build]').setAttribute('data-was-open', ''));
       await tk.getByRole('button', { name: 'Late orders', exact: true }).first().click();
-      await until(tk, () => !!document.querySelector('[data-build-grid] tbody tr') && !!document.querySelector('[data-build-run]:not(:disabled)'));
+      await until(tk, () => !document.querySelector('[data-was-open]') && !!document.querySelector('[data-build-grid] tbody tr') && !!document.querySelector('[data-build-run]:not(:disabled)'));
       if (process.env.SHOT) await tk.screenshot({ path: process.env.SHOT });
       R.eq(await field.inputValue(), mine);
     }

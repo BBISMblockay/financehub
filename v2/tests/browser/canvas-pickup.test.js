@@ -34,6 +34,7 @@ const MUTATIONS = {
   guesses: [JS, 'if (bad) throw bad.error;', ''],
   neverback: [PAGE, 'if (!wasHome && beaconLanding()) void loadPickups()', 'if (false) void loadPickups()'],
   listonly: [PAGE, 'if (mine) pane.appendChild(mine);', ''],
+  crammed: ['/canvas-finish.css', '.tc-pickup { margin-top: 28px; }', '.tc-pickup { margin-top: 4px; }'],
   wrongdoor: [PAGE, "if (x.kind === 'chat') void openChat(x.id); else if (x.build)", "if (x.kind === 'chat') void openChat(x.id); else if (false)"],
 };
 if (MUT && !MUTATIONS[MUT]) { console.error('Unknown mutation ' + MUT); process.exit(3); }
@@ -148,6 +149,18 @@ const FOUND = { ...RPC, silo_findings_state: () => ({ on: true, live: true, read
     await late.waitForTimeout(400);
     R.eq((await seen(late))[0].split(' | ')[0], 'Newer', 'and an older read that answers last changes nothing');
     await late.close();
+
+    R.test('Its heading stands as clear of the box above as the first one does', async () => {});
+    const checks = Array.from({ length: 7 }, (_, i) => ({ check_key: 'x.c' + i, area_key: 'cash', title: 'Check ' + i, slot: i, origin: 'shipped', active: true, query: `select 'X${i}' as m from t where company_entity_id = {{company}}` }));
+    const long = await open(TABLES({ silo_today_checks: checks }), { ...RPC, chat_run_readonly_query: () => [{ headline: 'Bills are due.', stake_usd: null, stake_label: null, forecast: null, as_of: new Date().toISOString(), records: [], watch: 'w', open_href: null, day: '2026-12-28', amount: 1 }] });
+    await rows(long, 3);
+    await long.locator('.tc-beacon-queue-more > summary').click({ timeout: 4000 });
+    const gap = await long.evaluate(() => {
+      const box = (s) => document.querySelector(s).getBoundingClientRect();
+      return { first: box('#tc-beacon-attention').top - box('.tc-cmd').bottom, mine: box('.tc-pickup h2').top - box('.tc-beacon-queue-more .tc-beacon-queue').bottom };
+    });
+    R.ok('with the rest of the list open', Math.abs(gap.mine - gap.first) <= 4);
+    await long.close();
 
     R.test('3. on a phone', async () => {});
     const ph = await open(TABLES(), FOUND);

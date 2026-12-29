@@ -19,10 +19,12 @@ const CANVAS = new URL('../../supabase/migrations/20261213090000_silo_today_canv
 const WATCH = new URL('../../supabase/migrations/20261215120000_silo_today_watch.sql', import.meta.url);
 const MIGRATION = new URL('../../supabase/migrations/20261216090000_silo_today_watch_all.sql', import.meta.url);
 const FAST = new URL('../../supabase/migrations/20261216120000_silo_today_watch_customers_fast.sql', import.meta.url);
+const SIGN = new URL('../../supabase/migrations/20261229184000_silo_today_bank_balance_sign.sql', import.meta.url);
+const SIGN_VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_bank_balance_sign.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_watch_all.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_WATCH_ALL_MUTATION || '';
-const MUTS = ['readyshape', 'seopartial', 'teamall', 'cashnobank', 'customersfloor', 'polateonly', 'closelocked', 'costall', 'nofast'];
+const MUTS = ['readyshape', 'seopartial', 'teamall', 'cashnobank', 'customersfloor', 'polateonly', 'closelocked', 'costall', 'nofast', 'nosign', 'nosigncopy'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -137,6 +139,10 @@ test('A  applies twice; nine shipped offers, one per area; a ready query keeps t
   const sql = mutate(await readFile(MIGRATION, 'utf8'));
   for (let i = 0; i < 2; i++) for (const s of splitSqlStatements(sql)) if (s.text.trim()) await db.exec(s.text);
   if (MUT !== 'nofast') for (let i = 0; i < 2; i++) for (const s of splitSqlStatements(await readFile(FAST, 'utf8'))) if (s.text.trim()) await db.exec(s.text);
+  await db.exec(`insert into public.silo_today_checks (check_key, company_entity_id, area_key, title, origin, query)
+    select 'cash.below_bills.wtest', '${A}', area_key, check_title, 'person', check_query from public.silo_today_watch_offers where offer_key = 'cash.below_bills'`);
+  const sign = splitSqlStatements(await readFile(SIGN, 'utf8')).filter((s) => s.text.trim() && !(MUT === 'nosigncopy' && /update public\.silo_today_checks/.test(s.text)));
+  if (MUT !== 'nosign') for (let i = 0; i < 2; i++) for (const s of sign) await db.exec(s.text);
   const o = await rows('select * from public.silo_today_watch_offers where company_entity_id is null order by area_key');
   assert.equal(o.length, 9);
   assert.deepEqual(o.map((x) => x.area_key), ['affiliates', 'cash', 'close', 'cost', 'customers', 'purchasing', 'returns', 'seo', 'team']);
@@ -221,6 +227,18 @@ test('G  cash: the bank below the bills due in 14 days, never without a bank', a
   assert.equal((await check('cash', A, false)).length, 0, 'a reader who cannot see the bank is never told it is short');
   const b = await back('cash');
   assert.deepEqual([b.length, b[0].fired], [1, true]);
+  // Below zero: the sign goes before the dollar sign.
+  await db.exec('reset role;');
+  await db.exec(`update public.plaid_accounts set current_balance = -2500 where type = 'depository'`);
+  const low = await check('cash');
+  assert.equal(low[0].headline, 'The bank balance is -$2,500 and $4,000 of bills fall due in the next 14 days.');
+  assert.equal(low[0].stake_label, '$6,500 short', 'what fires and what is short do not change');
+  assert.equal((await back('cash'))[0].note, '-$2,500 vs $4,000');
+  await db.exec('reset role;');
+  await db.exec(`update public.plaid_accounts set current_balance = 1000 where type = 'depository'`);
+  const copies = await rows(`select check_key, query = (select check_query from public.silo_today_watch_offers where offer_key = 'cash.below_bills') as same from public.silo_today_checks where check_key like 'cash.below%'`);
+  assert.deepEqual(copies, [{ check_key: 'cash.below_bills.wtest', same: true }], 'a watch already started reads the same words');
+  for (const s of splitSqlStatements(await readFile(SIGN_VERIFY, 'utf8'))) if (s.text.trim()) assert.deepEqual(await rows(s.text), [{ bank_balance_sign: 'ok' }]);
 });
 
 test('H  cost: under 80% of last week\'s sales carry a cost', async () => {

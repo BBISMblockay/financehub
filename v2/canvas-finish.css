@@ -83,7 +83,9 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 #silo-app .tc-preview-beacon #tc-workflows-dialog .tc-workflow-panel > .tc-muted { display: none; }
 
 /* ----------------------------------------------- pick up where you left off */
-#silo-app .tc-preview-beacon .tc-pickup { margin-top: 4px; }
+#silo-app .tc-preview-beacon .tc-pickup { margin-top: 28px; }
+/* Among SILO's own findings the sections already stand apart. */
+#silo-app .tc-preview-beacon .sf-sec + .tc-pickup { margin-top: 4px; }
 #silo-app .tc-preview-beacon .tc-pickup h2 { margin: 0 0 8px; color: var(--bcn-ink); font: 700 16px/1.4 var(--bcn-font); }
 #silo-app .tc-preview-beacon .tc-pickup-card { overflow: hidden; border: 1px solid var(--bcn-border); border-radius: 8px; background: var(--bcn-surface); }
 #silo-app .tc-preview-beacon .tc-pickup-row {
