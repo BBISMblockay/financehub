@@ -64,6 +64,11 @@ assert.throws(()=>analyze(parsed,people,2029),/No 2029 costs/);
 const thisYear=analyze(parsed,people,2026);
 assert.equal(thisYear.matched.find(m=>m.person.id==='p1').file.benefits[0].employer_monthly,150);
 assert.equal(thisYear.matched.find(m=>m.person.id==='p3').file.problem,'No 2026 election','an open-enrollment decline is not this year');
+// Known vision, medical plan with no employer cost: unknown, never a decline.
+const gap=analyze(readRows(csv([on('1','Dana','Whitlock','Medical',250,250),on('1','Dana','Whitlock','Vision',1,2),on('6','Owen','Pratt','Vision',1,2),
+  on('6','Owen','Pratt','Medical',250,0,{'ER Monthly Cost':'','Plan Monthly Cost':''}),on('5','Sean','ODell','Vision',1,2)])),people,2027);
+assert.deepEqual(gap.matched.map(m=>[m.person.id,m.file.missing]),[['p1',[]],['p6',['Medical']],['p5',['Medical']]]);
+assert.deepEqual(payload(gap,[]).find(x=>x.person==='p6').benefits.map(b=>b.benefit),['Vision']);
 console.log('PASS: ambiguous names, double coverage, wrong costs and the wrong year are never saved silently');
 
 const src=read('owner-pay-review.js'),stop=src.indexOf('  if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY');
@@ -71,7 +76,7 @@ const page=Function('window','return '+src.slice(0,stop)+'return {totalComp,medi
 const cover=[{benefit:'Medical',status:'enrolled',plan:'M',tier:'Employee',months:12,employee_monthly:250,employer_monthly:250.5},
   {benefit:'Dental',status:'enrolled',plan:'D',months:6,employee_monthly:5,employer_monthly:10}];
 const p={basis:'salary',base:100000,benefits:cover,support:'',decision:{new_base:110000}};
-page.use({benefits_import:{plan_year:2027}});
+page.use({benefits_import:{plan_year:2027},people:[p]});
 assert.deepEqual((({base,match,benefits,total})=>({base,match,benefits,total}))(page.totalComp(p,100000)),
   {base:10000000,match:400000,benefits:300600+6000+400000,total:10000000+706600},'the maximum match counts in benefits and total, not base');
 assert.equal(page.totalComp(p,110000).match,440000,'the match follows the decision');
@@ -81,7 +86,14 @@ const note=v=>'Letter effective date: 2027-01-01\nLetter benefit year: 2027\nLet
 for(const v of ['Not participating','Not eligible'])assert.equal(page.totalComp({...p,support:note(v)},100000).match,null);
 assert.equal(page.totalComp({...p,support:note('Participating')},100000).match,400000);
 assert.deepEqual([p,{...p,benefits:null},{...p,benefits:[{benefit:'Medical',status:'declined'}]}].map(page.medicalKey),['enrolled','missing','declined']);
-assert.deepEqual(page.benefitCells(p),['M','Employee',3006,60,0,0,4400,7466,117466]);
-assert.deepEqual(page.benefitCells({...p,benefits:null}),Array(9).fill(''));
+assert.deepEqual(page.benefitCells(p),['M','Employee',3006,60,0,0,4400,7466,117466,'']);
+assert.deepEqual(page.benefitCells({...p,benefits:null}),Array(10).fill(''));
+const visionOnly={...p,benefits:[{benefit:'Vision',status:'enrolled',plan:'V',months:12,employee_monthly:1,employer_monthly:2}]};
+assert.equal(page.medicalKey(visionOnly),'missing','no medical row is not a decline');
+assert.deepEqual(page.totalComp(visionOnly,100000).missing,['Medical','Dental']);
+assert.deepEqual(page.benefitCells(visionOnly),['','','','',24,0,4400,4424,114424,'Medical, Dental']);
+page.use({benefits_import:{plan_year:2027},people:[visionOnly]});
+assert.deepEqual(page.totalComp(visionOnly,100000).missing,['Medical'],'medical is expected even when nobody has it');
+assert.deepEqual(page.totalComp({...p,benefits:[{benefit:'Medical',status:'declined'},...visionOnly.benefits]},100000).missing,[]);
 page.use({benefits_import:null});assert.equal(page.totalComp(p,100000),null);
 console.log('PASS: total compensation adds employer cost and the maximum 401(k) match to base, and unknown is never zero');

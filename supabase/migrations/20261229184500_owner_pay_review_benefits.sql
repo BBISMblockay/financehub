@@ -24,8 +24,6 @@ create table if not exists silo_pay_review.benefits (
   employer_monthly numeric(10,2) check (employer_monthly >= 0 and employer_monthly <= 100000),
   sort_order integer not null default 0,
   import_id bigint not null references silo_pay_review.benefit_imports(id),
-  -- The letter version this import wrote; null when it left the letter alone.
-  letter_version integer,
   primary key (cycle_id,person_id,benefit),
   foreign key (cycle_id,person_id) references silo_pay_review.people(cycle_id,id),
   check ((status='enrolled' and plan is not null and months is not null and employee_monthly is not null and employer_monthly is not null)
@@ -36,12 +34,33 @@ alter table silo_pay_review.benefits enable row level security;
 revoke all on silo_pay_review.benefit_imports, silo_pay_review.benefits from public, anon, authenticated;
 revoke all on all sequences in schema silo_pay_review from public, anon, authenticated;
 
+-- What the last import wrote as a person's medical election. Kept apart from the
+-- cost rows and from the letter's edit version: a later import may change the
+-- election only while the letter still says exactly this.
+create table if not exists silo_pay_review.letter_medical_imports (
+  cycle_id uuid not null,
+  person_id uuid not null,
+  medical text not null,
+  primary key (cycle_id,person_id),
+  foreign key (cycle_id,person_id) references silo_pay_review.people(cycle_id,id)
+);
+alter table silo_pay_review.letter_medical_imports enable row level security;
+revoke all on silo_pay_review.letter_medical_imports from public, anon, authenticated;
+
+create or replace function silo_pay_review.letter_medical_lines(p_support text)
+returns text language sql immutable set search_path = ''
+as $$
+  select string_agg(btrim(line,E' \t\r'),E'\n' order by btrim(line,E' \t\r') collate "C")
+  from regexp_split_to_table(p_support,E'\n') line
+  where line ~* '^(Letter benefit year|Letter medical enrollment|Letter medical plan and tier|Letter full monthly medical premium|Letter covered months)[ \t]*:';
+$$;
+revoke all on function silo_pay_review.letter_medical_lines(text) from public, anon, authenticated;
+
 -- Writes one person's medical election into the letter lines. A choice a reviewer
--- made by hand is kept. Returns the new letter version, or null when untouched.
+-- made by hand is kept. Returns whether the letter now follows the file.
 create or replace function silo_pay_review.fill_letter_medical(
-  p_cycle uuid, p_person uuid, p_year integer, p_actor uuid, p_prior_version integer,
-  p_status text, p_total numeric, p_months integer
-) returns integer language plpgsql set search_path = ''
+  p_cycle uuid, p_person uuid, p_year integer, p_actor uuid, p_status text, p_total numeric, p_months integer
+) returns boolean language plpgsql set search_path = ''
 as $$
 declare
   v_support text;
@@ -51,6 +70,7 @@ declare
   v_status text[];
   v_version integer;
   v_current boolean;
+  v_ours boolean;
   v_tiers text[];
   v_new text;
 begin
@@ -61,11 +81,12 @@ begin
   select array_agg(m[1]) into v_years from regexp_matches(v_support,'^Letter benefit year:[ \t]*([0-9]{4})[ \t\r]*$','gim') m;
   select array_agg(lower(m[1])) into v_status from regexp_matches(v_support,'^Letter medical enrollment:[ \t]*([^\r\n]*?)[ \t\r]*$','gin') m;
   v_version := coalesce(v_versions[1]::integer,0);
-  v_current := cardinality(v_years)=1 and v_years[1]=p_year::text;
+  v_current := coalesce(cardinality(v_years)=1 and v_years[1]=p_year::text,false);
+  v_ours := exists (select 1 from silo_pay_review.letter_medical_imports i where i.cycle_id=p_cycle and i.person_id=p_person
+    and i.medical=silo_pay_review.letter_medical_lines(v_support));
   if coalesce(cardinality(v_versions),0)>1 or v_version>=999999998
-     or v_dates is null or cardinality(v_dates)<>1 or v_dates[1]<>p_year::text then return null; end if;
-  if coalesce(v_current,false) and v_status is not null and v_status[1]<>'unknown'
-     and v_version is distinct from p_prior_version then return null; end if;
+     or v_dates is null or cardinality(v_dates)<>1 or v_dates[1]<>p_year::text then return false; end if;
+  if v_current and v_status is not null and v_status[1]<>'unknown' and not v_ours then return false; end if;
 
   if p_status='enrolled' then
     select array_agg(r.plan_tier) into v_tiers from silo_pay_review.medical_rates r
@@ -74,12 +95,12 @@ begin
     if v_tiers is null or cardinality(v_tiers)<>1 then p_status:=null; end if;
   end if;
   -- Nothing certain to say, and nothing of ours to take back.
-  if p_status is null and (p_prior_version is null or not coalesce(v_current,false)) then return null; end if;
+  if p_status is null and not (v_ours and v_current) then return false; end if;
 
   select string_agg(line, E'\n' order by ord) into v_new
   from regexp_split_to_table(v_support,E'\\r?\\n') with ordinality as x(line,ord)
   where line !~* '^(Letter benefit year|Letter benefits version|Letter medical enrollment|Letter medical plan and tier|Letter full monthly medical premium|Letter covered months|Letter benefits source)[ \t]*:'
-    and (coalesce(v_current,false) or line !~* '^Letter 401\(k\) participation[ \t]*:');
+    and (v_current or line !~* '^Letter 401\(k\) participation[ \t]*:');
   v_new := concat_ws(E'\n',nullif(v_new,''),'Letter benefit year: '||p_year,
     'Letter medical enrollment: '||case p_status when 'enrolled' then 'Confirmed' when 'declined' then 'Not participating' else 'Unknown' end,
     case when p_status='enrolled' then 'Letter medical plan and tier: '||v_tiers[1] end,
@@ -87,14 +108,20 @@ begin
     case when p_status='enrolled' then 'Letter covered months: '||p_months::text end,
     'Letter benefits source: Enrollment file',
     'Letter benefits version: '||(v_version+1)::text);
-  if length(v_new)>5000 then return null; end if;
+  if silo_pay_review.letter_medical_lines(v_new)=silo_pay_review.letter_medical_lines(v_support) and v_ours then
+    return true;
+  end if;
+  if length(v_new)>5000 then return false; end if;
   update silo_pay_review.people set support=v_new where cycle_id=p_cycle and id=p_person;
   insert into silo_pay_review.letter_benefit_edits(cycle_id,person_id,version,actor_id)
     values(p_cycle,p_person,v_version+1,p_actor);
-  return v_version+1;
+  insert into silo_pay_review.letter_medical_imports(cycle_id,person_id,medical)
+    values(p_cycle,p_person,silo_pay_review.letter_medical_lines(v_new))
+    on conflict (cycle_id,person_id) do update set medical=excluded.medical;
+  return true;
 end;
 $$;
-revoke all on function silo_pay_review.fill_letter_medical(uuid,uuid,integer,uuid,integer,text,numeric,integer) from public, anon, authenticated;
+revoke all on function silo_pay_review.fill_letter_medical(uuid,uuid,integer,uuid,text,numeric,integer) from public, anon, authenticated;
 
 create or replace function public.owner_pay_review_import_benefits(
   p_cycle uuid, p_year integer, p_expected bigint, p_people jsonb
@@ -104,11 +131,10 @@ as $$
 declare
   v_last bigint;
   v_import bigint;
-  v_prior jsonb;
   v_count integer;
   v_letters integer := 0;
   v_kept integer := 0;
-  v_written integer;
+  v_written boolean;
   v_person record;
 begin
   -- Accept direct POSTs to this dedicated review path, not the generic SQL/report RPC.
@@ -163,8 +189,6 @@ begin
     raise exception 'costs must be in whole cents and months whole' using errcode='22023';
   end if;
 
-  select coalesce(jsonb_object_agg(b.person_id,b.letter_version),'{}'::jsonb) into v_prior
-    from silo_pay_review.benefits b where b.cycle_id=p_cycle and b.letter_version is not null;
   delete from silo_pay_review.benefits where cycle_id=p_cycle;
   insert into silo_pay_review.benefit_imports(cycle_id,plan_year,people,imported_by)
     values(p_cycle,p_year,v_count,auth.uid()) returning id into v_import;
@@ -178,19 +202,17 @@ begin
   end;
 
   for v_person in
-    select p.id, b.status, b.employee_monthly+b.employer_monthly as total, b.months, b.person_id is not null as has_medical,
-      (v_prior->>p.id::text)::integer as prior
+    select p.id, b.status, b.employee_monthly+b.employer_monthly as total, b.months, b.person_id is not null as has_medical
     from silo_pay_review.people p
     left join silo_pay_review.benefits b on b.cycle_id=p.cycle_id and b.person_id=p.id and lower(b.benefit)='medical'
-    where p.cycle_id=p_cycle and (b.person_id is not null or v_prior ? p.id::text)
+    where p.cycle_id=p_cycle and (b.person_id is not null or exists (select 1 from silo_pay_review.letter_medical_imports i
+      where i.cycle_id=p.cycle_id and i.person_id=p.id))
     order by p.id
   loop
-    v_written := silo_pay_review.fill_letter_medical(p_cycle,v_person.id,p_year,auth.uid(),v_person.prior,
+    v_written := silo_pay_review.fill_letter_medical(p_cycle,v_person.id,p_year,auth.uid(),
       v_person.status,v_person.total,v_person.months);
     if v_person.has_medical then
-      if v_written is null then v_kept := v_kept+1; else v_letters := v_letters+1; end if;
-      update silo_pay_review.benefits set letter_version=v_written
-        where cycle_id=p_cycle and person_id=v_person.id and lower(benefit)='medical';
+      if v_written then v_letters := v_letters+1; else v_kept := v_kept+1; end if;
     end if;
   end loop;
   return jsonb_build_object('import',v_import,'people',v_count,'letters',v_letters,'letters_kept',v_kept);

@@ -74,7 +74,7 @@
     const fromOpen=mine.some(r=>open(r) && enrolled(r));
     const inYear=r=>!r.kind || open(r)===fromOpen;
     // A benefit counts when the employer pays for it for anyone in the file.
-    const paid=new Set(mine.filter(r=>enrolled(r) && cents(r.employerCost)>0).map(r=>r.benefit.toLowerCase()));
+    const paid=new Map(mine.filter(r=>enrolled(r) && cents(r.employerCost)>0).map(r=>[r.benefit.toLowerCase(),r.benefit]));
 
     const files=new Map();
     for(const r of mine){
@@ -95,6 +95,8 @@
         byBenefit.get(id).push(r);
       }
       f.benefits=[];
+      // No election, or a plan with no employer cost, is not a decline: it stays unknown and is named.
+      f.missing=[...paid].filter(([id])=>!byBenefit.has(id)).map(([,name])=>name);
       for(const list of byBenefit.values()){
         const on=list.filter(enrolled);
         if(on.length>1){f.problem='Two '+on[0].benefit+' rows for '+year;break;}
@@ -217,6 +219,8 @@
         return [c.file.name,s];
       })));
       if(problems.length)section('Will not be saved',table(null,problems.map(f=>[f.name,f.problem])));
+      const partial=[...result.matched.map(m=>m.file),...result.confirm.map(c=>c.file)].filter(f=>!f.problem && f.missing.length);
+      if(partial.length)section('No cost on file',table(null,partial.map(f=>[f.name,f.missing.join(', ')])));
       if(result.outside.length)section('Not in this review',table(null,result.outside.map(f=>[f.name,f.job||'—'])));
       section('Not in the file',missing);
       if(result.uncosted.length)section('No employer cost in the file',el('p',result.uncosted.join(', ')));

@@ -188,3 +188,4 @@
 .opr-import-counts { display: flex; flex-wrap: wrap; gap: 8px; }
 .opr .bcn-table.opr-import-table td { width: 50%; text-align: left; }
 .opr-import-table .bcn-field { width: 100%; }
+.opr-partial { display: block; font-size: 11px; }

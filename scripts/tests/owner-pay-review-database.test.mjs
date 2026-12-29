@@ -185,6 +185,7 @@ try {
  await assert.rejects(()=>importBenefits(only([line()],Q),0,2027,O),{code:'42501'});
  await assert.rejects(()=>db.exec('select * from silo_pay_review.benefits'),{code:'42501'});
  await assert.rejects(()=>db.exec('select * from silo_pay_review.benefit_imports'),{code:'42501'});
+ await assert.rejects(()=>db.exec('select * from silo_pay_review.letter_medical_imports'),{code:'42501'});
  // Anything beyond plan, tier, status and cost is refused, at either level.
  for(const bad of [
    only([line({ssn:'000-00-0000'})],R), [{person:R,dob:'2000-01-01',benefits:[line()]}], only([line()],Q),
@@ -222,6 +223,23 @@ try {
  assert.match(person(R).support,/Letter medical enrollment: Not eligible/);
  done=await importBenefits(only([line()],S),done.import);page=await open();
  assert.match(person(R).support,/Letter medical enrollment: Not eligible/);assert.match(person(S).support,/Letter medical enrollment: Confirmed/);
+ // A 401(k)-only edit is not a medical choice: the next file still corrects medical.
+ const versionOf=id=>Number(/Letter benefits version: (\d+)/.exec(person(id).support)[1]);
+ await participation(S,versionOf(S),null,'yes');
+ done=await importBenefits(only([declined],S),done.import);page=await open();
+ assert.equal(done.letters,1);assert.match(person(S).support,/Letter medical enrollment: Not participating/);assert.doesNotMatch(person(S).support,/Sample Tier/);
+ assert.match(person(S).support,/Letter 401\(k\) participation: Participating/);
+ // Another year's import in between leaves the letter and its history alone.
+ done=await importBenefits(only([line()],S),done.import,2028);
+ const settled=versionOf(S);
+ done=await importBenefits(only([declined],S),done.import);page=await open();
+ assert.deepEqual([done.letters,versionOf(S)],[1,settled],'the same election is not written twice');
+ done=await importBenefits(only([line()],S),done.import);page=await open();
+ assert.match(person(S).support,/Letter medical enrollment: Confirmed/);
+ // A hand-made choice stays through a 401(k) edit too.
+ await participation(R,versionOf(R),null,'yes');
+ done=await importBenefits([...only([line()],R),...only([line()],S)],done.import);page=await open();
+ assert.deepEqual([done.letters,done.letters_kept],[1,1]);assert.match(person(R).support,/Letter medical enrollment: Not eligible/);
  // No rate at that price, or another plan year: costs are saved and the letter claims nothing.
  done=await importBenefits(only([line({employer_monthly:251})],S),done.import);page=await open();
  assert.match(person(S).support,/Letter medical enrollment: Unknown/);assert.equal(person(S).benefits[0].employer_monthly,251);

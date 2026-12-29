@@ -53,12 +53,28 @@
       :window.SiloPayLetter?.retirementEstimate({benefitYear:year,basis:p.basis,amount:base});
     const baseCents=Math.round(base*100)*(p.basis==='hourly'?2080:1);
     const benefits=lines.reduce((s,l)=>s+l.cents,0)+(match?.maxCents||0);
-    return {lines,match:match?.maxCents??null,base:baseCents,benefits,total:baseCents+benefits};
+    const known=new Set(lines.map(l=>l.benefit.toLowerCase()));
+    const missing=coveredBenefits().filter(name=>!known.has(name.toLowerCase()));
+    return {lines,missing,match:match?.maxCents??null,base:baseCents,benefits,total:baseCents+benefits};
+  }
+  // Every benefit the file covers for anyone here. One a person has no row for is
+  // unknown for them, not declined and not $0, so their total is partial.
+  function coveredBenefits() {
+    const names=new Map([['medical','Medical']]);
+    for(const p of review?.people||[])for(const b of p.benefits||[])if(!names.has(b.benefit.toLowerCase()))names.set(b.benefit.toLowerCase(),b.benefit);
+    return [...names.values()];
+  }
+  function amountCell(all, cents) {
+    const cell=node('td',all?dollars(cents/100):'—','bcn-num opr-roster-money');
+    if(all?.missing.length){
+      const mark=node('span','Partial','opr-muted opr-partial');mark.title=all.missing.join(', ')+' not on file';cell.append(mark);
+    }
+    return cell;
   }
   const decidedBase=p=>num(p.decision?.new_base)?p.decision.new_base:p.base;
   function medicalKey(p) {
-    if(!p.benefits?.length)return 'missing';
-    return p.benefits.find(b=>/^medical$/i.test(b.benefit))?.status==='enrolled'?'enrolled':'declined';
+    const status=p.benefits?.find(b=>/^medical$/i.test(b.benefit))?.status;
+    return status==='enrolled' || status==='declined'?status:'missing';
   }
   function nativeAvatarUrl(value, base) {
     try {
@@ -191,7 +207,8 @@
     stat(strip,'Annual salary change',dollars(Math.round(annual*100)/100,2));
     stat(strip,'Combined hourly changes · not payroll cost',dollars(Math.round(hourly*100)/100,2)+'/hr');
     const planYear=review.benefits_import?.plan_year;
-    if(planYear)stat(strip,'Employer benefits '+planYear+' · with maximum 401(k)',
+    const partial=planYear?ps.filter(p=>totalComp(p,decidedBase(p))?.missing.length).length:0;
+    if(planYear)stat(strip,'Employer benefits '+planYear+' · with maximum 401(k)'+(partial?' · '+partial+' partial':''),
       dollars(ps.reduce((s,p)=>s+(totalComp(p,decidedBase(p))?.benefits||0),0)/100));
     out.append(strip);
     const card=node('section',null,'bcn-card opr-card');
@@ -271,8 +288,7 @@
           'bcn-pill'+(p.decision?.choice==='defer'?' bcn-pill--accent':p.decision?' bcn-pill--pos':'')));
         row.append(who,position,locationCell,node('td',rate(p,p.base),'bcn-num opr-roster-money'),
           node('td',rate(p,p.decision?.new_base),'bcn-num opr-roster-money'),
-          node('td',all?dollars(all.benefits/100):'—','bcn-num opr-roster-money'),
-          node('td',all?dollars(all.total/100):'—','bcn-num opr-roster-money'),status);
+          amountCell(all,all?.benefits),amountCell(all,all?.total),status);
         tbody.append(row);
       });
     };
@@ -528,8 +544,9 @@
     support.append(section);
     return chosen=>{
       const now=totalComp(p,p.base), then=totalComp(p,num(chosen)?chosen:p.base);
-      extra.textContent=then?dollars(then.benefits/100):'—';
-      overall.textContent=then?dollars(then.total/100):'—';
+      const partial=then?.missing.length?' · partial':'';
+      extra.textContent=then?dollars(then.benefits/100)+partial:'—';
+      overall.textContent=then?dollars(then.total/100)+partial:'—';
       section.replaceChildren(node('h3','Total compensation'));
       if(!now){section.append(node('p','Benefits not on file','opr-muted'));return;}
       const table=node('table',null,'bcn-table opr-total-table'), thead=node('thead'), head=node('tr'), tbody=node('tbody');
@@ -543,8 +560,9 @@
         const off=l.status==='declined'?'Declined':null;
         line([l.benefit,[l.plan,l.tier].filter(Boolean).join(', ')].filter(Boolean).join(' · '),off||l.cents,off||l.cents);
       }
+      for(const name of now.missing)line(name,'Not on file','Not on file');
       if(now.match!==null)line('401(k) match · up to',now.match,then.match);
-      line('Total',now.total,then.total,'opr-total-row');
+      line(now.missing.length?'Total · partial':'Total',now.total,then.total,'opr-total-row');
       thead.append(head);table.append(thead,tbody);
       section.append(table,node('p','Enrollment file · '+new Date(review.benefits_import.at).toLocaleDateString('en-US',{dateStyle:'medium'}),'opr-support-source opr-muted'));
     };
@@ -660,11 +678,15 @@
   }
   function benefitCells(p) {
     const all=totalComp(p,decidedBase(p));
-    if(!all)return Array(9).fill('');
+    if(!all)return Array(10).fill('');
     const known=['medical','dental','vision'], medical=all.lines.find(l=>/^medical$/i.test(l.benefit));
-    const sum=test=>all.lines.filter(l=>test(l.benefit.toLowerCase())).reduce((s,l)=>s+l.cents,0)/100;
+    // Blank means not on file; 0 means declined or no employer cost.
+    const sum=test=>{
+      const found=all.lines.filter(l=>test(l.benefit.toLowerCase()));
+      return found.length || !all.missing.some(name=>test(name.toLowerCase()))?found.reduce((s,l)=>s+l.cents,0)/100:'';
+    };
     return [medical?.plan||(medical?'Declined':''),medical?.tier||'',...known.map(k=>sum(b=>b===k)),sum(b=>!known.includes(b)),
-      all.match===null?'':all.match/100,all.benefits/100,all.total/100];
+      all.match===null?'':all.match/100,all.benefits/100,all.total/100,all.missing.join(', ')];
   }
   function importBenefits() {
     if(busy || !review?.can_export || !review.can_decide)return;
@@ -701,7 +723,7 @@
       if(result.error) throw result.error;
       review.benefits_import=result.data.benefits_import;
       const benefitYear=review.benefits_import?.plan_year;
-      const rows=[['Employee','Role','Location','Pay basis','Current','Market P25','Market P50','Policy target','CPI-only base','Market floor option','Additional market option','Existing workbook amount','Active verification required','Support','Decision','New base','Notes',...(benefitYear?['Medical plan','Medical tier','Employer medical','Employer dental','Employer vision','Employer other benefits','Maximum 401(k) match','Employer benefits per year','Total compensation per year'].map(h=>h+' '+benefitYear):[])],
+      const rows=[['Employee','Role','Location','Pay basis','Current','Market P25','Market P50','Policy target','CPI-only base','Market floor option','Additional market option','Existing workbook amount','Active verification required','Support','Decision','New base','Notes',...(benefitYear?['Medical plan','Medical tier','Employer medical','Employer dental','Employer vision','Employer other benefits','Maximum 401(k) match','Employer benefits per year','Total compensation per year','Costs not on file'].map(h=>h+' '+benefitYear):[])],
         ...result.data.people.map(p=>[p.name,p.position,p.location,p.basis,p.base,p.market_low,p.market_mid,p.target,p.cpi_base,p.floor_base,p.option_base,p.existing_base,p.verify_active?'Yes':'',p.support,labels[p.decision?.choice],p.decision?.new_base,p.decision?.note,...(benefitYear?benefitCells(p):[])])];
       const blob=new Blob(['\ufeff'+rows.map(a=>a.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
       const link=node('a');link.href=URL.createObjectURL(blob);link.download='SILO-Owner-Pay-Review.csv';link.click();
