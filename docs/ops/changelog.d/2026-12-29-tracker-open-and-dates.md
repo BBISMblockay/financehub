@@ -6,6 +6,6 @@ The signed-in live plays are held tighter: the page may save only the test user'
 bill or a review's save; the test users are looked up without changing them, and one who belongs to another
 workspace or has the wrong department stops the run; a colleague's failed read no longer counts as private.
 
-A date SILO reads for a tracker now needs the words it came from, checked against the row in code: words that
-are not in the row, or a time stamp from its source, leave the cell blank, and the day a row was sent (or the
-day of the run) goes in only on words that name that day.
+A date SILO reads for a tracker now needs the words it came from, and code checks that they are in the row and
+name that very day: the date as written, a weekday, "tomorrow", or a count from the day the row was sent.
+Anything else leaves the cell blank, a source's own time stamp included unless the column asks for that field.

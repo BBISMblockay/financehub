@@ -13,8 +13,10 @@
 //   notesmute  a scheduled run says nothing of what it could not read
 //   stalefill  a filled row is stored over the owner's newer edit
 //   anydate    a date goes in with no words of the row behind it
-//   sentday    the day a row was sent goes in on words that name no day
+//   sentday    a date goes in on real words that name no day
 //   stampwords the source's own time stamp is taken for the row's words
+//   anyfield   a description that only uses a field's word lets its stamp in
+//   fromtoday  "tomorrow" counts from the run, not from the day it was sent
 //   rownames   a source field called row stands in for the row's number
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,7 +26,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_FILL_MUTATION || '';
-const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords'];
+const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const dir = await mkdtemp(join(tmpdir(), 'build-fill-'));
 await cp(new URL('../../supabase/functions/', import.meta.url), dir, { recursive: true });
@@ -48,8 +50,10 @@ if (MUT === 'rownames') await swap(FILL, 'from: about,', 'from: about, ...about,
 if (MUT === 'purposeless') await swap(FILL, 'const system = why ?', 'const system = false ?');
 if (MUT === 'runforgets') await swap(RUN, 'purpose: build.spec?.words?.purpose?.t, ', '');
 if (MUT === 'anydate') await swap(FILL, "(c.type === 'date' && !dateFromRow(", "(false && !dateFromRow(");
-if (MUT === 'sentday') await swap(FILL, '|| namesDay(words, date, [today, ...days])', '|| true');
-if (MUT === 'stampwords') await swap(FILL, 'stamps.push(v); else tells.push(', 'stamps.push(v); tells.push(');
+if (MUT === 'sentday') await swap(FILL, '&& namesDay(words, date, days.length ? days : [today])', '');
+if (MUT === 'stampwords') await swap(FILL, 'if (!stamp || asksField(col.fill, name)) tells', 'tells');
+if (MUT === 'anyfield') await swap(FILL, 'asksField(col.fill, name)', "holds(col.fill, name)");
+if (MUT === 'fromtoday') await swap(FILL, 'days.length ? days : [today]', '[today]');
 const F = await import(pathToFileURL(join(dir, FILL)).href);
 const H = await import(pathToFileURL(join(dir, RUN)).href);
 const C = await import(pathToFileURL(join(dir, CORE)).href);
@@ -229,20 +233,25 @@ test('a date goes in only on words of the row that name it', async () => {
   // The fault this began with: no day in the message, and the day it was sent came back.
   const none = 'Please confirm the balance of 3,362.75.';
   for (const words of [null, '', 'December 29', '2026-12-29', '2026-12-29T19:03:00Z', 'Please confirm the balance', 'balance of 3,362.75']) assert.equal(await fill(none, '2026-12-29', words), '', String(words));
-  assert.equal(await fill(none, '2026-12-30', 'Please confirm the balance'), '', 'nor today');
-  assert.equal(await fill(none, '2026-12-29', 'Please confirm', { received: 'Tue, 29 Dec 2026 19:03:00 +0000' }), '', 'however the source writes it');
+  for (const day of ['2026-12-30', '2027-01-04', '2027-01-03']) for (const words of ['Please confirm the balance', none]) assert.equal(await fill(none, day, words), '', `${day}: a real sentence that names no day`);
+  for (const received of ['Tue, 29 Dec 2026 19:03:00 +0000', 'Dec 29, 2026', '1798570980000']) assert.equal(await fill(none, '2026-12-29', received, { received, columns: cols.map((c) => (c.name === 'Received' ? { ...c, type: 'text' } : c)) }), '', 'however the source writes it');
   assert.equal(await fill(none, '2027-01-04', 'by Monday'), '', 'words that are not there');
-  // Named, or counted from the day it was sent.
-  assert.equal(await fill('Pay by January 4, 2027.', '2027-01-04', 'January 4, 2027'), '2027-01-04');
-  assert.equal(await fill('Reply within  3 days, please', '2027-01-01', 'within 3 days'), '2027-01-01');
-  // Read the day after it was sent: "tomorrow" is the day of the run.
-  for (const words of ['We need it tomorrow', 'due in 1 day', 'by Wednesday']) assert.equal(await fill(words, '2026-12-30', words), '2026-12-30', words);
-  assert.equal(await fill('We need it tomorrow', '2026-12-29', 'tomorrow'), '', 'not the day before it');
-  assert.equal(await fill('We need it by 12/29.', '2026-12-29', 'by 12/29'), '2026-12-29');
-  for (const [full, words] of [['This is due today!', 'due today'], ['Vence hoy.', 'hoy'], ['By Tuesday please', 'By Tuesday'], ['本日中にお願いします。今日です', '今日']]) assert.equal(await fill(full, '2026-12-29', words), '2026-12-29', words);
-  // A column that asks for the source's own field may have it.
-  const asks = cols.map((c) => (c.fill ? { ...c, fill: 'The day in Received' } : c));
-  assert.equal(await fill(none, '2026-12-29', '2026-12-29', { columns: asks }), '2026-12-29');
+  // Written out, each with a day it does not name beside it.
+  for (const [full, words, day, not] of [
+    ['Pay by January 4, 2027.', 'January 4, 2027', '2027-01-04', '2026-01-04'], ['We need it by 12/29.', 'by 12/29', '2026-12-29', '2026-12-30'],
+    ['Due 2027-01-04.', '2027-01-04', '2027-01-04', '2027-01-20'], ['Before the 15th', 'the 15th', '2027-01-15', '2027-01-14'], ['Fällig am 4. Januar', '4. Januar', '2027-01-04', '2027-02-04'], ['1月4日までに', '1月4日', '2027-01-04', '2027-01-05'],
+    // Counted from the day it was sent, though it is read a day later.
+    ['We need it tomorrow', 'tomorrow', '2026-12-30', '2026-12-31'], ['Reply within  3 days, please', 'within 3 days', '2027-01-01', '2027-01-02'], ['Within two weeks', 'Within two weeks', '2027-01-12', '2027-01-13'],
+    ['Terms are net 30', 'net 30', '2027-01-28', '2027-01-30'], ['In 3 business days', '3 business days', '2027-01-01', '2027-01-03'], ['En 3 días', '3 días', '2027-01-01', '2027-01-02'], ['Within 48 hours', '48 hours', '2026-12-31', '2027-01-01'],
+    ['It is 9 days past due', '9 days past due', '2026-12-20', '2027-01-07'], ['By Friday', 'Friday', '2027-01-01', '2027-01-02'], ['This is due today!', 'due today', '2026-12-29', '2026-12-30'], ['Vence hoy.', 'hoy', '2026-12-29', '2026-12-30'], ['今日です', '今日', '2026-12-29', '2026-12-30'], ['By end of month', 'end of month', '2026-12-31', '2027-01-01'],
+  ]) assert.deepEqual([await fill(full, day, words), await fill(full, not, words)], [day, ''], words);
+  assert.equal(await fill('Balance of $4.00 and 1,004', '2027-01-04', 'Balance of $4.00 and 1,004'), '', 'an amount is not a day');
+  // The source's own stamp, only for a column that asks for that field.
+  const asking = (words, name = 'Received') => ({ columns: cols.map((c) => (c.fill ? { ...c, fill: words } : c.name === 'Received' ? { ...c, name } : c)) });
+  assert.equal(await fill(none, '2026-12-29', '2026-12-29', asking('The day in the Received column')), '2026-12-29');
+  for (const words of ['Extract the due date in the email', 'The due date in the received email']) assert.equal(await fill(none, '2026-12-29', '2026-12-29', asking(words)), '', words);
+  const dated = asking('Extract the due date in the email', 'Date'), w = world({ answer: () => ({ c1: '2026-12-29', c1_words: '2026-12-29' }) }), one = due(1, { Date: '2026-12-29T19:03:00Z', _full: none });
+  assert.equal(C.applyFill(one, dated.columns, (await go({ rows: one, columns: dated.columns, clock: () => at, deadline: at + 60000 }, w)).patches).rows[0].Due, undefined, 'a column called Date is not the due date');
   assert.match(F.FILL_SYSTEM, /The day a row was sent is never an answer by itself/);
   assert.ok(F.fillTool(cols.slice(2)).input_schema.properties.rows.items.properties.c1_words);
 });
