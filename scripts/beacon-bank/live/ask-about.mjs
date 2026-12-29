@@ -96,6 +96,16 @@ export async function play({ page, visit, admin, company, userId, view, check, s
     check(`${what}: a colleague can read none of it`, reads.every(([, n2]) => n2 === 0), reads);
     return sent;
   };
+  // What stands beside the answer: the chart's total, and the row that changed.
+  const besideIt = async (what, bill) => {
+    const all = await bills(), whole = (n) => Math.floor(n).toLocaleString('en-US');
+    const got = await page.evaluate((id) => {
+      const row = document.querySelector(`input[data-ask-row="${id}"]`)?.closest('tr');
+      return { figures: document.querySelector('[data-build-figures]')?.innerText || '', row: row ? row.innerText + ' ' + [...row.querySelectorAll('input')].map((i) => i.value).join(' ') : '' };
+    }, bill.id);
+    check(`${what}: the chart beside it has the total as it is now`, got.figures.includes('$' + Math.round(sum(all)).toLocaleString('en-US')), got.figures);
+    check(`${what}: so has the row that changed`, got.row.includes(whole(Number(all.find((b) => b.id === bill.id).amount_due))), got.row);
+  };
   const closeBeside = async () => { const x = shown(page, '[data-beside] .tc-beside-x'); if (await x.count()) await x.first().click(); await page.waitForTimeout(500); };
   const drop = async () => { const x = shown(page, '[aria-label="Ask without this"]'); if (await x.count()) await x.first().click(); };
 
@@ -136,12 +146,17 @@ export async function play({ page, visit, admin, company, userId, view, check, s
   check('two rows: exactly those two were sent, as they are now', rows?.canvas_about.what === 'rows' && rows.canvas_about.rows.length === 2 && Math.abs(rows.canvas_about.rows.reduce((n, r) => n + Number(r.Amount), 0) - sum(two)) < 0.001, rows?.canvas_about);
   const moved = await page.locator('[data-beside]:not([hidden]) [data-about-moved]').first().innerText().catch(() => '');
   check('two rows: the page says what changed', says(moved, now), moved);
+  await besideIt('two rows', changed);
   await closeBeside(); await drop();
 
-  // 3. nothing picked: the whole build
+  // 3. nothing picked: the whole build. The bill changes once more first, so
+  // only this question can bring what is beside it up to date.
+  await must(admin.from('payment_requests').update({ amount_due: Math.round((now + 50.25) * 100) / 100 }).eq('id', changed.id).eq('company_entity_id', company).eq('created_by', userId), 'change a bill');
   const all = await bills(), most = [...all].sort((a, b) => b.amount_due - a.amount_due)[0];
   const whole = await ask('whole build', 'What is the total of all the bills here, and which single bill is the largest?', (a) => [['the total is right', says(a, sum(all))], ['the largest is right', says(a, Number(most.amount_due)) && a.includes(most.vendor_name.replace(/^WEEK /, ''))]]);
   check('whole build: all of it was sent and nothing else', whole?.canvas_about.what === 'whole' && whole.canvas_about.blocks.length === 2 && whole.canvas_about.blocks[1].rows.length === all.length && !/Today page/.test(JSON.stringify(whole)), whole?.canvas_about);
+
+  await besideIt('whole build', changed);
 
   // After a refresh the build is as it was: asking changed nothing.
   const [after] = await must(admin.from('silo_builds').select('spec').eq('id', saved.id), 'read the build again');

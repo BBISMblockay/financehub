@@ -5440,7 +5440,10 @@
     box.appendChild(c);
     if (a.about && a.about.said) { var on = el('p', 'tc-about-of', a.about.said); on.setAttribute('data-about-of', ''); box.appendChild(on); }
     if (a.phase === 'done' && a.moved && a.moved.length) {
-      var moved = el('p', 'tc-about-moved', a.moved.slice(0, 3).map(function (m) { return m.what.charAt(0).toUpperCase() + m.what.slice(1) + ' is now ' + (m.now === null ? 'blank' : m.now) + ', was ' + (m.was === null ? 'blank' : m.was); }).join('. ') + '.');
+      var moved = el('p', 'tc-about-moved', a.moved.slice(0, 3).map(function (m) {
+        var said = function (v) { return v === null ? 'blank' : m.money && !isNaN(Number(v)) ? Number(v).toLocaleString('en-US', { style: 'currency', currency: 'USD' }) : v; };
+        return m.what.charAt(0).toUpperCase() + m.what.slice(1) + ' is now ' + said(m.now) + ', was ' + said(m.was);
+      }).join('. ') + '.');
       moved.setAttribute('data-about-moved', '');
       box.appendChild(moved);
     }

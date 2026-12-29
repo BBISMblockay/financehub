@@ -1816,10 +1816,13 @@ export function mount(host, build, o) {
       }
       const saved = now.rows || [], out = await refresh(now, o, { draft: st.draft });
       if (pairedByPlace(now)) now.rows = saved;
+      // What moved since is shown beside the answer, never the old figure. A
+      // read that failed takes nothing off the page, nor a row being typed in.
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b), read = Object.keys(out.data);
+      if (read.every((k) => !out.data[k].error) && read.some((k) => !same(out.data[k], (st.data || {})[k]))) { st.data = out.data; showFigures(); }
+      if (!out.gridError && !st.dirty && !st.wait && !st.saving && !st.reading && !root.contains(document.activeElement) && !same(now.rows, st.build.rows)) { st.build.rows = clone(now.rows); draw(); }
       return { build: now, asSaved: pairedByPlace(now) || fromApp(now), data: out.data, gridError: out.gridError };
     },
-    /** The figures as just read for a question, where one of them moved. */
-    showNow(data) { st.data = data; showFigures(); },
     schedule() { st.panel = 'schedule'; draw(); } };
 }
 

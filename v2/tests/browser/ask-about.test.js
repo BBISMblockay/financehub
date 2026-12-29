@@ -68,6 +68,13 @@ const MUTATIONS = {
   forgetsprivate: ['/today-canvas.js', 'if (a.private) reply.private = true;', ''],
   // A figure of the tracker's rows goes as if it could not be read.
   figureslost: ['/ask-about.mjs', "      if (x.view && ['kpi'", "      if (false && ['kpi'"],
+  // The answer has the new figure and the build beside it the old one.
+  oldbeside: ['/silo-builds.mjs', '{ st.data = out.data; showFigures(); }', '{}'],
+  oldrowbeside: ['/silo-builds.mjs', '{ st.build.rows = clone(now.rows); draw(); }', '{}'],
+  // A read that failed takes the figures off the page.
+  failedshown: ['/silo-builds.mjs', "read.every((k) => !out.data[k].error) && ", ''],
+  // Money that moved reads as a bare number.
+  baremoney: ['/today-canvas.js', 'm.money && !isNaN(Number(v))', 'false'],
   // A price is added up.
   addsrates: ['/ask-about.mjs', 'T.additive(c) && ', ''],
 };
@@ -271,6 +278,28 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     R.eq([by('New units').rows, by('New units').unread, by('New ones').rows.length, by('New ones').total_rows], [[{ Units: 32 }], false, 0, 2], 'the figure goes as worked out');
     R.eq((JSON.stringify(all).match(/Samples due/g) || []).length, 1, 'and each row once');
     await fig.close();
+
+    R.test('a bill that moved: the answer, the line and the build beside it all say the new amount', async () => {});
+    const BILLS = { ...TRACKER(), title: 'Open bills', spec: { kind: 'workspace', sources: [{ id: 'R1', kind: 'sql', sql: 'select BILLS from payment_requests' }],
+      blocks: [{ type: 'bars', title: 'By vendor', source: 'R1', label: 'vendor', value: 'amount_due' }, { type: 'grid', title: 'Bills', source: 'R1', key: 'bill_id', columns: [{ name: 'Vendor', type: 'text', field: 'vendor' }, { name: 'Amount', type: 'money', field: 'amount_due' }] }] }, rows: [] };
+    const billed = { ...RPC, chat_run_readonly_query: (args) => (/BILLS/.test(String(args && args.query)) ? (window.__BILLS_DOWN__ ? { __error: { message: 'canceling statement', code: '57014' } } : [{ bill_id: 'x1', vendor: 'Harbor', amount_due: 1250 }, { bill_id: 'x2', vendor: 'Slate', amount_due: window.__SLATE__ || 2310.7 }]) : []) };
+    const bl = await suite.open(CANVAS, { ...TABLES(), silo_builds: [BILLS] }, { ...opts(), rpc: billed });
+    await ask(bl, 'open open bills'); await until(bl, () => document.querySelectorAll('[data-silo-build] input[data-ask-row]').length === 2 && !!document.querySelector('[data-build-figures] canvas')); await bl.waitForTimeout(400);
+    const total = () => bl.$eval('[data-build-figures]', (e) => e.innerText), slate = () => bl.$eval('[data-build-grid] tr:has(input[data-ask-row="x2"])', (e) => e.innerText + [...e.querySelectorAll('input')].map((i) => i.value).join(' '));
+    R.has(await total(), '$3,561');
+    await bl.evaluate(() => { window.__SLATE__ = 2519.3; });
+    await ask(bl, 'what is the total?'); await answered(bl, 1); await bl.waitForTimeout(400);
+    R.has(await total(), '$3,769', 'the figure beside a whole-build answer'); R.has(await slate(), '2,519', 'and its row');
+    await tick(bl, 'Slate');
+    await bl.evaluate(() => { window.__SLATE__ = 2600.5; });
+    await ask(bl, 'and this one?'); await answered(bl, 2); await bl.waitForTimeout(400);
+    R.has(await bl.$eval('[data-about-moved]', (e) => e.textContent), 'Amount is now $2,600.50, was $2,519.30');
+    R.has(await total(), '$3,851'); R.eq(await bl.locator('tr.is-asked').count(), 1, 'still picked');
+    await bl.click('[aria-label="Ask without this"]');
+    await bl.evaluate(() => { window.__BILLS_DOWN__ = true; });
+    await ask(bl, 'still?'); await bl.waitForTimeout(1500);
+    R.has(await total(), '$3,851', 'a read that failed leaves what is there');
+    await bl.close();
 
     R.test('names: which row is which', async () => {});
     const m = await suite.open(CANVAS, TABLES(), opts());
