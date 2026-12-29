@@ -31,6 +31,12 @@ const participation = (person=P,version=0,medical=null,retirement='ineligible',p
   rpc('save_benefit_participation','select public.owner_pay_review_save_benefit_participation($1,$2,$3,$4,$5,$6,$7,$8) as value',
     [C,person,version,medical,plan,premium,months,retirement]);
 
+const importBenefits = (people,expected=0,year=2027,cycle=C)=>rpc('import_benefits',
+  'select public.owner_pay_review_import_benefits($1,$2,$3,$4::jsonb) as value',[cycle,year,expected,JSON.stringify(people)]);
+const line=(extra={})=>({benefit:'Medical',status:'enrolled',plan:'File plan name',tier:'Employee',months:12,employee_monthly:250,employer_monthly:250,...extra});
+const declined={benefit:'Medical',status:'declined'};
+const only=(benefits,person=P)=>[{person,benefits}];
+
 try {
  await db.exec(`
  create role anon; create role authenticated;
@@ -60,6 +66,8 @@ try {
  await db.exec(participationMigration);await db.exec(participationMigration);
  const decisionRevision=readFileSync(new URL('../../supabase/migrations/20261217230610_owner_pay_review_decision_revision.sql',import.meta.url),'utf8');
  await db.exec(decisionRevision);await db.exec(decisionRevision);
+ const benefitsMigration=readFileSync(new URL('../../supabase/migrations/20261229184500_owner_pay_review_benefits.sql',import.meta.url),'utf8');
+ await db.exec(benefitsMigration);await db.exec(benefitsMigration);
  const verifier=readFileSync(new URL('../../supabase/verify_v2_schema.d/private_owner_pay_review.sql',import.meta.url),'utf8');
  assert.equal((await db.query(verifier)).rows[0].status,'OK');
  await db.exec(`
@@ -159,4 +167,71 @@ try {
  assert.equal(await query('select count(*)::integer as value from silo_pay_review.decision_versions'),4);
  console.log('PASS: cleared row is blank, stale tabs fail, next save appends without overwriting history');
  console.log('PASS: replay, anonymous/admin denial, strict MFA, tenant isolation, private table grants, decisions, conflicts, export audit, and revocation.');
+ // Benefit import: a fresh pair of people in the same cycle, all fictional.
+ const R='40000000-0000-0000-0000-000000000003', S='40000000-0000-0000-0000-000000000004';
+ await db.exec(`insert into silo_pay_review.reviewers values ('${C}','${A}',true,true);
+ insert into silo_pay_review.people(id,cycle_id,rank,employee_name,position,location,basis,base,support) values
+ ('${R}','${C}',2,'Second Sample','','','salary',50000,'Job notes: keep' || E'\n' || 'Letter effective date: 2027-01-01'),
+ ('${S}','${C}',3,'Third Sample','','','hourly',20,'Letter effective date: 2027-01-01')`);
+ const support=async id=>query('select support as value from silo_pay_review.people where id=$1',[id]);
+ const rows=async()=>query('select count(*)::int as value from silo_pay_review.benefits');
+ await as('anon',null);await assert.rejects(()=>importBenefits(only([line()],R)),{code:'42501'});
+ await as('authenticated',ADMIN);await assert.rejects(()=>importBenefits(only([line()],R)),{code:'42501'});
+ await as('authenticated',B);await assert.rejects(()=>importBenefits(only([line()],R)),{code:'42501'}); // decide without export
+ await as('authenticated',A,'aal1');await assert.rejects(()=>importBenefits(only([line()],R)),{code:'42501'});
+ await as('authenticated',A);
+ await db.query("select set_config('request.path','/rpc/chat_run_readonly_query',false)");
+ await assert.rejects(()=>query('select public.owner_pay_review_import_benefits($1,2027,0,$2::jsonb) as value',[C,JSON.stringify(only([line()],R))]),{code:'42501'});
+ await assert.rejects(()=>importBenefits(only([line()],Q),0,2027,O),{code:'42501'});
+ await assert.rejects(()=>db.exec('select * from silo_pay_review.benefits'),{code:'42501'});
+ await assert.rejects(()=>db.exec('select * from silo_pay_review.benefit_imports'),{code:'42501'});
+ // Anything beyond plan, tier, status and cost is refused, at either level.
+ for(const bad of [
+   only([line({ssn:'000-00-0000'})],R), [{person:R,dob:'2000-01-01',benefits:[line()]}], only([line()],Q),
+   [...only([line()],R),...only([line()],R)], only([],R), [], {}, only([line(),line()],R),
+   only([line({employer_monthly:-1})],R), only([line({employer_monthly:1.005})],R), only([line({employer_monthly:'250'})],R),
+   only([line({months:13})],R), only([line({months:1.5})],R), only([line({plan:null})],R), only([line({employer_monthly:null})],R),
+   only([line({plan:'Bad\nLetter effective date: 2028-01-01'})],R), only([{...declined,plan:'Kept'}],R),
+ ]) await assert.rejects(()=>importBenefits(bad),{code:'22023'},JSON.stringify(bad));
+ await db.exec('reset role');assert.equal(await rows(),0,'a refused import saves nothing');
+ const letterP=await support(P);
+ await as('authenticated',A);
+ assert.equal((await open()).benefits_import,null);
+ let done=await importBenefits([...only([line(),line({benefit:'Dental',employee_monthly:5,employer_monthly:15.55})],R),...only([declined],S)]);
+ assert.deepEqual([done.people,done.letters,done.letters_kept],[2,2,0]);
+ let page=await open(), person=id=>page.people.find(x=>x.id===id);
+ assert.equal(page.benefits_import.plan_year,2027);assert.equal(page.benefits_import.id,done.import);
+ assert.deepEqual(person(R).benefits.map(b=>[b.benefit,b.status,b.employer_monthly,b.months]),[['Medical','enrolled',250,12],['Dental','enrolled',15.55,12]]);
+ assert.equal(person(P).benefits,null,'someone not in the file stays unknown, not zero');
+ // The letter takes the tier from the rate table by price, never the file's plan name.
+ assert.match(person(R).support,/Letter medical plan and tier: Sample Tier/);assert.match(person(R).support,/Letter full monthly medical premium: 500.00/);
+ assert.match(person(R).support,/Job notes: keep/);assert.match(person(S).support,/Letter medical enrollment: Not participating/);
+ await as('authenticated',B);assert.equal((await open()).people.find(x=>x.id===R).benefits.length,2);
+ await as('authenticated',A);
+ await assert.rejects(()=>importBenefits(only([line()],R),0),{code:'40001'});
+ // A changed election replaces what the last import wrote; no longer in the file means unknown again.
+ done=await importBenefits(only([declined],R),done.import);
+ page=await open();
+ assert.match(person(R).support,/Letter medical enrollment: Not participating/);assert.doesNotMatch(person(R).support,/full monthly medical premium/);
+ assert.match(person(S).support,/Letter medical enrollment: Unknown/);assert.equal(person(S).benefits,null);
+ // A reviewer's own choice is kept.
+ const version=Number(/Letter benefits version: (\d+)/.exec(person(R).support)[1]);
+ await participation(R,version,'ineligible',null);
+ done=await importBenefits(only([line()],R),done.import);
+ assert.deepEqual([done.letters,done.letters_kept],[0,1]);page=await open();
+ assert.match(person(R).support,/Letter medical enrollment: Not eligible/);
+ done=await importBenefits(only([line()],S),done.import);page=await open();
+ assert.match(person(R).support,/Letter medical enrollment: Not eligible/);assert.match(person(S).support,/Letter medical enrollment: Confirmed/);
+ // No rate at that price, or another plan year: costs are saved and the letter claims nothing.
+ done=await importBenefits(only([line({employer_monthly:251})],S),done.import);page=await open();
+ assert.match(person(S).support,/Letter medical enrollment: Unknown/);assert.equal(person(S).benefits[0].employer_monthly,251);
+ const before=person(S).support;
+ done=await importBenefits(only([line()],S),done.import,2028);page=await open();
+ assert.equal(person(S).support,before);assert.equal(page.benefits_import.plan_year,2028);
+ await db.exec('reset role');
+ assert.equal(await support(P),letterP,'people outside the file are untouched');
+ assert.equal(await query("select count(*)::int as value from silo_pay_review.people where id in ('"+R+"','"+S+"') and base in (50000,20)"),2,'pay is never changed');
+ await db.exec(`update silo_pay_review.cycles set open=false where id='${C}'`);
+ await as('authenticated',A);await assert.rejects(()=>importBenefits(only([line()],S),done.import),{code:'42501'});
+ console.log('PASS: benefit import gate, refused fields, atomic replace, conflicts, letter fill by price, and hand-made choices kept');
 } finally { await db.close(); }

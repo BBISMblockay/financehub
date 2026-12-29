@@ -10,7 +10,7 @@
 .opr-frame.silo-main { display: block; max-width: 1160px; width: 100%; margin-inline: auto; padding: 18px clamp(12px, 3vw, 28px) 36px; }
 .opr-frame > .bcn-header { border: 1px solid var(--bcn-border-strong); border-radius: var(--bcn-radius); }
 .opr-toolbar { align-items: center; padding-right: 10px; }
-.opr-toolbar #export { margin-left: auto; }
+.opr-toolbar #import-benefits, .opr-toolbar #import-benefits[hidden] + #export { margin-left: auto; }
 .opr-fields { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
 .opr-strip { margin-block: 0 14px; border: 1px solid var(--bcn-border-strong); border-radius: var(--bcn-radius); }
 .opr-card .opr-strip { border: 0; border-bottom: 1px solid var(--bcn-border-strong); margin: 0; border-radius: 0; }
@@ -64,14 +64,11 @@
 /* Keep summary rows on one line. The complete title stays on the person page
    and in the CSV; only the compact table cell can ellipsize. */
 .opr-summary-fields .bcn-field { width: auto; max-width: 100%; min-width: 116px; }
-.opr .bcn-table.opr-roster { table-layout: fixed; min-width: 780px; }
-.opr .bcn-table.opr-roster th:first-child { width: 19%; }
-.opr .bcn-table.opr-roster th:nth-child(2) { width: 21%; }
-.opr .bcn-table.opr-roster th:nth-child(3) { width: 14%; }
-.opr .bcn-table.opr-roster th:nth-child(4) { width: 9%; }
-.opr .bcn-table.opr-roster th:nth-child(5) { width: 11%; }
-.opr .bcn-table.opr-roster th:nth-child(6) { width: 13%; }
-.opr .bcn-table.opr-roster th:last-child { width: 13%; }
+.opr .bcn-table.opr-roster { table-layout: fixed; min-width: 960px; }
+.opr .bcn-table.opr-roster th:first-child { width: 17%; }
+.opr .bcn-table.opr-roster th:nth-child(2) { width: 16%; }
+.opr .bcn-table.opr-roster th:nth-child(3) { width: 11%; }
+.opr .bcn-table.opr-roster th:last-child { width: 15%; }
 .opr .bcn-table.opr-roster td { text-align: left; padding-block: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .opr .bcn-table.opr-roster td.opr-roster-money { text-align: right; }
 .opr-roster-title > span, .opr-roster .opr-name .opr-person-name > span:last-child { display: block; overflow: hidden; text-overflow: ellipsis; }
@@ -175,3 +172,19 @@
 .opr-person-head .opr-person-nav .bcn-btn:disabled {
   color: var(--bcn-band-ink-2); background: transparent; opacity: .7;
 }
+
+/* Employer benefits beside pay. */
+.opr-support-total { grid-column: 1/-1; border-top: 0; padding-top: 0; }
+.opr-support-total h3 { margin: 0 0 8px; font-size: 14px; }
+.opr .bcn-table.opr-total-table th, .opr .bcn-table.opr-total-table td { padding: 6px 8px; text-align: right; font-size: 13px; }
+.opr .bcn-table.opr-total-table tr > :first-child { text-align: left; white-space: normal; }
+.opr .bcn-table.opr-total-table tbody th { font-weight: 400; color: var(--bcn-ink); background: transparent; border-bottom: 1px solid var(--bcn-border); }
+.opr .bcn-table.opr-total-table .opr-total-row > * { font-weight: 700; border-top: 2px solid var(--bcn-border-strong); }
+.opr-import-dialog { width: min(720px,calc(100vw - 28px)); overflow-y: auto; }
+.opr-import-dialog h4 { margin: 14px 0 4px; font-size: 13px; }
+.opr-import-status { min-height: 1.4em; }
+.opr-import-status:empty { display: none; }
+.opr-import-drop { display: grid; place-items: center; gap: 8px; padding: 30px 12px; border: 1px dashed var(--bcn-border-strong); border-radius: var(--bcn-radius); }
+.opr-import-counts { display: flex; flex-wrap: wrap; gap: 8px; }
+.opr .bcn-table.opr-import-table td { width: 50%; text-align: left; }
+.opr-import-table .bcn-field { width: 100%; }
