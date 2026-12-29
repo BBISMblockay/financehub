@@ -2617,6 +2617,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         ? { prompt_prefix_sha256_action: promptPrefixSha, prompt_prefix_parts_action: promptPrefixParts }
         // The hash is of the full model's prefix, which this request may never
         // have sent, so the keep-alive must not take it for a live entry.
+        : steadySection
+        // Rules the keep-alive cannot read (the person's own) sit in this one.
+        ? { prompt_prefix_sha256_canvas: promptPrefixSha, prompt_prefix_parts_canvas: promptPrefixParts }
         : start.quick
         ? { prompt_prefix_sha256_quick: promptPrefixSha, prompt_prefix_parts_quick: promptPrefixParts }
         : { prompt_prefix_sha256: promptPrefixSha, prompt_prefix_parts: promptPrefixParts }),
@@ -3392,6 +3395,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         // silently show the user nothing at all. Nudge for a real answer
         // instead of treating blank as done; naturally bounded by
         // MAX_TOOL_ROUNDS same as any other round.
+        const emptyAt = messages.length;
         pushReplayableTurn(blocks);
         messages.push({
           role: 'user',
@@ -3403,6 +3407,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             ? "That last response came back empty. You had already started an answer above and it was cut off -- continue it from exactly where it stopped, in plain language, using whatever you've already gathered. Do not restart it and do not repeat what you already wrote."
             : "That last response had no text in it. Answer the question now in plain language, using whatever you've already gathered -- don't just stop silently.",
         });
+        for (const turn of messages.slice(emptyAt)) cutOffTurns.add(turn);
         continue;
       }
 

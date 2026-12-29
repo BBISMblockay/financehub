@@ -157,6 +157,8 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
   //   HANDLER_MUTATION=markerlost     the transcript is never cached
   //   HANDLER_MUTATION=quickeverywhere the small model answers where it is off
   //   HANDLER_MUTATION=quickacts      the small model runs a tool that writes
+  //   HANDLER_MUTATION=canvasprefix   a canvas prefix is offered to the keep-alive
+  //   HANDLER_MUTATION=quickempty     the instruction after an empty try outlives the hand-over
   //   HANDLER_MUTATION=quickreview    the small model opens a canvas review
   //   HANDLER_MUTATION=quickweb       the small model may search the web
   //   HANDLER_MUTATION=quickdraft     the full model is told to finish the small one's draft
@@ -175,6 +177,8 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     steadylost: ['const steadySection = keepSteady ? [', 'const steadySection = !keepSteady ? ['],
     quickeverywhere: ['quickModelOn(body?.bank_model, workspaceMeta, bankAllowed(workspaceMeta))', 'true'],
     quickacts: ['if (onQuick && !QUICK_READS.has(use.name)) {', 'if (false) {'],
+    canvasprefix: [': steadySection\n', ': false\n'],
+    quickempty: ['for (const turn of messages.slice(emptyAt)) cutOffTurns.add(turn);', ''],
     quickreview: ['const onlySkill = !onQuick && ', 'const onlySkill = '],
     quickweb: ['quickTools(args[2])', '[...args[2], quickTools([])[0]]'],
     quickdraft: ['.filter((m) => !cutOffTurns.has(m))', ''],
@@ -3619,6 +3623,12 @@ await test('the audit row carries a hash per piece of the cached prefix', async 
     'the hashes are not of what was sent');
 });
 
+await test('a canvas question with rules of its own is not offered to the keep-alive', async () => {
+  const q = await (async () => { installModel([say('ok')]); return ask({ ...BASIC, surface: 'beacon' }, { siloActionsEnabled: true }); })();
+  const ctx = auditRow(q.client).diagnostics.context;
+  assert(!('prompt_prefix_sha256' in ctx) && ctx.prompt_prefix_sha256_canvas, 'five of these would push the ordinary prefix out of its window');
+});
+
 await test('the fingerprint covers the hour-long blocks only', async () => {
   const q = await questionPrefix({});
   eq(cachedPrefixBlocks(q.body.system).length, 2, 'hour-long blocks in the request');
@@ -5146,12 +5156,18 @@ await test('the small model is sent no tool the provider runs itself; the full o
 });
 
 await test('an answer cut off before the hand-over is not left for the full model to finish', async () => {
-  const model = installModel([toolRound(1), { content: [{ type: 'text', text: 'Sales by store were' }], stop_reason: 'max_tokens' }, useTool('hand_over', {}), say('Net sales were $10.')]);
-  const { json } = await ask(BASIC, QUICK);
-  const seen = JSON.stringify(model.sent[3].messages);
-  assert(seen.includes('select 1'), 'the look-up was lost');
-  assert(!seen.includes('Sales by store were') && !seen.includes('Continue directly from where'), 'told to finish a draft nobody has');
-  eq(json.answer, 'Net sales were $10.', 'answer');
+  const cut = { content: [{ type: 'text', text: 'Sales by store were $4 and $6.' }], stop_reason: 'max_tokens' };
+  // Straight after the cut, and after an empty try at carrying on.
+  for (const between of [[], [{ content: [], stop_reason: 'end_turn' }]]) {
+    const model = installModel([toolRound(1), cut, ...between, useTool('hand_over', {}), say('Net sales were $10.')]);
+    const { json } = await ask(BASIC, QUICK);
+    const full = model.sent.at(-1);
+    eq(full.model, 'claude-test', 'who answered');
+    const seen = JSON.stringify(full.messages);
+    assert(seen.includes('select 1'), 'the look-up was lost');
+    assert(!seen.includes('Sales by store were') && !/Continue directly from where|exactly where it stopped/.test(seen), 'told to finish a draft nobody has');
+    eq(json.answer, 'Net sales were $10.', 'answer');
+  }
 });
 
 await test('a canvas review is the full model\'s to open', async () => {
