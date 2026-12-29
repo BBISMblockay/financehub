@@ -33,6 +33,19 @@
       <div class="ws-page connect-ai-page">
         <div class="bcn-status" id="status" role="status" aria-live="polite" hidden></div>
 
+        <section class="ws-card" id="mcp-upgrade" aria-labelledby="mcpUpgradeTitle" hidden style="margin-bottom:16px">
+          <div class="ws-card-head">
+            <div class="ws-title" id="mcpUpgradeTitle">New in connected AI: save live dashboards</div>
+            <div class="ws-sub">Available for older connections · optional upgrade</div>
+          </div>
+          <div class="ws-body">
+            <p>Your current connection still works. Reconnect from your AI app, then optionally approve
+              <strong>Save dashboards in SILO</strong> to keep live reports and dashboards instead of rebuilding them each time.</p>
+            <p class="ws-note">Dashboards start private to you. No existing permissions change unless you approve them.</p>
+            <a class="bcn-btn bcn-btn--primary" id="mcpUpgradeAction" href="#clientRows">Reconnect your AI app</a>
+          </div>
+        </section>
+
         <div class="ca-layout" id="caSetup">
           <div class="ca-main">
             <div class="ws-card">
@@ -132,6 +145,7 @@
     { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   let _co = null, _user = null, _isOwner = false;
+  let _upgradeGrants = [];
   let _names = {};   // client_id -> readable name, from Supabase's own grant list
   let _cos = {};     // company_entity_id -> title
   let _who = {};     // grant id -> approver's name or email
@@ -396,6 +410,43 @@
       : 'Removed. SILO access stopped immediately; the application’s sign-in lapses on its own.',
       'pos', 7000);
     dropCard(g.id);
+    _upgradeGrants = _upgradeGrants.filter(row => row.id !== g.id);
+    renderDashboardUpgrade();
+  }
+
+  function renderDashboardUpgrade() {
+    const banner = el('mcp-upgrade');
+    const action = el('mcpUpgradeAction');
+    const grants = K.dashboardUpgradeGrants(_upgradeGrants, _co?.id, _user?.id, new Date());
+    banner.hidden = !grants.length;
+    // The existing Claude connector settings link is a real destination, not
+    // a fabricated OAuth URL. Reconnect and optional consent occur there.
+    const onlyClaude = grants.length > 0 && grants.every(g => g.app_key === 'claude|claude.ai');
+    action.href = onlyClaude ? 'https://claude.ai/settings/connectors' : '#clientRows';
+    if (onlyClaude) {
+      action.target = '_blank';
+      action.rel = 'noopener noreferrer';
+      action.textContent = 'Open Claude to reconnect';
+    } else {
+      action.removeAttribute('target');
+      action.removeAttribute('rel');
+      action.textContent = 'Reconnect your AI app';
+    }
+  }
+
+  async function loadDashboardUpgrade() {
+    _upgradeGrants = [];
+    renderDashboardUpgrade();
+    if (!_co?.id || !_user?.id) return;
+    try {
+      // Keep this optional release prompt's reads separate from the existing
+      // connection cards: a missing rollout column must not block Connect AI.
+      const { data, error } = await db.from('silo_api_grants')
+        .select('id, client_id, user_id, company_entity_id, scopes, consented_at, expires_at, revoked_at, last_used_at, app_key, slot, generation, writes_paused_at')
+        .eq('user_id', _user.id).eq('company_entity_id', _co.id);
+      if (!error && Array.isArray(data)) _upgradeGrants = data;
+    } catch (_) { /* no notice rather than interrupting an existing connection */ }
+    renderDashboardUpgrade();
   }
 
   async function load() {
@@ -432,7 +483,7 @@
     }
 
     const shown = [...live(mine), ...live(co)];
-    await Promise.all([loadLabels(shown), loadActivity(shown), loadWriteState(shown)]);
+    await Promise.all([loadLabels(shown), loadActivity(shown), loadWriteState(shown), loadDashboardUpgrade()]);
 
     paint('gridMine', 'mineSub', live(mine), {
       empty: 'No applications are connected to your account.', showWho: false,
