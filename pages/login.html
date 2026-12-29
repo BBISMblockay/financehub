@@ -14,6 +14,7 @@
 
   <!-- Config -->
   <script src="./config.js"></script>
+  <script src="/v2/canvas-home.js"></script>
 
   <!-- Two-step login (opt-in; no-op for accounts without it) -->
   <script src="./mfa.js"></script>
@@ -849,7 +850,12 @@
           return;
         }
 
-        const route = next || getRouteFromProfile(profile);
+        // A page they asked for, then their own Default page, then the
+        // workspace's first screen when it starts on the canvas.
+        const canvas = window.SiloCanvasHome;
+        const startsOnCanvas = canvas && result && typeof result === "object" && canvas.on(result.meta)
+          && !isSafeInternalPath((profile.default_page || "").trim());
+        const route = next || (startsOnCanvas ? canvas.HOME : getRouteFromProfile(profile));
         window.location.href = route;
       }
 

@@ -32,6 +32,7 @@
   <script src="suite-nav.js"></script>
   <script src="silo-chrome.js"></script>
   <script src="onboarding-status.js"></script>
+  <script src="canvas-home.js"></script>
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
   <link rel="stylesheet" href="v2-mobile.css" />
 </head>
@@ -329,6 +330,9 @@
       'SILO can walk you through the rest in one conversation, with the real settings, '
       + 'connection and invite controls beside it. This page stays here as the status view, '
       + 'and nothing is ticked off that has not been verified.';
+    if (window.SiloCanvasHome && window.SiloCanvasHome.on(entityMeta.value?.meta)) {
+      document.getElementById('guidedLink').href = window.SiloCanvasHome.SETUP;
+    }
     document.getElementById('guidedCard').hidden = false;
   })();
 

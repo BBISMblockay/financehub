@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="silo-brand.css" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="../pages/config.js"></script>
+  <script src="canvas-home.js"></script>
   <style>
     .picker-wrap {
       min-height: 100vh;
@@ -146,7 +147,12 @@
         if (raw.startsWith('/pages/login') || raw.startsWith('/v2/company-picker')) return null;
         return raw;
       }
-      const DEST = safeNext() || '/v2/finance.html';
+      const NEXT = safeNext();
+      const DEST = NEXT || '/v2/finance.html';
+      // A page they were already heading for wins; otherwise the workspace's
+      // own first screen.
+      const destFor = (c) => NEXT || (window.SiloCanvasHome && window.SiloCanvasHome.on(c.meta)
+        ? window.SiloCanvasHome.HOME : DEST);
 
       let companies = [];
       try {
@@ -226,7 +232,7 @@
               localStorage.setItem('silo:company:switched', String(Date.now()));
             } catch (_) { /* private-mode/blocked storage: the visibilitychange
               fallback in silo-chrome.js still catches this on next focus */ }
-            window.location.href = DEST;
+            window.location.href = destFor(co);
           } catch (e) {
             showErr('Could not set company: ' + e.message);
             btn.disabled = false;

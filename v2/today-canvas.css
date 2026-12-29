@@ -1346,3 +1346,18 @@ a.tc-src-name { color: var(--bcn-accent); margin-inline-start: 24px; }
   .tc-act-word { display: none; }
   .tc-preview-beacon .tc-focus .tc-acts .tc-act:not(:disabled) { min-width: 44px; justify-content: center; }
 }
+
+/* Guided setup, held in the canvas: the conversation scrolls, its replies stay
+   in reach, and what is left leads the home until it is done. */
+.tc-preview-beacon .tc-focus > .tc-setup { display: flex; flex-direction: column; gap: 8px; box-sizing: border-box; width: min(100%, 76rem); min-height: 0; margin-inline: auto; padding: 4px 0 12px; }
+.tc-setup:focus { outline: none; }
+.tc-setup > .tc-back { align-self: flex-start; }
+.tc-setup-body { display: flex; flex-direction: column; min-height: 0; }
+.tc-setup .onb-wrap { padding: 0; }
+.tc-setup .ac-log { max-height: 60vh; }
+.tc-preview-beacon .tc-setup-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px; margin: 0 0 14px; padding: 8px 14px; box-sizing: border-box; border: 1px solid var(--bcn-accent); border-radius: var(--bcn-radius-sm); background: color-mix(in srgb, var(--bcn-accent) 6%, var(--bcn-surface)); color: var(--bcn-ink); font: 600 14px var(--bcn-font); text-align: left; cursor: pointer; }
+.tc-preview-beacon .tc-setup-row[hidden] { display: none; }
+.tc-setup-row .bcn-mono { font-size: 12px; font-weight: 500; color: var(--bcn-ink-3); }
+.tc-setup-arrow { margin-left: auto; color: var(--bcn-accent); }
+.tc-preview-beacon .tc-setup-row:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 2px; }
+@media (max-width: 1040px) { .tc-setup .ac-log { max-height: none; } }
