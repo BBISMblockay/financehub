@@ -1,0 +1,20 @@
+/* My items, the tracker's "Tell me when" and its new rows (canvas-items.mjs). */
+.ci-home[hidden] { display: none; }
+.ci-home { margin: 0 0 16px; }
+.ci-page { display: grid; gap: 16px; align-items: start; }
+.ci-lists { display: grid; gap: 12px; min-width: 0; }
+.ci-lists .tc-onyou { margin: 0; padding-bottom: 12px; }
+.ci-page .tc-onyou-list li.is-open { box-shadow: inset 3px 0 0 var(--bcn-accent); padding-left: 12px; }
+.tc-onyou-acts .bcn-pill { align-self: center; }
+.ci-side { padding: 14px 16px 16px; display: grid; gap: 12px; min-width: 0; }
+.ci-side-head { display: flex; gap: 8px; align-items: start; justify-content: space-between; }
+.ci-side-head h3 { margin: 0; font-size: 17px; line-height: 1.3; overflow-wrap: anywhere; }
+.ci-rec:empty { display: none; }
+.ci-when { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin: 4px 0 10px; font-size: 13px; }
+.ci-when label { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-weight: 600; }
+.ci-when select { width: auto; max-width: 100%; }
+.ci-new { margin-left: 8px; }
+.ci-run { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+@media (min-width: 1000px) { .ci-page.is-open { grid-template-columns: minmax(0, 1fr) minmax(340px, 44%); } }
+@media (max-width: 999px) { .ci-page.is-open .ci-side { order: -1; } }
+@media (max-width: 760px) { .ci-page .bcn-btn, .ci-home .bcn-btn, .ci-when select { min-height: 40px; } }

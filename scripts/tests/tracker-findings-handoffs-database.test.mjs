@@ -1,0 +1,295 @@
+// 20261229190000 on real PostgreSQL (PGlite), applied twice: a tracker's rows
+// and their notice are one save and a row is told once; a task with a record
+// goes only to someone who can open it, tells both people the right thing, and
+// is private to them.
+//
+// Mutations (FINDINGS_DB_MUTATION=<name>; CI requires each to FAIL): see MUTS.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
+
+const MUT = process.env.FINDINGS_DB_MUTATION || '';
+export const MUTS = {
+  toldagain: ['     where not exists (select 1 from public.silo_build_told t where t.build_id = p_build and t.row_key = f.k)\n', ''],
+  oldrows: ["       and not exists (select 1 from before b where b.k = x.r ->> '_key' and not (v_col is not null and b.due))\n", ''],
+  stillwaiting: ["not x.r ? '_due' and ", ''],
+  filledlater: [' and not (v_col is not null and b.due)', ''],
+  noswitch: ['  if not v_tell then return true; end if;\n', ''],
+  staleversion: ['(p_rows is not null and v_was.version <> p_version)', 'false'],
+  stuckagain: ["p_outcome = 'failed' and v_was.stuck_since is null", "p_outcome = 'failed'"],
+  stuckforever: ["then null when p_outcome = 'failed'", "then stuck_since when p_outcome = 'failed'"],
+  neverheard: ["  if v_rule ->> 'when' = 'never' then return true; end if;\n", ''],
+  toldanyone: ['b.id = build_id and b.created_by = (select auth.uid())', 'b.id = build_id'],
+  anyrecipient: ['     and public.silo_person_can_open(public.active_company_id(), p_to, p_type, p_key)\n', ''],
+  noguard: ["    raise exception 'That person cannot open this record. Sending it does not give access.' using errcode = '22023';", '    null;'],
+  senderblind: ["       or not public.silo_person_can_open(new.company_entity_id, auth.uid(), new.record_type, new.record_key)) then", '       ) then'],
+  recordmoves: ["      raise exception 'The record on a task does not change.' using errcode = '22023';", '      null;'],
+  assignblind: ["  if p_to is not null and not public.silo_handoff_can_open(p_to, 'bill', p_id::text) then", '  if false then'],
+  notprivate: ["p_due, true, auth.uid(), p_type", "p_due, false, auth.uid(), p_type"],
+  blindupdate: ["create policy launch_tasks_active_update on public.launch_tasks for update\n  using (company_entity_id = (select public.active_company_id())\n         and (not is_private or assigned_to_user_id = (select auth.uid()) or created_by = (select auth.uid())))", 'create policy launch_tasks_active_update on public.launch_tasks for update\n  using (company_entity_id = (select public.active_company_id()))'],
+  stalechange: [' or v_t.assigned_to_user_id is distinct from p_reviewed_to', ''],
+  strangerchange: ['\n     and (t.created_by = v_me or t.assigned_to_user_id = v_me) for update', ' for update'],
+  oldnotice: ["update public.silo_notifications n set resolved_at = now()", 'update public.silo_notifications n set resolved_at = null'],
+  quietdone: ['       where new.created_by <> auth.uid() on conflict do nothing;', '       where false;'],
+  twicesent: ['  on conflict (id) do nothing returning id into v_id;', '  returning id into v_id;'],
+  otherco: ['where r.company_entity_id = p_company and r.id::text = p_key', 'where r.id::text = p_key'],
+  gone: ['m.user_id = p_user and p.is_active = true', 'm.user_id = p_user'],
+};
+if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
+let sql = await readFile(new URL('../../supabase/migrations/20261229190000_tracker_findings_and_handoffs.sql', import.meta.url), 'utf8');
+if (MUT) {
+  if (!sql.includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
+  sql = sql.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
+}
+
+const A = '11111111-1111-4111-8111-111111111111', B = '22222222-2222-4222-8222-222222222222';
+const id = (n) => 'aaaaaaaa-0000-4000-8000-00000000000' + n;
+const DANA = id(1), SAM = id(2), LEE = id(3), OUT = id(4), GONE = id(5);
+const BILL = 'dddddddd-0000-4000-8000-000000000001', BILLB = 'dddddddd-0000-4000-8000-000000000002', PO = 'dddddddd-0000-4000-8000-000000000003';
+const BUILD = 'cccccccc-0000-4000-8000-000000000001';
+const T = (n) => 'eeeeeeee-0000-4000-8000-00000000000' + n;
+const db = new PGlite();
+const as = async (uid) => {
+  await db.exec('reset role;');
+  await db.query("select set_config('test.uid', $1, false), set_config('test.company', $2, false)", [uid || '', uid === OUT ? B : A]);
+  await db.exec(uid ? 'set role authenticated;' : 'set role service_role;');
+};
+const owner = async (q, p = []) => { await db.exec('reset role;'); await db.query("select set_config('test.uid', '', false)"); return (await db.query(q, p)).rows; };
+const rows = async (q, p = []) => (await db.query(q, p)).rows;
+const fails = async (q, p = []) => { try { await db.query(q, p); return ''; } catch (e) { return String(e.message || e); } };
+
+await db.exec(`
+create role anon; create role authenticated; create role service_role bypassrls;
+create schema auth; grant usage on schema auth, public to anon, authenticated, service_role;
+create schema supabase_migrations; create table supabase_migrations.schema_migrations (version text primary key, name text);
+create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
+create function public.active_company_id() returns uuid language sql stable as $$ select nullif(current_setting('test.company', true), '')::uuid $$;
+create function public.silo_operation_on_for_me(p text) returns boolean language sql stable as $$ select true $$;
+create function public.attach_stamp_company_entity_id_triggers() returns void language sql as $$ select $$;
+create table public.entities (id uuid primary key, meta jsonb default '{}');
+insert into public.entities values ('${A}', '{"tracker_notices":"on","handoffs":"on"}'), ('${B}', '{}');
+create type public.role_kind as enum ('admin', 'member');
+create table public.profiles (id uuid primary key, name text, department text, is_active boolean default true);
+insert into public.profiles values ('${DANA}', 'Dana Reyes', null, true), ('${SAM}', 'Sam Ortiz', 'finance', true), ('${LEE}', 'Lee Park', 'design', true), ('${OUT}', 'Outsider', 'finance', true), ('${GONE}', 'Gone', 'finance', false);
+create table public.entity_memberships (entity_id uuid, user_id uuid, role text);
+insert into public.entity_memberships values ('${A}', '${DANA}', 'admin'), ('${A}', '${SAM}', 'member'), ('${A}', '${LEE}', 'member'), ('${A}', '${GONE}', 'admin'), ('${B}', '${OUT}', 'admin');
+create function public.is_admin_user() returns boolean language sql stable security definer as $$ select exists (select 1 from public.entity_memberships m where m.user_id = auth.uid() and m.entity_id = public.active_company_id() and m.role = 'admin') $$;
+create function public.current_user_can_manage_payment_requests() returns boolean language sql stable security definer as $$ select public.is_admin_user() or exists (select 1 from public.profiles p where p.id = auth.uid() and p.department = 'finance') $$;
+create table public.payment_requests (id uuid primary key, company_entity_id uuid, vendor_name text, vendor_name_manual text, invoice_number text, amount_due numeric, due_date date, workflow_status text default 'new', completed boolean default false,
+  assigned_to uuid, created_by uuid, updated_by uuid, updated_at timestamptz default clock_timestamp(), imported_at timestamptz, legacy_request_id text);
+insert into public.payment_requests (id, company_entity_id, vendor_name, invoice_number, amount_due, created_by) values ('${BILL}', '${A}', 'Harbor Mill', 'INV-1', 18420, '${DANA}'), ('${BILLB}', '${B}', 'Other Co', 'INV-1', 5, '${OUT}');
+create table public.payment_request_activity (id uuid primary key default gen_random_uuid(), company_entity_id uuid, payment_request_id uuid, activity_type text, field_name text, old_value text, new_value text, message text, created_by uuid, created_at timestamptz default clock_timestamp());
+create table public.po_status_options (company_entity_id uuid, name text, is_open boolean);
+insert into public.po_status_options values ('${A}', 'Confirmed', true);
+create table public.po_headers (id uuid primary key, company_entity_id uuid, po_name text, status text, expected_arrival_date date, created_by uuid, assigned_to uuid, assigned_by uuid, assigned_at timestamptz, updated_at timestamptz default clock_timestamp());
+insert into public.po_headers (id, company_entity_id, po_name, status, created_by) values ('${PO}', '${A}', 'PO-1187', 'Confirmed', '${DANA}');
+create table public.products_master (company_entity_id uuid, product_title text);
+create table public.launch_calendar (company_entity_id uuid, title text);
+create table public.launch_tasks (id uuid primary key default gen_random_uuid(), created_at timestamptz default clock_timestamp(), updated_at timestamptz default clock_timestamp(), task_title text, status text, due_date date, completed_at timestamptz, completed_by uuid, notes text,
+  assigned_to_user_id uuid, company_entity_id uuid, is_private boolean not null default false, created_by uuid);
+create function public.touch() returns trigger language plpgsql as $$ begin new.updated_at := clock_timestamp(); return new; end $$;
+create trigger touch before update on public.launch_tasks for each row execute function public.touch();
+create trigger touch before update on public.payment_requests for each row execute function public.touch();
+create table public.silo_builds (id uuid primary key, company_entity_id uuid, created_by uuid, title text, spec jsonb, rows jsonb, schedule jsonb, version integer default 1, last_run_at timestamptz, last_run_outcome text, last_run_note text, last_run_added integer);
+create function public.bump() returns trigger language plpgsql as $$ begin if (new.title, new.spec, new.rows) is distinct from (old.title, old.spec, old.rows) then new.version := old.version + 1; end if; return new; end $$;
+create trigger bump before update on public.silo_builds for each row execute function public.bump();
+create table public.silo_notifications (id uuid primary key default gen_random_uuid(), company_entity_id uuid, kind text, source_table text, source_id uuid, title text, url text, severity text default 'info', target_user_id uuid, department text, actor_user_id uuid, event_key text, created_at timestamptz default now(), resolved_at timestamptz);
+create unique index silo_notifications_event_uq on public.silo_notifications (company_entity_id, kind, coalesce(source_id, '00000000-0000-0000-0000-000000000000'), coalesce(target_user_id, '00000000-0000-0000-0000-000000000000'), coalesce(event_key, ''));
+create table public.silo_notification_reads (notification_id uuid, user_id uuid, read_at timestamptz default now(), primary key (notification_id, user_id));
+create view public.silo_notifications_v with (security_invoker = true) as select n.id, n.company_entity_id, n.kind, split_part(n.kind, '.', 1) as kind_prefix, n.source_table, n.source_id, n.title, n.url, n.severity, n.target_user_id, n.department, n.created_at,
+  coalesce(n.target_user_id = auth.uid(), false) as is_mine, r.notification_id is not null as is_read, r.read_at from public.silo_notifications n left join public.silo_notification_reads r on r.notification_id = n.id and r.user_id = auth.uid();
+create function public.silo_notify(p_company uuid, p_kind text, p_title text, p_url text default null, p_source_table text default null, p_source_id uuid default null, p_target_user uuid default null, p_severity text default 'info', p_actor uuid default null, p_event_key text default null)
+returns uuid language plpgsql security definer as $$ begin
+  if p_target_user is not null and p_target_user = coalesce(p_actor, auth.uid()) then return null; end if;
+  insert into public.silo_notifications (company_entity_id, kind, title, url, source_table, source_id, target_user_id, severity, actor_user_id, event_key, department)
+  values (p_company, p_kind, p_title, p_url, p_source_table, p_source_id, p_target_user, p_severity, coalesce(p_actor, auth.uid()), p_event_key, case when p_target_user is null then 'finance' end) on conflict do nothing; return null; end $$;
+alter table public.payment_requests enable row level security;
+create policy s on public.payment_requests for select using (company_entity_id = public.active_company_id() and (created_by = auth.uid() or public.current_user_can_manage_payment_requests()));
+create policy u on public.payment_requests for update using (company_entity_id = public.active_company_id() and public.current_user_can_manage_payment_requests());
+alter table public.po_headers enable row level security;
+create policy s on public.po_headers for all using (company_entity_id = public.active_company_id() and (created_by = auth.uid() or public.is_admin_user()));
+alter table public.launch_tasks enable row level security;
+create policy launch_tasks_active_select on public.launch_tasks for select using (company_entity_id = public.active_company_id() and (not is_private or assigned_to_user_id = auth.uid() or created_by = auth.uid()));
+create policy launch_tasks_active_insert on public.launch_tasks for insert with check (company_entity_id = public.active_company_id());
+create policy launch_tasks_active_update on public.launch_tasks for update using (company_entity_id = public.active_company_id());
+create policy launch_tasks_active_delete on public.launch_tasks for delete using (company_entity_id = public.active_company_id());
+alter table public.silo_notifications enable row level security;
+create policy s on public.silo_notifications for select using (company_entity_id = public.active_company_id() and target_user_id = auth.uid());
+alter table public.silo_builds enable row level security;
+create policy s on public.silo_builds for all using (company_entity_id = public.active_company_id() and created_by = auth.uid());
+grant select, insert, update, delete on public.launch_tasks to authenticated;
+grant select, update on public.payment_requests, public.po_headers to authenticated;
+grant select, insert on public.payment_request_activity to authenticated;
+grant select on public.entities, public.profiles, public.entity_memberships, public.po_status_options, public.silo_notifications, public.silo_notifications_v, public.silo_notification_reads, public.silo_builds to authenticated;
+`);
+await db.exec(sql);
+await db.exec(`create trigger zz_notify_launch_task after insert or update on public.launch_tasks for each row execute function public.tg_notify_launch_task();
+create trigger zz_notify_payment_request after insert or update on public.payment_requests for each row execute function public.tg_notify_payment_request();`);
+await db.exec('reset role;'); await db.exec(sql);
+
+/* ---------------------------------------------------------- what it found */
+const SPEC = { sources: [{ id: 'C1', kind: 'app' }], blocks: [{ type: 'grid', source: 'C1', columns: [{ name: 'Subject', type: 'text' }, { name: 'Action Item', type: 'text', fill: 'what it asks' }] }] };
+const row = (k, action, due) => ({ _key: k, Subject: 'Mail ' + k, 'Action Item': action, ...(due ? { _due: { n: 0 } } : {}) });
+await owner('insert into public.silo_builds (id, company_entity_id, created_by, title, spec, rows) values ($1, $2, $3, $4, $5, $6)', [BUILD, A, DANA, 'Vendor emails', SPEC, JSON.stringify([row('old', 'Was here before')])]);
+const run = async (list, { outcome = 'ok', note = 'n', version } = {}) => {
+  const v = version ?? (await owner('select version from public.silo_builds where id = $1', [BUILD]))[0].version;
+  await as(null);
+  const r = await rows('select public.silo_build_store_run_v2($1, $2, $3, $4, $5, $6) as ok', [BUILD, v, list && JSON.stringify(list), outcome, note, 1]);
+  return r[0].ok;
+};
+const told = async (kind = 'tracker.found') => owner('select id, title, detail, url, target_user_id, resolved_at from public.silo_notifications where kind = $1 and source_id = $2 order by created_at, title', [kind, BUILD]);
+const clear = () => owner('delete from public.silo_notifications');
+
+let grid = [row('old', 'Was here before'), row('a', 'Approve INV-20418'), row('b', 'Reply about 1042'), row('c', ''), row('d', 'half read', true)];
+assert.equal(await run(grid), true);
+let got = await told();
+assert.equal(got.length, 1, 'one notice a run');
+assert.equal(got[0].title, 'Vendor emails: 2 need you');
+assert.equal(got[0].detail, 'Approve INV-20418, and 1 more');
+assert.equal(got[0].target_user_id, DANA);
+assert.equal(got[0].url, `/v2/today.html?canvas=beacon&build=${BUILD}&notice=${got[0].id}`);
+await as(DANA);
+assert.deepEqual((await rows('select row_key from public.silo_build_told where notification_id = $1 order by 1', [got[0].id])).map((r) => r.row_key), ['a', 'b'], 'its owner sees which rows');
+await as(SAM);
+assert.equal((await rows('select * from public.silo_build_told')).length, 0, 'nobody else does');
+assert.equal((await rows('select * from public.silo_notifications')).length, 0);
+
+assert.equal(await run(grid), true);
+assert.equal((await told()).length, 1, 'a repeat tells nothing');
+await run(grid.filter((r) => r._key !== 'a')); await run(grid);
+assert.equal((await told()).length, 1, 'a row that went and came back tells nothing');
+grid = grid.map((r) => (r._key === 'd' ? row('d', 'Send the form') : r));
+await run(grid);
+assert.equal((await told()).length, 2, 'filled in on this run is told on this run');
+assert.ok((await told()).some((n) => n.title === 'Vendor emails: 1 needs you' && n.detail === 'Send the form'));
+assert.equal(await run([...grid, row('late', 'x')], { version: 1 }), false, 'a run over an edit saved meanwhile stores nothing');
+assert.equal((await told()).length, 2, 'and tells nothing');
+
+await as(DANA);
+assert.equal(await fails("update public.silo_builds set notify = '{\"when\":\"never\"}' where id = $1", [BUILD]), '');
+assert.match(await fails("update public.silo_builds set notify = '{\"when\":\"sometimes\"}' where id = $1", [BUILD]), /notify_check/);
+assert.match(await fails("update public.silo_builds set notify = '{}' where id = $1", [BUILD]), /notify_check/);
+assert.match(await fails("update public.silo_builds set last_ok_added = 5 where id = $1", [BUILD]), /permission denied/);
+grid = [...grid, row('e', 'Quiet one')]; await run(grid);
+assert.equal((await told()).length, 2, 'never means never');
+await owner("update public.silo_builds set notify = '{\"when\":\"any\"}' where id = $1", [BUILD]);
+grid = [...grid, row('f', '')]; await run(grid);
+assert.ok((await told()).some((n) => n.title === 'Vendor emails: 1 new' && n.detail === 'Mail f'), 'any new row, by its first words');
+const rule = async (notify, spec = SPEC) => (await owner('select public.silo_build_notice_rule($1, $2) as r', [spec, notify]))[0].r;
+assert.deepEqual(await rule(null), { when: 'value', column: 'Action Item' });
+assert.deepEqual(await rule({ when: 'value', column: 'Subject' }), { when: 'value', column: 'Subject' });
+assert.deepEqual(await rule({ when: 'value', column: 'Gone' }), { when: 'value', column: 'Action Item' }, 'a column that is gone falls back');
+assert.deepEqual(await rule(null, { blocks: [{ type: 'grid', source: 'R1', columns: [{ name: 'X' }] }] }), { when: 'any' });
+assert.deepEqual(await rule(null, {}), { when: 'any' });
+
+// A run that stops working is told once, and that is over when it works.
+await run(null, { outcome: 'failed', note: 'Gmail needs signing in again.' });
+await run(null, { outcome: 'skipped', note: 's' });
+await run(null, { outcome: 'failed', note: 'Gmail needs signing in again.' });
+got = await told('tracker.stuck');
+assert.equal(got.length, 1, 'told once until it works');
+assert.equal(got[0].title, 'Vendor emails did not finish'); assert.equal(got[0].detail, 'Gmail needs signing in again.');
+let b = (await owner('select * from public.silo_builds where id = $1', [BUILD]))[0];
+assert.ok(b.stuck_since && b.last_ok_at < b.stuck_since || b.stuck_since); assert.equal(b.last_ok_added, 1);
+await run(grid);
+assert.ok((await told('tracker.stuck'))[0].resolved_at, 'over once it works');
+assert.equal((await owner('select stuck_since from public.silo_builds where id = $1', [BUILD]))[0].stuck_since, null);
+await run(null, { outcome: 'failed' });
+assert.equal((await told('tracker.stuck')).length, 2, 'and told again the next time');
+await clear();
+await owner(`update public.entities set meta = meta - 'tracker_notices' where id = '${A}'`);
+grid = [...grid, row('g', 'Nobody hears')]; await run(grid); await run(null, { outcome: 'failed' });
+assert.equal((await owner('select 1 from public.silo_notifications')).length, 0, 'off is silent');
+assert.equal((await owner('select rows from public.silo_builds where id = $1', [BUILD]))[0].rows.length, grid.length, 'and still stores');
+await as(DANA);
+assert.match(await fails('select public.silo_build_store_run_v2($1, 1, null, $2, $3, 0)', [BUILD, 'ok', '']), /permission denied/);
+
+/* -------------------------------------------------------------- handoffs */
+const send = (n, to, type = 'bill', key = BILL) => fails('select public.silo_handoff_send($1, $2, $3, $4, $5, $6, $7)', [T(n), to, 'Confirm the quantity', '2027-01-01', type, key, 'Harbor Mill · INV-1']);
+const change = (n, action, was, to = null) => fails('select public.silo_handoff_change($1, $2, $3, $4)', [T(n), action, was, to]);
+const bell = async (u) => { await as(u); return rows('select kind, title, detail, url from public.silo_notifications_v order by created_at desc, title'); };
+const items = async (u) => { await as(u); return rows('select * from public.silo_my_items()'); };
+
+await as(DANA);
+assert.deepEqual((await rows('select public.silo_handoff_can_open($1, $2, $3) a, public.silo_handoff_can_open($4, $2, $3) b, public.silo_handoff_can_open($5, $2, $3) c, public.silo_handoff_can_open($1, $2, $6) d', [SAM, 'bill', BILL, LEE, GONE, BILLB]))[0],
+  { a: true, b: false, c: false, d: false });
+assert.match(await send(1, LEE), /cannot open this record/);
+assert.match(await send(1, GONE), /cannot open this record/);
+assert.match(await send(1, OUT), /cannot open this record/);
+assert.match(await send(1, SAM, 'bill', BILLB), /cannot open this record/, 'nor another company\'s bill');
+assert.match(await send(1, DANA), /Choose a teammate/);
+assert.match(await send(1, SAM, 'secret', 'x'), /cannot open this record/, 'a type it does not know is refused');
+assert.equal((await owner('select 1 from public.launch_tasks')).length, 0, 'nothing refused was written');
+await as(DANA);
+assert.equal(await send(1, SAM), '');
+assert.equal(await send(1, SAM), '', 'the same press twice');
+assert.equal((await owner('select 1 from public.launch_tasks')).length, 1, 'is one task');
+got = await bell(SAM);
+assert.deepEqual(got, [{ kind: 'task.assigned', title: 'Dana Reyes needs you: Confirm the quantity', detail: 'Harbor Mill · INV-1 · due Jan 1', url: '/v2/today.html?canvas=beacon&item=' + T(1) }]);
+got = await items(SAM);
+assert.equal(got.length, 1); assert.equal(got[0].side, 'mine'); assert.equal(got[0].who, 'Dana Reyes'); assert.equal(got[0].record_key, BILL); assert.equal(got[0].state, 'open');
+got = await items(DANA);
+assert.equal(got.length, 1); assert.equal(got[0].side, 'sent'); assert.equal(got[0].who, 'Sam Ortiz');
+assert.equal((await items(LEE)).length, 0);
+await as(LEE);
+assert.equal((await rows('select 1 from public.launch_tasks')).length, 0, 'private to the two');
+await db.query("update public.launch_tasks set task_title = 'x'"); await db.query("delete from public.launch_tasks");
+assert.equal((await owner("select 1 from public.launch_tasks where task_title = 'Confirm the quantity'")).length, 1, 'and untouched by a third, even blind');
+await as(LEE); assert.match(await change(1, 'done', SAM), /not yours/);
+// Straight at the table is no way round.
+await as(DANA);
+assert.match(await fails('update public.launch_tasks set assigned_to_user_id = $2 where id = $1', [T(1), LEE]), /cannot open this record/);
+assert.match(await fails("update public.launch_tasks set record_key = 'z' where id = $1", [T(1)]), /does not change/);
+await as(LEE);
+assert.match(await fails("insert into public.launch_tasks (company_entity_id, task_title, status, assigned_to_user_id, created_by, record_type, record_key) values ($1, 't', 'open', $2, $3, 'bill', $4)", [A, SAM, LEE, BILL]), /You cannot open this record/);
+// Given on, stale, taken back, done.
+await owner('update public.entity_memberships set role = $1 where user_id = $2', ['admin', LEE]);
+await as(SAM);
+assert.equal(await change(1, 'give', SAM, LEE), '');
+assert.equal((await bell(SAM)).length, 0, 'the old notice is over');
+assert.equal((await bell(LEE))[0].title, 'Sam Ortiz needs you: Confirm the quantity');
+assert.equal((await items(SAM)).length, 0);
+await as(DANA);
+assert.match(await change(1, 'back', SAM), /changed since/, 'against who had it when the person looked');
+assert.match(await change(1, 'done', LEE), /Only the person who has it/);
+await as(LEE); assert.match(await change(1, 'back', LEE), /Only the person who sent it/);
+await as(DANA); assert.equal(await change(1, 'back', LEE), '');
+assert.equal((await bell(LEE)).length, 0);
+assert.equal((await items(DANA))[0].state, 'back'); assert.equal((await items(LEE)).length, 0);
+await as(DANA); assert.equal(await change(1, 'give', DANA, SAM), '');
+await as(SAM); assert.equal(await change(1, 'done', SAM), '');
+assert.equal((await bell(SAM)).length, 0);
+got = await bell(DANA);
+assert.equal(got.length, 1); assert.equal(got[0].title, 'Sam Ortiz finished: Confirm the quantity');
+assert.equal((await items(DANA))[0].state, 'done');
+assert.equal((await owner('select 1 from public.launch_tasks')).length, 1, 'one task throughout');
+assert.equal((await owner('select workflow_status, assigned_to from public.payment_requests where id = $1', [BILL]))[0].workflow_status, 'new', 'done is not approved');
+
+/* ------------------------------------------------------- bills and orders */
+await clear(); await owner('update public.entity_memberships set role = $1 where user_id = $2', ['member', LEE]);
+await as(DANA);
+assert.match(await fails('select public.beacon_assign_bill($1, null, $2)', [BILL, LEE]), /cannot open this bill/);
+assert.equal(await fails('select public.beacon_assign_bill($1, null, $2)', [BILL, SAM]), '');
+assert.equal((await bell(SAM))[0].title, 'Dana Reyes gave you Harbor Mill · $18,420.00');
+assert.equal((await items(DANA)).filter((x) => x.kind === 'bill' && x.side === 'sent' && x.who === 'Sam Ortiz').length, 1);
+await as(DANA); assert.equal(await fails('select public.beacon_assign_bill($1, $2, null)', [BILL, SAM]), '');
+assert.equal((await bell(SAM)).length, 0, 'taken off it, the notice is over');
+await owner('update public.entity_memberships set role = $1 where user_id = $2', ['admin', SAM]);
+await as(DANA); await db.query('update public.po_headers set assigned_to = $2, assigned_by = $3, assigned_at = now() where id = $1', [PO, SAM, DANA]);
+got = await bell(SAM);
+assert.equal(got[0].title, 'Dana Reyes gave you PO-1187'); assert.equal(got[0].url, '/v2/today.html?canvas=beacon&item=' + PO);
+assert.equal((await items(SAM)).filter((x) => x.kind === 'po' && x.side === 'mine').length, 1);
+
+// Off: tasks and bills say what they always said, and nothing new opens.
+await owner(`update public.entities set meta = '{}' where id = '${A}'`); await clear();
+await as(DANA);
+assert.match(await send(2, SAM), /not on in this workspace/); assert.equal((await items(DANA)).length, 0);
+await as(DANA); await db.query("insert into public.launch_tasks (company_entity_id, task_title, status, assigned_to_user_id, created_by) values ($1, 'Plain', 'open', $2, $3)", [A, SAM, DANA]);
+assert.equal((await bell(SAM))[0].title, 'Task “Plain” was assigned to you');
+await as(DANA); await db.query('update public.po_headers set assigned_to = null where id = $1', [PO]); await db.query('update public.po_headers set assigned_to = $2 where id = $1', [PO, SAM]);
+assert.equal((await bell(SAM)).length, 1, 'no PO notice while off');
+await db.exec('reset role; set role anon;');
+for (const f of ['silo_my_items()', "silo_handoff_can_open(null, 'bill', 'x')", "silo_handoff_change(null, 'done', null, null)", 'silo_handoffs_on()']) assert.match(await fails('select * from public.' + f), /permission denied/);
+await as(DANA);
+for (const f of [`silo_person_can_open('${A}', '${SAM}', 'bill', 'x')`, `silo_company_switch('${A}', 'handoffs')`, `silo_notice_over('${A}', 'launch_tasks', '${T(1)}', 'x', '${SAM}')`]) assert.match(await fails('select public.' + f), /permission denied/);
+console.log('PASS tracker findings and handoffs database');

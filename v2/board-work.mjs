@@ -354,7 +354,7 @@ export function createWork(o) {
     note_payment_request: () => bill && ['Add a note…', () => note(ctx, bill)],
     assign_bill: () => bill && ['Give to…', () => give(ctx, bill, 'beacon_assign_bill')],
     assign_po: () => po && ['Give to…', () => give(ctx, po, 'beacon_assign_po')],
-    create_silo_task: () => ['Create a task…', () => task(ctx, bill)],
+    create_silo_task: () => [o.handoffs && o.handoffs() ? 'Hand to a teammate…' : 'Create a task…', () => (o.handoffs && o.handoffs() ? hand(ctx) : task(ctx, bill))],
     receive_shipment: () => po && ['Receive…', () => receive(ctx, po)],
   });
 
@@ -854,10 +854,39 @@ export function createWork(o) {
   const about = (type, name, bill) => labelOf(type) + ': ' + (bill ? [bill.vendor_name, bill.invoice_number].filter(Boolean).join(' ') || name : name);
   /** Tasks made about this record and still open, each with a way to finish it:
    *  what they were for may be what was just done. */
+  /** One task that carries this record, to someone who can open it. The words
+   *  are the person's own: nothing from an email goes along. */
+  async function hand(ctx) {
+    const s = await personPicker(ctx, '', 'Choose a teammate');
+    if (!s) return;
+    const H = o.handoffs(), id = crypto.randomUUID();
+    const why = needs.find((n) => n.at.type === ctx.rec.type && n.at.key === ctx.rec.key && n.action && !n.hint);
+    ctx.at.hint = null;
+    const what = field('input', why ? why.headline.replace(/\.$/, '') : '', { maxLength: 200 }), due = field('input', '', { type: 'date' });
+    const no = document.createElement('p'); no.className = 'tc-row-moved'; no.hidden = true; no.setAttribute('role', 'alert');
+    let may = false;
+    review(ctx, { title: 'Hand this to a teammate', go: 'Send',
+      fields: [{ label: 'Who', control: s, ready: () => may }, { label: 'What you need', control: what, wide: true, ready: (v) => !!v.trim() }, { label: 'Due', control: due }],
+      save: async () => {
+        const who = s.selectedOptions[0].text;
+        if (s.value === o.userId) {
+          await allowed('create_silo_task');
+          const r = await o.db.from('launch_tasks').insert({ company_entity_id: o.companyId, task_title: what.value.trim(), status: 'open', assigned_to_user_id: o.userId, due_date: due.value || null,
+            created_by: o.userId, record_type: ctx.rec.type, record_key: ctx.rec.key, record_label: ctx.rec.name });
+          if (r.error) throw Error('The task was not created. ' + r.error.message);
+          ctx.at.who = 'you'; return 'Task created for you';
+        }
+        await rpc('silo_handoff_send', { p_id: id, p_to: s.value, p_ask: what.value.trim(), p_due: due.value || null, p_type: ctx.rec.type, p_key: ctx.rec.key, p_label: ctx.rec.name });
+        ctx.at.who = who; H.load(); return 'Sent to ' + who;
+      } });
+    s.closest('.tc-review-body, form, .tc-row-review').after(no);
+    await H.watchWho(s, ctx.rec, no, (ok) => { may = ok; s.dispatchEvent(new Event('input')); });
+  }
   async function openTasks(at, bill, before) {
     const name = (cards.get(at.type + '|' + at.key) || {}).name || at.key;
-    const r = await o.db.from('launch_tasks').select('id,task_title,assigned_to_user_id,status').eq('company_entity_id', o.companyId).eq('status', 'open')
-      .in('notes', [about(at.type, name, bill)]).limit(3);
+    const all = () => o.db.from('launch_tasks').select('id,task_title,assigned_to_user_id,status').eq('company_entity_id', o.companyId).eq('status', 'open');
+    const r = await all().in('notes', [about(at.type, name, bill)]).limit(3);
+    if (o.handoffs && o.handoffs()) { const h = await all().eq('record_type', at.type).eq('record_key', at.key).limit(3); if (!h.error) r.data = [...(r.data || []), ...(h.data || [])]; }
     if (r.error || !r.data?.length) return;
     const list = await team().catch(() => []);
     if (closed || open !== at || !before.isConnected) return;
@@ -1013,7 +1042,7 @@ export function createWork(o) {
   }
 
   return {
-    table, close, command, openIn,
+    table, close, command, openIn, team,
     /** A step or email on the open record moved on its own card. */
     repaint() {
       const was = open && open.stepsNode;
