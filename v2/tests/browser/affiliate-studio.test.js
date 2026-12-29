@@ -195,7 +195,7 @@ const MUTATIONS = {
   plnoplat: ['/affiliates/studio.js', '    && (!plat || plPlatform(r) === plat)', '    '],
   // ── Email current affiliates (20261214230000) ──
   amnopaypal: ['/affiliates/studio.js', "  return pay ? { email: pay, paypal: true } : { email: '', paypal: false };", "  return { email: '', paypal: false };"],
-  ampaused: ['/affiliates/studio.js', "for (const a of amPeople()) if (a.status === 'active') S.amSel.add(a.id);", "for (const a of amPeople()) S.amSel.add(a.id);"],
+  ampaused: ['/affiliates/studio.js', "      if (a.status !== 'active' || S.amSel.has(a.id)) continue;", "      if (S.amSel.has(a.id)) continue;"],
   amunfilled: ['/affiliates/studio.js', "    go.push({ a, to: addr.email, subject: sub.out.trim(), body: bod.out });", "    go.push({ a, to: addr.email, subject: sub.out.trim(), body });"],
   amnorest: ['/affiliates/studio.js', "    const rest = !S.amRun && amPending.length ?", "    const rest = false ?"],
   amnoemail: ['/affiliates/studio.js', "${d.affMessages !== null ? btn(`Email ${num(S.affSel.size)}`, 'aff-email') : ''}", "${''}"],
@@ -224,19 +224,19 @@ const MUTATIONS = {
     + "  } else { rows = full.data || []; }",
     '  rows = full.data || [];'],
   // A share that says "Everyone" when creators are named misstates who sees it.
-  whoeveryone: ['/affiliates/studio.js', "  const who = (f) => { const n = audOf(f.id).length; return n ? `${num(n)} of ${num(inProgram.length)}` : 'Everyone'; };", "  const who = () => 'Everyone';"],
+  whoeveryone: ['/affiliates/studio.js', "  const who = (rows) => rows.map(", "  const who = (rows) => [].map("],
   // A read that failed must not be saved over as "nobody named", which
   // would hand a narrowed share to the whole program.
   audsilent: ['/affiliates/studio.js', "      if (error) return error.code === '42P01' ? [] : null;", '      if (error) return [];'],
   audknown: ['/affiliates/studio.js', '  const audKnown = Array.isArray(d.audience);', '  const audKnown = true;'],
   // The dialog must open on what the share means now, not pre-tick everyone.
-  whoprecheck: ['/affiliates/studio.js', "${picked.has(x.id) ? ' checked' : ''}", " checked"],
-  whoscope: ['/affiliates/studio.js', 'p_affiliates: want, p_scope: boxes.map((x) => x.value)', 'p_affiliates: want'],
+  whoprecheck: ['/affiliates/studio.js', "${on.has(x.id) ? ' checked' : ''}", " checked"],
+  whoscope: ['/affiliates/studio.js', 'p_affiliates: want, p_scope: mine.map((x) => x.value)', 'p_affiliates: want'],
   personprog: ['/affiliates/studio.js', '    const canAdd = otherPrograms().filter((x) => !inIds.has(x.id));', '    const canAdd = otherPrograms();'],
   affpaged: ['/affiliates/studio.js', '  const [res, affRead] = await Promise.all([Promise.all(Object.values(q)), loadAffiliates(p)]);',
     '  const [res, affRead] = await Promise.all([Promise.all(Object.values(q)), Promise.resolve(null)]);'],
   // Somebody who left the program is not someone to share with.
-  whoended: ['/affiliates/studio.js', "      const live = (d.affiliates || []).filter((x) => x.status !== 'ended');", '      const live = (d.affiliates || []);'],
+  whoended: ['/affiliates/studio.js', "(x) => x.program_id === it.program_id && x.status !== 'ended'", '(x) => x.program_id === it.program_id'],
   listnophoto: ['/affiliates/studio.js', 'const listThumb = (person, photo) => `<span class="af-list-thumb">${photoAvatar(person, photo)}</span>`;', 'const listThumb = (person) => `<span class="af-list-thumb">${personAvatar(person)}</span>`;'],
   bulkunsent: ['/affiliates/studio.js', " else unsent.push({ name: x.display_name || x.handle || x.contact_email, out }); }", ' }'],
   addlinkhidden: ['/affiliates/studio.js', "sendInvite(row.id, email, 'mpOut')", 'sendInvite(row.id, email)'],
@@ -338,7 +338,7 @@ const MUTATIONS = {
   findlist: ['/affiliates/studio.js', "  if (findWords().length) rows = rows.filter((r) => textHits(plainText(renderRow(r))));\n", ''],
   dsortnone: ['/affiliates/studio.js', '  if (ds && SORT[ds.k]) {', '  if (false) {'],
   dfiltnone: ['/affiliates/studio.js', "    && (!F.email || !!emailOf(g))\n", '\n'],
-  moneyprog: ['/affiliates/studio.js', "const COMPANY_TABS = new Set(['home', 'people', 'payouts', 'records', 'overview']);", "const COMPANY_TABS = new Set(['home', 'people', 'records', 'overview']);"],
+  moneyprog: ['/affiliates/studio.js', "const COMPANY_TABS = new Set(['home', 'people', 'payouts',", "const COMPANY_TABS = new Set(['home', 'people',"],
   exportoneprog: ['/affiliates/studio.js', '    const jobs = companyMulti()\n', '    const jobs = false\n'],
   peoplescope: ['/affiliates/studio.js', "  const company = companyScope();\n  if (!company && isAll()) return loadAllData(gen);", "  const company = false;\n  if (isAll()) return loadAllData(gen);"],
   peopletwice: ['/affiliates/studio.js', "  const allPeople = dropClosedRows(groupPeople(d.prospects, d.suppressions), S.programs.filter((y) => y.status === 'closed').map((y) => y.id));", '  const allPeople = d.prospects.map((x) => ({ key: x.id, x, rows: [x], programIds: [x.program_id], suppressed: x.status === \'suppressed\' }));'],
@@ -414,7 +414,7 @@ const MUTATIONS = {
     "          const has = true || (must(await db.from('affiliate_outreach_drafts').select('id')"],
   chipwipe: ['/affiliates/studio.js', "    if ($('tplBody')) S.tplDraft = { subject: val('tplSubject'), body: $('tplBody').value };\n"
     + "    if ($('custTplBody')) S.custTplDraft = { subject: val('custTplSubject'), body: $('custTplBody').value };\n"
-    + "    S.commsTab = k;\n    if (fromMenu) render(); else keepFields('outreachBody', renderOutreach);",
+    + "    S.commsTab = k;\n    if (fromMenu) render(); else keepFields('outreachBody', render);",
     '    S.commsTab = k;\n    renderOutreach();'],
   // Drafts and archived products have no public page, so a share of one is a
   // dead link.
@@ -480,7 +480,7 @@ const MUTATIONS = {
   // Claims and the order list (20261113070000).
   seednopathui: ['/affiliates/portal.html', "  if (i.seedable === false) return '';\n", ''],
   seedstick: ['/affiliates/portal.html', "    document.querySelectorAll('[data-seed]').forEach((x) => { if (seedFor(x.dataset.seed)) x.outerHTML = seedBtn({ kind: 'product', id: x.dataset.seed }); });\n", ''],
-  seedqall: ['/affiliates/studio.js', "    const ids = (S.d.seeds || []).filter((x) => x.state === 'requested').map((x) => x.id);", "    const ids = (S.d.seeds || []).map((x) => x.id);"],
+  seedqall: ['/affiliates/studio.js', "    const ids = (S.d.seeds || []).filter((x) => x.state === 'requested' && inLens(x)).map((x) => x.id);", "    const ids = (S.d.seeds || []).map((x) => x.id);"],
   blocksalwayson: ['/affiliates/studio.js', "touch: 'last', active: false, created_by: me.id }));", "touch: 'last', active: true, created_by: me.id }));"],
   blocksnoapply: ['/affiliates/studio.js', "    const a = await db.rpc('affiliate_accrue_commissions', { p_program: id, p_from: from, p_to: to });\n    if (a.error) failed += 1;\n", ''],
   blockspaidlabel: ['/affiliates/studio-core.js', "  if (row?.blocked_rule_id && b?.earns) return { label: 'Approved before this rule', earns: true };\n", ''],
@@ -515,7 +515,7 @@ const MUTATIONS = {
   moneyshown: ['/affiliates/studio.js', 'const SEES_MONEY = MANAGE || MONEY;', 'const SEES_MONEY = true;'],
   endcut: ['/affiliates/studio.js', "    for (const part of chunk(ids, 25)) results", "    for (const part of [ids.slice(0, 25)]) results"],
   endmissingok: ['/affiliates/studio.js', "  for (const id of ids) if (!answered.has(id)) results.push(", "  for (const id of []) if (!answered.has(id)) results.push("],
-  exportall: ['/affiliates/studio.js', "!isDm(x) && (!only || only.includes(x.id))).slice(0, 200);", "!isDm(x)).slice(0, 200);"],
+  exportall: ['/affiliates/studio.js', "!isDm(x) && (only ? only.includes(x.id) : inLens(x))).slice(0, 200);", "!isDm(x)).slice(0, 200);"],
   // The only way back to a file for messages already marked exported.
   batchstuck: ['/affiliates/studio.js', "      const stuck = !b.fingerprint && d.drafts.some((x) => x.batch_id === b.id && x.state === 'exported');", '      const stuck = false;'],
   exportstale: ['/affiliates/studio.js', "    const m = done.length ? await A['outreach-export']({ only: done }) : 'Nothing was exported.';", "    for (const x of S.d.drafts) if (email.includes(x.id)) x.state = 'approved';\n    const m = await A['outreach-export']({ only: email });"],
@@ -548,7 +548,7 @@ const MUTATIONS = {
   // Queues and content (20261117050000).
   qpickall: ['/affiliates/studio.js', "    const ids = picked('msgs'); if (!ids.length) return 'Tick at least one.';\n    const rows", "    const ids = S.d.drafts.filter((x) => x.state === 'draft').map((x) => x.id);\n    const rows"],
   contentmoney: ['/affiliates/studio.js', '  const canUse = MANAGE && (!bonus || MONEY);', '  const canUse = MANAGE;'],
-  dmexport: ['/affiliates/studio.js', "  const picks = S.d.drafts.filter((x) => x.state === 'approved' && !isDm(x) && (!only || only.includes(x.id))).slice(0, 200);", "  const picks = S.d.drafts.filter((x) => x.state === 'approved' && (!only || only.includes(x.id))).slice(0, 200);"],
+  dmexport: ['/affiliates/studio.js', "  const picks = S.d.drafts.filter((x) => x.state === 'approved' && !isDm(x) && (only ? only.includes(x.id) : inLens(x))).slice(0, 200);", "  const picks = S.d.drafts.filter((x) => x.state === 'approved' && (!only || only.includes(x.id))).slice(0, 200);"],
   nocontacted: ['/affiliates/studio.js', "  if (['new', 'qualified', 'approved'].includes(x.status) && !live.has(x.id) && !contacted.has(x.id)) b.push(btn('Mark contacted'", "  if (false) b.push(btn('Mark contacted'"],
   noinbound: ['/affiliates/studio.js', "  const applied = d.prospects.filter((x) => x.source === 'applied' && ['new', 'qualified'].includes(x.status));", '  const applied = [];'],
   showempty: ['/affiliates/studio.js', "const card = (title, body, meta = '', extraClass = '', icon = '') => (EMPTY_ONLY.test(body) ? ''", "const card = (title, body, meta = '', extraClass = '', icon = '') => (false ? ''"],
@@ -1506,8 +1506,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await page.click('#shareBody [data-act="share-tab"][data-k="launches"]');
     await page.waitForFunction(() => /Spring Drop/.test(document.getElementById('shareBody').textContent), null, { timeout: 5000 });
     await page.click('#shareBody [data-act="feed-add"][data-kind="launch"]');
-    await page.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_feed_items' && q._op === 'insert'), null, { timeout: 5000 });
-    const shared = await page.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_feed_items' && q._op === 'insert').pop().rows);
+    await page.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_feed_items' && q._op === 'upsert'), null, { timeout: 5000 });
+    const shared = await page.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_feed_items' && q._op === 'upsert').pop().rows);
     const row = Array.isArray(shared) ? shared[0] : shared;
     R.eq(row?.kind, 'launch');
     R.eq(row?.product_path, '/collections/spring', 'a launch shares its store page as a path, never another site');
@@ -1517,8 +1517,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await page.click('#shareBody [data-act="share-tab"][data-k="ads"]');
     await page.waitForFunction(() => document.querySelector('#shareBody [data-act="feed-add"][data-kind="ad"]'), null, { timeout: 5000 });
     await page.click('#shareBody [data-act="feed-add"][data-kind="ad"]');
-    await page.waitForFunction(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_feed_items' && q._op === 'insert').length >= 2, null, { timeout: 5000 });
-    const adRow = await page.evaluate(() => { const r = window.__QUERIES__.filter((q) => q.table === 'affiliate_feed_items' && q._op === 'insert').pop().rows; return Array.isArray(r) ? r[0] : r; });
+    await page.waitForFunction(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_feed_items' && q._op === 'upsert').length >= 2, null, { timeout: 5000 });
+    const adRow = await page.evaluate(() => { const r = window.__QUERIES__.filter((q) => q.table === 'affiliate_feed_items' && q._op === 'upsert').pop().rows; return Array.isArray(r) ? r[0] : r; });
     const ups = await page.evaluate(() => window.__UPLOADS__ || []);
     R.ok('sharing an ad publishes exactly its picture to the public feed bucket', ups.some((u) => u.bucket === 'affiliate-feed-images' && u.path === `test-company/${'ab12'.repeat(16)}.jpg`));
     R.eq(adRow?.image_url, `about:blank#test-company/${'ab12'.repeat(16)}.jpg`, 'and the shared ad carries that public picture');
@@ -2249,7 +2249,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       // A button on a company tab works in its row's program, and that is the
       // program a one-program tab opens on next.
       await tp.click(`#payoutsBody [data-act="payout-void-open"][data-id="${P2}"]`);
-      await tp.click('#tabs [data-tab="share"]');
+      await tp.click('#tabs [data-tab="program"]');
       await tp.waitForSelector('#progPick:not([hidden]) .af-seg-btn.is-on', { timeout: 5000 });
       R.eq(await tp.evaluate(() => document.querySelector('#progPick .af-seg-btn.is-on')?.textContent), 'Beta', 'a row button works in the program of its row');
       await tp.close();
@@ -2367,7 +2367,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('and nothing is written to the program switched to', !twoUps.some((u) => u.id === PROG2));
     // Starting a new program right after an edit: the edit still lands on the
     // program it was made on, not read from the blank form that replaced it.
-    await two.waitForFunction(() => document.getElementById('programSel')?.value === '55555555-5555-4555-8555-555555555555' && !!document.getElementById('pName'), null, { timeout: 5000 });
+    await two.waitForFunction(() => document.querySelector('#progPick [aria-checked="true"]')?.dataset.id === '55555555-5555-4555-8555-555555555555' && !!document.getElementById('pName'), null, { timeout: 5000 });
     await two.evaluate(() => { window.__QUERIES__.length = 0; });
     await two.fill('#pName', 'Edited again');
     await two.press('#pName', 'Tab');
@@ -4719,9 +4719,13 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('and names the program of each balance', allMoney.includes('Creators') && allMoney.includes('Wholesale'));
     await openRecords(all);
     R.ok('Records has no program picker either', await all.evaluate(() => document.getElementById('progPick')?.hidden === true));
-    await all.click('#tabs [data-tab="share"]');
+    for (const t of ['share', 'comms']) {
+      await all.click(`#tabs [data-tab="${t}"]`);
+      R.ok(`${t} has no program picker: it is every program at once`, await all.evaluate(() => document.getElementById('progPick')?.hidden === true));
+    }
+    await all.click('#tabs [data-tab="program"]');
     await all.waitForSelector('#progPick:not([hidden]) [data-act="pick-prog"]', { timeout: 5000 });
-    R.ok('Share picks its program inside the tab, without All programs', !(await all.$('#progPick [data-act="pick-prog"][data-id="*"]')));
+    R.ok('Settings picks its program inside the tab, without All programs', !(await all.$('#progPick [data-act="pick-prog"][data-id="*"]')));
     await all.close();
     // One program only: no All programs option.
     const one = await suite.open('/v2/affiliates/index.html', tables, { ready, rpc: { can_manage_affiliate_programs: true } });
@@ -5369,7 +5373,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await uni.waitForURL(/\/affiliates\/index\.html\?program=x#people/, { timeout: 8000 }).catch(() => {});
       R.ok('the old testing link forwards to Studio with its address intact', /\/affiliates\/index\.html\?program=x#people/.test(uni.url()));
       await uni.close();
-      // Email on affiliates from two programs is refused, and the ticks stay.
+      // One email can go to affiliates of two programs: each carries its own code.
       {
         const AFFB = '88888888-8888-4888-8888-888888888888';
         const mix = await suite.open('/v2/affiliates/index.html', { ...uniTables, affiliates: [...tables.affiliates,
@@ -5385,9 +5389,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
           await mix.click(`#peopleTable [data-act="pl-pick"][data-k="${k}"]`);
         }
         await mix.click('#peopleBulk [data-act="pl-bulk-email"]');
-        await mix.waitForTimeout(400);
-        R.ok('Email on two programs\' affiliates is refused and keeps the ticks', /one program at a time/.test(await mix.evaluate(() => document.querySelector('#status')?.textContent || ''))
-          && /2 selected/.test(await text(mix, '#peopleBulk')));
+        await mix.waitForSelector('#amCompose', { timeout: 5000 });
+        const toBoth = await text(mix, '#amCompose');
+        R.ok('Email opens one message to affiliates of both programs', /Email 2 affiliates/.test(toBoth) && toBoth.includes('Pat Trails') && toBoth.includes('Bea Beta'));
         await mix.close();
       }
     }
@@ -6203,14 +6207,21 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.ok('Add makes their own row in that program, shortlisted', ins?.program_id === PROG && ins?.status === 'approved' && ins?.profile_url === 'https://www.youtube.com/@patpool');
       R.ok('without the other program\'s decisions or search', ins && !('affiliate_id' in ins) && !('source_id' in ins) && ins.reviewed_by !== 'someone');
       await closeDialog(pg);
-      // Off People, the picker is back and the tab is one program again.
+      // The Message queue is every program's; Settings picks one.
       await openPlace(pg, 'comms').catch(() => {});
+      R.ok('the Message queue has no program picker', await pg.evaluate(() => document.getElementById('progPick')?.hidden === true));
+      await pg.click('#tabs [data-tab="program"]');
       await pg.waitForFunction(() => document.getElementById('progPick')?.hidden === false, null, { timeout: 5000 }).catch(() => {});
-      R.ok('a program tab picks its program inside the tab', await pg.evaluate(() => document.getElementById('progPick')?.hidden === false));
+      R.ok('Settings picks its program inside the tab', await pg.evaluate(() => document.getElementById('progPick')?.hidden === false));
+      // The last button pressed on People was in Beta, so Settings is Beta's.
+      R.eq(await pg.evaluate(() => document.querySelector('#progPick [aria-checked="true"]')?.dataset.id), PROGB, 'Settings opens on the program last worked in');
       // People read every page of prospects, not one capped read.
       R.ok('People reads the prospects in pages', await pg.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q.range && !q.filters.some((f) => f.col === 'program_id'))));
       // Two tab changes in a row: the slow company-wide People read must not
-      // land after the Outreach read and put Beta's draft on this program's tab.
+      // land after Settings' own and leave every program's data on it.
+      const queued = () => pg.evaluate(() => document.querySelector('#tabs [data-tab="comms"] .af-tab-count')?.textContent || '0');
+      await pg.waitForFunction(() => !!document.getElementById('pName'), null, { timeout: 5000 });
+      const oneProg = await queued();
       await pg.evaluate(() => {
         window.__RELEASE_PEOPLE__ = null;
         const held = new Promise((r) => { window.__RELEASE_PEOPLE__ = r; });
@@ -6218,14 +6229,12 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       });
       await pg.click('#tabs [data-tab="people"]').catch(() => {});
       await pg.waitForTimeout(200);
-      await openPlace(pg, 'comms').catch(() => {});
+      await pg.click('#tabs [data-tab="program"]').catch(() => {});
       await pg.waitForTimeout(800);
       await pg.evaluate(() => { window.__HOLD_READ__ = null; window.__RELEASE_PEOPLE__(); });
       await pg.waitForTimeout(1500);
-      await openPlace(pg, 'comms').catch(() => {});
-      // The last button pressed on People was in Beta, so Outreach is Beta's.
-      R.eq(await pg.evaluate(() => document.querySelector('#progPick [aria-checked="true"]')?.dataset.id), PROGB, 'Outreach opens on the program last worked in');
-      R.ok('a slower People read never lands on a program tab', !/First program only draft|sam@only/.test(await text(pg, '#outreachBody')));
+      await pg.click('#tabs [data-tab="program"]').catch(() => {});
+      R.eq(await queued(), oneProg, 'a slower People read never lands on a one-program tab');
       await pg.close();
       // A do-not-contact list that could not be read in full offers nobody
       // to another program.
@@ -6399,13 +6408,14 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
           affiliate_payout_block_suggestions: () => { window.__BLK_N__ = (window.__BLK_N__ || 0) + 1; return { __delay: window.__BLK_N__ === 1 ? 1200 : 3000, rows: [] }; } } });
       const earlyErrors = [];
       early.on('pageerror', (e) => earlyErrors.push(e.message));
-      // Share reads one program, so pressing it crosses from the company read.
-      await early.click('#tabs [data-tab="share"]').catch(() => {});
-      await early.waitForFunction(() => /[a-z]/i.test(document.getElementById('shareBody')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+      // Settings reads one program, so passing through it starts the reads again.
+      await early.click('#tabs [data-tab="program"]').catch(() => {});
+      await early.click('#tabs [data-tab="comms"]').catch(() => {});
+      await early.waitForFunction(() => /[a-z]/i.test(document.getElementById('outreachBody')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
       await early.waitForTimeout(300);
       const st = await early.evaluate(() => { const s = document.getElementById('status'); return s && !s.hidden ? s.textContent : ''; });
       R.ok('a tab pressed before the first read lands shows no error', !/Cannot read|undefined/.test(st) && !earlyErrors.length);
-      R.ok('and that tab draws once its read lands', /[a-z]/i.test(await text(early, '#shareBody')));
+      R.ok('and that tab draws once its read lands', /[a-z]/i.test(await text(early, '#outreachBody')));
       await early.close();
     }
 
