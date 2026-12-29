@@ -16,7 +16,7 @@ name: Sync logic tests
 on:
   push:
     branches: [main]
-    paths: &sync_paths
+    paths:
       - 'scripts/lib/**'
       - 'scripts/tests/**'
       # workflow-env-contract now holds a rule over EVERY workflow (each job
@@ -822,15 +822,21 @@ on:
       - 'v2/affiliates/**'
       - '.github/workflows/affiliate-commissions.yml'
       - '.github/workflows/sync-tests.yml'
+  # Every pull request, so that "Logic checks passed" always answers. The list
+  # above still decides whether anything runs: the Scope job reads it.
   pull_request:
-    paths: *sync_paths
+  # Everything, once a day, whatever changed.
+  schedule:
+    - cron: '53 9 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: sync-tests-${{ github.ref }}
+  # A newer commit on the same pull request supersedes its older run. Main, the
+  # daily run and a dispatch are never cancelled.
+  group: sync-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -844,18 +850,20 @@ jobs:
   # could not possibly have broken. The contract check itself lives in the Unit
   # job, which is three minutes and stays ungated, so that rule still runs.
   #
-  # The gate is deliberately coarse and errs towards running: anything under
-  # scripts/, supabase/, v2/, v3/, pages/, the package manifests or this
-  # workflow puts the regressions in scope. Only a diff confined to OTHER
-  # workflow files and documentation skips them. As in every scope job here, no
-  # diff at all -- a push to main, a manual dispatch, a base commit missing
-  # from the clone, a git failure -- means in scope.
+  # scripts/lib/ci-scope.mjs decides, and errs towards running. Every database
+  # job runs for anything under supabase/, any script or library, a sign-in,
+  # permission or money page, the package manifests, this workflow, or a path
+  # it does not know. Only a change made entirely of ordinary pages, single
+  # test files, documentation and other workflows is narrowed, to the jobs
+  # whose suites read one of the changed files. As in every scope job here, no
+  # diff at all -- the daily run, a manual dispatch, a base commit missing from
+  # the clone, a git failure -- means in scope.
   scope:
     name: Scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      finance_db: ${{ steps.areas.outputs.finance_db }}
+      run: ${{ steps.areas.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -866,12 +874,13 @@ jobs:
         id: areas
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -u
 
           in_scope() {
             echo "$1"
-            echo 'finance_db=true' >> "$GITHUB_OUTPUT"
+            echo 'run=all' >> "$GITHUB_OUTPUT"
             exit 0
           }
 
@@ -881,12 +890,10 @@ jobs:
           echo "Changed files:"; sed 's/^/  /' /tmp/changed.txt
           echo
 
-          if grep -qE '^(scripts/|supabase/|v2/|v3/|pages/|package(-lock)?\.json|\.github/workflows/sync-tests\.yml)' /tmp/changed.txt; then
-            in_scope 'Code the regressions cover changed -- in scope.'
-          fi
-
-          echo 'finance_db=false' >> "$GITHUB_OUTPUT"
-          echo 'Nothing the database regressions cover changed -- skipping them.'
+          run=$(node scripts/lib/ci-scope.mjs logic < /tmp/changed.txt) \
+            || in_scope 'Could not follow what the change reaches -- run all guards.'
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "Database jobs in scope: $run"
 
   unit:
     name: Unit
@@ -2134,6 +2141,8 @@ jobs:
 
   plaid-typecheck:
     name: Plaid Edge Function typecheck
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',plaid-typecheck,')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -2166,6 +2175,8 @@ jobs:
 
   onboarding-concurrency:
     name: Onboarding concurrency (real PostgreSQL)
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',onboarding-concurrency,')) }}
     runs-on: ubuntu-latest
     # PGlite is a SINGLE connection, so the finance-database job above can prove
     # a guard refuses a bad state but never that two sessions racing cannot
@@ -2368,7 +2379,7 @@ jobs:
     # `needs.scope.result != 'success'` is the fail-safe: a Scope job that errors
     # runs these rather than skipping them. A gate that goes quiet when the gate
     # itself breaks is worse than no gate.
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',finance-database-1,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -2949,7 +2960,7 @@ jobs:
     # `needs.scope.result != 'success'` is the fail-safe: a Scope job that errors
     # runs these rather than skipping them. A gate that goes quiet when the gate
     # itself breaks is worse than no gate.
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',finance-database-2,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -3605,7 +3616,7 @@ jobs:
     # `needs.scope.result != 'success'` is the fail-safe: a Scope job that errors
     # runs these rather than skipping them. A gate that goes quiet when the gate
     # itself breaks is worse than no gate.
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',finance-database-3,')) }}
     runs-on: ubuntu-latest
     # 45, raised from 30 on 2026-12-11. This shard takes 24 minutes on a fast
     # runner (main, 0e67d762) and it was CANCELLED at the cap twice on a slower
@@ -4282,7 +4293,7 @@ jobs:
     # twice -- pushed it over. A cancelled shard reads as a failure of whatever
     # happened to be running last, which is the worst way for a gate to go
     # quiet. A sweep this size needs its own clock.
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',suite-board-database,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -4439,7 +4450,7 @@ jobs:
     # findings sweep added, that job ran past its 25-minute cap on main and
     # its last two suites never ran.
     needs: scope
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',suite-today-watch-database,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -4608,7 +4619,7 @@ jobs:
     # Its own job, split out of Board regressions (2026-12-19): with the
     # catalog's mutation sweep added, that job ran past its 25-minute cap and
     # was cancelled mid-runner on main and on every branch.
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',operation-catalog-database,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -4681,7 +4692,7 @@ jobs:
     # `needs.scope.result != 'success'` is the fail-safe: a Scope job that errors
     # runs these rather than skipping them. A gate that goes quiet when the gate
     # itself breaks is worse than no gate.
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',finance-database-4,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -5361,6 +5372,8 @@ jobs:
 
   reconcile-end-to-end:
     name: Integration reconcile (end to end)
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',reconcile-end-to-end,')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -5384,3 +5397,19 @@ jobs:
 
       - name: What a closed pull request's branch may have cancelled
         run: node --test scripts/tests/cancel-branch-ci.test.mjs
+
+  # The one check that says this change's logic tests all passed. It always
+  # runs, and it is red unless every job above either passed or was skipped
+  # because the Scope job proved the change cannot reach it.
+  passed:
+    name: Logic checks passed
+    if: ${{ always() }}
+    needs: [scope, unit, plaid-typecheck, onboarding-concurrency, finance-database-1, finance-database-2, finance-database-3, suite-board-database, suite-today-watch-database, operation-catalog-database, finance-database-4, reconcile-end-to-end]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every job this change needs has passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/lib/ci-passed.mjs .github/workflows/sync-tests.yml passed

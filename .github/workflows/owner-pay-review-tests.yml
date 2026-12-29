@@ -53,7 +53,7 @@ permissions:
 # Read-only checks: the latest revision for each ref is the one that matters.
 # Approval/deploy jobs are unaffected, and one PR cannot cancel another.
 concurrency:
-  group: owner-pay-review-tests-${{ github.event_name }}-${{ github.ref }}
+  group: owner-pay-review-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
