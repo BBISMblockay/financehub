@@ -371,5 +371,5 @@
     return shell;
   }
 
-  window.SiloPayLetter={eligible,model,sameDecision,letterFacts,sameLetterFacts,benefitsEditorState,mountBenefitsEditor,logoUrl,mount,clear};
+  window.SiloPayLetter={eligible,model,sameDecision,letterFacts,sameLetterFacts,benefitsEditorState,mountBenefitsEditor,retirementEstimate,logoUrl,mount,clear};
 })();
