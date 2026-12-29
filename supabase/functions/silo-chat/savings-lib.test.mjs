@@ -7,10 +7,10 @@ import { buildSchemaIndex } from './schema-map-lib.mjs';
 
 test('people get the live set; only an allowed workspace chooses', () => {
   const on = { scenario_bank: 'allowed' };
-  assert.deepEqual([...S.LIVE_SAVINGS], [], 'a saving went live');
+  assert.deepEqual([...S.LIVE_SAVINGS], ['transcript', 'steady'], 'the live set changed');
   assert.deepEqual([...S.requestSavings(['steady', 'nonsense', 'transcript'], on)], ['transcript', 'steady']);
-  for (const meta of [null, undefined, {}, 'allowed', { scenario_bank: 'no' }]) assert.equal(S.requestSavings(['apps'], meta).size, 0);
-  for (const asked of [undefined, null, 'apps', {}]) assert.equal(S.requestSavings(asked, on).size, 0);
+  for (const meta of [null, undefined, {}, 'allowed', { scenario_bank: 'no' }]) assert.deepEqual([...S.requestSavings(['apps'], meta)], [...S.LIVE_SAVINGS]);
+  for (const asked of [undefined, null, 'apps', {}]) assert.deepEqual([...S.requestSavings(asked, on)], [...S.LIVE_SAVINGS]);
 });
 
 test('the cache marker sits on the newest user turn, on a copy', () => {

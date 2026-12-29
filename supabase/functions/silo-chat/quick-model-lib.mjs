@@ -1,0 +1,110 @@
+// WHICH QUESTIONS THE SMALL MODEL ANSWERS, AND WHEN IT HANDS ONE OVER.
+//
+// Measured 2026-12-29 on the same past questions: the small model answers a
+// look-up as well as the full one for about a tenth of the price, and is weak
+// at everything else -- changes, builds, and saying what it could not find.
+// So it only ever READS. A request that asks for anything more starts on the
+// full model, and one that turns out to need more moves there mid-request,
+// before any tool that writes has run, keeping what was already looked up.
+//
+// On per workspace (entities.meta.ask_silo_quick_model = 'on'). Off, nothing
+// here changes a request.
+
+import { goesNowhere } from './next-step-lib.mjs';
+
+export const DEFAULT_QUICK_MODEL = 'claude-haiku-5-5';
+/** What a scenario-bank ask sends as bank_model to be answered this way. */
+export const BANK_QUICK = 'quick';
+
+/** Whether a workspace, or a bank ask in one that allows the bank, has it on.
+ *  A bank ask that names a model gets that model and nothing else.
+ *  @param {unknown} asked the request's bank_model
+ *  @param {unknown} meta the active workspace's entities.meta
+ *  @param {boolean} bankOk whether that workspace allows the bank */
+export function quickModelOn(asked, meta, bankOk) {
+  if (bankOk && asked) return asked === BANK_QUICK;
+  return Boolean(meta) && typeof meta === 'object'
+    && /** @type {Record<string, unknown>} */ (meta).ask_silo_quick_model === 'on';
+}
+
+/** The reads the small model may run. Anything else it reaches for is a reason
+ *  to hand over, so a tool added later is the full model's until named here. */
+export const QUICK_READS = new Set(['run_sql', 'run_silo_report', 'describe_relations', 'find_relations']);
+
+export const HAND_OVER_TOOL = Object.freeze({
+  name: 'hand_over',
+  description: 'Pass this request to the colleague who makes changes and works through hard cases. Call it alone, as soon as you see that the person wants something created, changed, sent, saved or built; that the answer needs a connected app, a file or the web; or that you would otherwise say you cannot do it, cannot find it, or need to ask which record they mean. The colleague sees everything you have looked up.',
+  input_schema: { type: 'object', properties: {} },
+});
+
+/** The tools the small model is sent. The provider runs its own tools (a web
+ *  search) before SILO sees the call, so those are never offered to it; the
+ *  rest stay so that reaching for one hands over.
+ *  @param {Array<Record<string, any>>} tools */
+export const quickTools = (tools) => [...tools.filter((t) => t.input_schema), HAND_OVER_TOOL];
+
+export const QUICK_RULE = `YOU ANSWER QUESTIONS FROM SILO'S DATA. You make no changes, open no reviews and build nothing: for any of those, or when you would end up saying you cannot help, call hand_over instead of replying.
+- Answer the period that was asked. "Last year" is the whole previous calendar year, "last month" the whole previous month; a year-to-date or same-dates comparison is a different figure and is never the answer to it.
+- Before you give a figure for a period, compare the first and last dates the data really has with the period. If the data starts late, stops early or has a gap inside it, say so with the date in the same sentence as the figure.
+- If two figures in a result cannot both be right, say which one you would not rely on.`;
+
+// A request to DO something, by its words. Read only outside a plain question:
+// "did anyone enter that invoice" is a look-up. Wrong in one direction costs
+// the full model's price, in the other a hand-over, never a wrong change.
+const DOES = /\b(?:do an?|creat\w*|mak(?:e|ing)|youmake|build|draft|write|compose|generate|design|set|add|enter|file|log|record|upload|attach|import|put|turn|chang\w*|updat\w*|edit|fix|correct|rename|move|push|bump|shift|delay|slip\w*|reschedul\w*|extend|switch|mark|assign|reassign|send|email|reply|forward|post|publish|submit|approve|reject|pay|void|cancel|close|reopen|delete|remove|archive|pause|undo|revert|remember|save|share|invite|grant|connect|schedule|remind|watch|invoice (?:them|him|her)|give (?!me\b)|should be|instead|dashboards?|trackers?|(?:is|are) .{1,30} now)\b/i;
+const ASKS = /^\s*(?:(?:hey|hi|so|ok(?:ay)?|and|k|um)[\s,]+)*(?:what|whats|what's|which|how|hows|when|where|wheres|who|whos|why|did|does|do we|is|are|r we|was|were|has|have|any|can (?!you|u\b|we\b|i\b))/i;
+const WHAT_IF = /\bwhat[\s-]?if\b/i;
+// A bare go-ahead means whatever the last answer offered, which may be a change.
+const GO_AHEAD = /^\s*(?:y|yes|yep|yeah|ya|sure|ok(?:ay)?|k|go|go ahead|do (?:it|that|both|them|all)|please|please do|sounds good|perfect|correct|confirm(?:ed)?|the (?:first|second|third|last|other) one|both|all of them|[0-9]{1,2})(?:\s+(?:please|thanks))?\s*[.!]*\s*$/i;
+const MAILBOX = /\b(?:g?mail|e-?mails?|inbox|mailbox|calendar)\b/i;
+/** Longer than this is pasted material or a brief, not a look-up. */
+export const MAX_QUICK_CHARS = 600;
+
+/** Whether one request starts on the small model, and why not when it does not.
+ *  @param {{ on?: boolean, question?: string, connectionLabels?: string[], needsFull?: boolean }} o
+ *  @returns {{ quick: boolean, reason: string }} */
+export function startsQuick({ on = false, question = '', connectionLabels = [], needsFull = false } = {}) {
+  const no = (reason) => ({ quick: false, reason });
+  const text = String(question || '').trim();
+  if (!on) return no('off');
+  if (needsFull) return no('needs_full');
+  if (!text || text.length > MAX_QUICK_CHARS) return no('length');
+  if (GO_AHEAD.test(text)) return no('go_ahead');
+  if (WHAT_IF.test(text)) return no('what_if');
+  if (connectionLabels.length && MAILBOX.test(text)) return no('connected_app');
+  const words = new Set(text.toLowerCase().split(/[^a-z0-9]+/));
+  if (connectionLabels.some((l) => { const w = String(l || '').toLowerCase().split(/[^a-z0-9]+/)[0]; return w.length >= 3 && words.has(w); })) return no('connected_app');
+  if (!ASKS.test(text) && DOES.test(text)) return no('does_something');
+  return { quick: true, reason: 'question' };
+}
+
+/** After this many rounds of look-ups the small model is not converging. */
+export const QUICK_MAX_ROUNDS = 8;
+export const QUICK_MAX_FAILED = 3;
+/** Later than this there is no room for the full model to do better. */
+export const HAND_OVER_LATEST_MS = 140_000;
+
+/** Why the small model's response should be set aside for the full model, or
+ *  null to go on with it. Read before any of its tools run.
+ *  @param {{ tools?: string[], text?: string, stopReason?: string, round?: number, looked?: number, failed?: number }} o
+ *  @returns {string | null} */
+export function handOverReason({ tools = [], text = '', stopReason = '', round = 0, looked = 0, failed = 0 } = {}) {
+  if (stopReason === 'refusal') return 'declined';
+  if (tools.includes(HAND_OVER_TOOL.name)) return 'asked';
+  if (tools.some((t) => !QUICK_READS.has(t))) return 'needs_tool';
+  if (tools.length) return round + 1 >= QUICK_MAX_ROUNDS ? 'long' : failed >= QUICK_MAX_FAILED ? 'failing' : null;
+  if (stopReason === 'pause_turn' || stopReason === 'max_tokens') return null;
+  if (!String(text).trim()) return 'empty';
+  return goesNowhere(text, looked) ? 'dead_end' : null;
+}
+
+/** One credit result for a request that used two models: what the person sees
+ *  is the whole request. @param {Array<any>} results */
+export function mergeCredit(results) {
+  const list = results.filter(Boolean);
+  if (list.length < 2) return list[0] ?? { status: 'not_metered' };
+  for (const status of ['pending', 'unpriced']) if (list.some((r) => r.status === status)) return { status };
+  const priced = list.filter((r) => r.charged_micros != null);
+  if (!priced.length) return list[0];
+  return { status: list[list.length - 1].status, charged_micros: priced.reduce((a, r) => a + r.charged_micros, 0) };
+}

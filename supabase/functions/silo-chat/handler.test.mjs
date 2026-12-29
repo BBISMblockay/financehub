@@ -155,16 +155,36 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
   //   HANDLER_MUTATION=savingany      any workspace chooses how it is answered
   //   HANDLER_MUTATION=steadylost     moved instructions never reach the model
   //   HANDLER_MUTATION=markerlost     the transcript is never cached
+  //   HANDLER_MUTATION=quickeverywhere the small model answers where it is off
+  //   HANDLER_MUTATION=quickacts      the small model runs a tool that writes
+  //   HANDLER_MUTATION=canvasprefix   a canvas prefix is offered to the keep-alive
+  //   HANDLER_MUTATION=quickempty     the instruction after an empty try outlives the hand-over
+  //   HANDLER_MUTATION=quickreview    the small model opens a canvas review
+  //   HANDLER_MUTATION=quickweb       the small model may search the web
+  //   HANDLER_MUTATION=quickdraft     the full model is told to finish the small one's draft
+  //   HANDLER_MUTATION=quickonerate   the full model's use is priced on the small one's hold
+  //   HANDLER_MUTATION=quickunpaid    what the small model used is never settled
+  //   HANDLER_MUTATION=quickprefix    a prefix nobody sent is offered to the keep-alive
   const MUTATIONS = {
     foundanyone: [".eq('user_id', userData.user.id)\n          .order('found_at'", ".order('found_at'"],
     foundshared: ['      connectionsSection,\n', '      connectionsSection: connectionsSection + foundSection,\n'],
-    foundnoconv: ["if (conversationId) {\n                try {\n                  const things", "if (true) {\n                try {\n                  const things"],
+    foundnoconv: ["if (conversationId && !whatIfMayRead) {\n                try {\n                  const things", "if (!whatIfMayRead) {\n                try {\n                  const things"],
     replaywrites: ['if (body?.bank_replay) callerClient = readOnlyClient(callerClient);', ''],
     replaycalls: ['? readOnlyFetch(SUPABASE_URL, replayRefused) :', '? ((input, init) => globalThis.fetch(input, init)) :'],
     replayanywhere: ['if (body?.bank_replay && !bankAllowed(workspaceMeta))', 'if (false)'],
     bankprefix: ['...(bankAsk && bankAllowed(workspaceMeta)', '...(false'],
     savingany: ['requestSavings(body?.bank_savings, workspaceMeta)', "requestSavings(body?.bank_savings, { scenario_bank: 'allowed' })"],
     steadylost: ['const steadySection = keepSteady ? [', 'const steadySection = !keepSteady ? ['],
+    quickeverywhere: ['quickModelOn(body?.bank_model, workspaceMeta, bankAllowed(workspaceMeta))', 'true'],
+    quickacts: ['if (onQuick && !QUICK_READS.has(use.name)) {', 'if (false) {'],
+    canvasprefix: [': steadySection\n', ': false\n'],
+    quickempty: ['for (const turn of messages.slice(emptyAt)) cutOffTurns.add(turn);', ''],
+    quickreview: ['const onlySkill = !onQuick && ', 'const onlySkill = '],
+    quickweb: ['quickTools(args[2])', '[...args[2], quickTools([])[0]]'],
+    quickdraft: ['.filter((m) => !cutOffTurns.has(m))', ''],
+    quickonerate: ['creditMeter = next;', ''],
+    quickunpaid: ['const parts = [handedOverCredit, ', 'const parts = ['],
+    quickprefix: [': start.quick\n        ? {', ': false\n        ? {'],
     markerlost: ["cacheTranscript: savings.has('transcript')", 'cacheTranscript: false'],
     foundtwice: ["{ onConflict: 'user_id,conversation_id,ids_digest', ignoreDuplicates: true }", "{ onConflict: 'user_id,conversation_id,ids_digest' }"],
     //   HANDLER_MUTATION=chipsalways   next-step buttons are returned where they are off
@@ -176,7 +196,7 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     lapsedlost: ['signIn = appError ? null : matchLapsedInAnswer(text, lapsedApp, appRows ?? []);', 'signIn = null;'],
     lapsedheld: ["if (!trackerRequest && !activeWorkflow && body?.skip_sign_in !== true && !proposedActions.length", 'if (!trackerRequest && !activeWorkflow && !proposedActions.length'],
     chipsalways: ['takeNextSteps(rawText, { allow: nextStepsOn })', 'takeNextSteps(rawText, { allow: true })'],
-    chipsintext: ['const { text, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });', 'const text = rawText; const nextSteps = takeNextSteps(rawText, { allow: nextStepsOn }).steps;'],
+    chipsintext: ['const { text: stepped, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });', 'const stepped = rawText; const nextSteps = takeNextSteps(rawText, { allow: nextStepsOn }).steps;'],
   };
   let final = rewritten;
   const mutation = process.env.HANDLER_MUTATION || '';
@@ -457,6 +477,11 @@ function makeClient({
   };
 }
 
+/** A request body as the words it carries: the newest turn travels as a block
+ *  so it can hold a cache marker, and most assertions are about its text. */
+const words = (body) => ({ ...body, messages: body.messages.map((m) => (Array.isArray(m.content)
+  && m.content.length === 1 && m.content[0].type === 'text' && m.content[0].cache_control ? { ...m, content: m.content[0].text } : m)) });
+
 /** Scripted Anthropic responses, one per model round, in order. */
 function installModel(rounds, onCall = () => {}) {
   const queue = rounds.slice();
@@ -465,17 +490,19 @@ function installModel(rounds, onCall = () => {}) {
   // the wording of the budget-exhausted instruction -- and that is only
   // visible on the way out.
   const sent = [];
+  const raw = [];
   globalThis.fetch = async (url, init) => {
     if (!String(url).includes('api.anthropic.com')) {
       throw new Error(`unexpected outbound fetch in test: ${url}`);
     }
-    sent.push(JSON.parse(init.body));
+    raw.push(JSON.parse(init.body));
+    sent.push(words(raw[raw.length - 1]));
     onCall(sent.length);
     if (!queue.length) throw new Error('model called more times than the test scripted');
     const body = queue.shift();
     return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
   };
-  return { remaining: () => queue.length, sent };
+  return { remaining: () => queue.length, sent, raw };
 }
 
 /** A controllable clock.
@@ -2634,7 +2661,7 @@ await test('concurrent requests do not bleed into each other', async () => {
   // echoes each request's own question, so any cross-request state -- a
   // shared transcript, query log or company -- shows up as a mismatch.
   globalThis.fetch = async (url, init) => {
-    const body = JSON.parse(init.body);
+    const body = words(JSON.parse(init.body));
     const lastUser = [...body.messages].reverse().find((m) => m.role === 'user');
     const q = typeof lastUser.content === 'string' ? lastUser.content : '';
     await new Promise((r) => setTimeout(r, Math.floor(Math.random() * 20)));
@@ -3596,6 +3623,12 @@ await test('the audit row carries a hash per piece of the cached prefix', async 
     'the hashes are not of what was sent');
 });
 
+await test('a canvas question with rules of its own is not offered to the keep-alive', async () => {
+  const q = await (async () => { installModel([say('ok')]); return ask({ ...BASIC, surface: 'beacon' }, { siloActionsEnabled: true }); })();
+  const ctx = auditRow(q.client).diagnostics.context;
+  assert(!('prompt_prefix_sha256' in ctx) && ctx.prompt_prefix_sha256_canvas, 'five of these would push the ordinary prefix out of its window');
+});
+
 await test('the fingerprint covers the hour-long blocks only', async () => {
   const q = await questionPrefix({});
   eq(cachedPrefixBlocks(q.body.system).length, 2, 'hour-long blocks in the request');
@@ -3684,7 +3717,7 @@ await test('a bank ask is answered, held and logged on the model it names, only 
   eq(other.sent[0].model, 'claude-test', 'a caller elsewhere chose the model');
   installModel([say('Sales were ...')]);
   const plain = await ask(BASIC, { workspaceMeta: { scenario_bank: 'allowed' } });
-  assert(!plain.client.__state.builders.some((b) => b._table === 'entities'), 'an ordinary ask paid for the read');
+  eq(auditRow(plain.client).model, 'claude-test', 'an ordinary ask changed model');
 });
 
 await test('savings reach a bank ask that names them, and nobody else', async () => {
@@ -3693,7 +3726,7 @@ await test('savings reach a bank ask that names them, and nobody else', async ()
   const run = async (body, opts) => {
     const model = installModel([say('ok')]);
     const { client } = await ask(body, opts);
-    const [req] = model.sent;
+    const [req] = model.raw;
     const marked = JSON.stringify(req.messages).includes('cache_control');
     return { req, marked, brief: toolNamesOf(model.sent).includes('describe_connected_tools'), context: auditRow(client).diagnostics.context };
   };
@@ -3709,11 +3742,11 @@ await test('savings reach a bank ask that names them, and nobody else', async ()
   // The same request without them: what everyone gets.
   const plain = await run(BASIC, connected);
   for (const [what, got] of [['a plain ask', plain], ['another workspace', await run(NAMED, { ...connected, workspaceMeta: { ask_silo_actions: 'on' } })]]) {
-    assert(!got.marked && !got.brief, `${what} got a saving`);
+    assert(got.marked && !got.brief, `${what} did not run the live setup`);
     assert(!('savings' in got.context), `${what} recorded savings`);
   }
   // `steady` moves words, it never drops them.
-  const canvas = await run({ ...BASIC, surface: 'beacon' }, connected);
+  const canvas = await run({ ...BASIC, surface: 'beacon', bank_savings: [] }, connected);
   const steady = await run({ ...BASIC, surface: 'beacon', bank_savings: ['steady'] }, connected);
   const lines = (r) => r.system.map((b) => b.text).join('\n\n').split('\n').filter(Boolean).sort();
   eq(lines(steady.req), lines(canvas.req), 'the same instructions');
@@ -3759,6 +3792,96 @@ await test('a replayed question changes nothing, whoever asks and whatever it sa
   const none = installModel([say('ok')]);
   await ask(REPLAY, { workspaceMeta: {} });
   eq(none.sent.length, 0, 'a replay without its guard was answered');
+});
+
+const QUICK = { workspaceMeta: { ask_silo_quick_model: 'on' }, rpcResults: [{ a: 1 }] };
+const quickOf = (client) => auditRow(client).diagnostics.context.quick;
+
+await test('a plain question is answered on the small model only where the workspace has it on', async () => {
+  const credit = creditDb();
+  const model = installModel([toolRound(1), say('Sales were $10.')]);
+  const { client, json } = await askMetered(BASIC, credit, QUICK);
+  eq(model.sent.map((b) => b.model), ['claude-haiku-5-5', 'claude-haiku-5-5'], 'models');
+  eq(json.answer, 'Sales were $10.', 'answer');
+  eq(creditCalls(credit, 'ai_credit_open').map((c) => c.args.p_model), ['claude-haiku-5-5'], 'one hold, on its own rate');
+  eq(auditRow(client).model, 'claude-haiku-5-5', 'the log');
+  eq(quickOf(client), { started: true, why: 'question', handed_over: null }, 'why');
+  assert(!('prompt_prefix_sha256' in auditRow(client).diagnostics.context), 'the keep-alive was told of a prefix nobody sent');
+  assert(toolNamesOf(model.sent).includes('hand_over'), 'it was not told how to hand over');
+  assert(systemOf(model.sent).includes('"Last year" is the whole previous calendar year'), 'it was not told the period rule');
+  for (const [what, body, opts] of [
+    ['a workspace without it', BASIC, {}],
+    ['a change', convo('move PO 341 to next friday'), QUICK],
+    ['a build', convo('make me a dashboard of open POs'), QUICK],
+    ['a go-ahead', convo('yes'), QUICK],
+    ['a mailbox question', convo('any new emails from the factory?'), { ...QUICK, connections: PILOT_CONNECTION, siloActionsEnabled: true }],
+    ['a bank ask that names a model', { ...BASIC, bank_model: 'claude-sonnet-5-6' }, { workspaceMeta: { ...QUICK.workspaceMeta, scenario_bank: 'allowed' } }],
+  ]) {
+    const full = installModel([say('Fine.')]);
+    await ask(body, opts);
+    assert(full.sent[0].model !== 'claude-haiku-5-5', `${what} went to the small model`);
+    assert(!toolNamesOf(full.sent).includes('hand_over') && !systemOf(full.sent).includes('call hand_over'), `${what} was told to hand over`);
+  }
+  // The bank may ask for it by name, where the bank is allowed and nowhere else.
+  for (const [meta, want] of [[{ scenario_bank: 'allowed' }, 'claude-haiku-5-5'], [{}, 'claude-test']]) {
+    const m = installModel([say('Sales were $10.')]);
+    await ask({ ...BASIC, bank_model: 'quick' }, { workspaceMeta: meta });
+    eq(m.sent[0].model, want, JSON.stringify(meta));
+  }
+});
+
+await test('the small model hands over mid-request: nothing it reached for runs, what it read is kept', async () => {
+  const credit = creditDb({ settle: (a) => ({ ok: true, outcome: a.p_outcome, enforced: true, charged_micros: a.p_request === REQUEST_ID ? 100 : 5000 }) });
+  const model = installModel([toolRound(1), useTool('save_note', { note: 'x' }), say('Saved nothing; here is the answer.')]);
+  const { client, json } = await askMetered(BASIC, credit, QUICK);
+  eq(model.sent.map((b) => b.model), ['claude-haiku-5-5', 'claude-haiku-5-5', 'claude-test'], 'models');
+  eq(wrote(client, 'silo_chat_notes').length, 0, 'the small model wrote');
+  const seen = JSON.stringify(model.sent[2].messages);
+  assert(seen.includes('select 1') && !seen.includes('save_note'), 'the look-up was lost, or the abandoned call was replayed');
+  assert(!toolNamesOf([model.sent[2]]).includes('hand_over') && !systemOf([model.sent[2]]).includes('call hand_over'), 'the full model was told to hand over');
+  eq(json.answer, 'Saved nothing; here is the answer.', 'answer');
+  // Two rates, two holds, both settled once with their own usage; one total.
+  const opens = creditCalls(credit, 'ai_credit_open').map((c) => c.args);
+  eq(opens.map((o) => o.p_model), ['claude-haiku-5-5', 'claude-test'], 'holds');
+  assert(opens[0].p_request === REQUEST_ID && opens[1].p_request !== REQUEST_ID && opens[1].p_source_ref === null, 'the second hold');
+  eq(creditCalls(credit, 'ai_credit_settle').map((c) => [c.args.p_request, c.args.p_outcome]).sort(), opens.map((o) => [o.p_request, 'succeeded']).sort(), 'settled');
+  eq(json.ai_credit, { status: 'charged', charged_micros: 5100 }, 'what the person is shown');
+  const ctx = auditRow(client).diagnostics.context;
+  eq(ctx.model_calls, ['claude-haiku-5-5', 'claude-haiku-5-5', 'claude-test'], 'the model behind each call');
+  eq(ctx.credit_requests, opens.map((o) => o.p_request), 'both holds are findable from the row');
+  eq(ctx.quick.handed_over, { why: 'needs_tool', round: 1 }, 'why it moved');
+});
+
+await test('a small-model answer that hands the work back is never what the person gets', async () => {
+  for (const [why, round] of [['dead_end', say("I can't find that store.")], ['asked', useTool('hand_over', {})], ['empty', { content: [], stop_reason: 'end_turn' }], ['declined', { content: [], stop_reason: 'refusal' }],
+    ['needs_tool', useTool('call_connected_tool', { connection: 'Mailbox', tool: 'search', arguments: {} })]]) {
+    const model = installModel([round, say('Net sales were $10.')]);
+    const { client, json } = await ask(BASIC, QUICK);
+    eq(json.answer, 'Net sales were $10.', why);
+    eq(model.sent[1].model, 'claude-test', why);
+    eq(quickOf(client).handed_over, { why, round: 0 }, 'why');
+  }
+  // Still looking after eight rounds, or three failed queries.
+  const long = installModel([...Array.from({ length: 8 }, (_, i) => toolRound(i)), say('Done.')]);
+  await ask(BASIC, QUICK);
+  eq(long.sent.map((b) => b.model).indexOf('claude-test'), 8, 'round it moved at');
+});
+
+await test('no credit for the full model: the small one finishes, still without acting', async () => {
+  const credit = creditDb({ open: (a) => (a.p_model === 'claude-test' ? { ok: false, reason: 'insufficient_credit' } : { ok: true, mode: 'enforce', held_micros: 1 }) });
+  const model = installModel([useTool('save_note', { note: 'x' }), useTool('hand_over', {}), say('That was not saved.')]);
+  const { client, json } = await askMetered(BASIC, credit, QUICK);
+  eq([...new Set(model.sent.map((b) => b.model))], ['claude-haiku-5-5'], 'models');
+  eq(wrote(client, 'silo_chat_notes').length, 0, 'the small model wrote');
+  eq(json.answer, 'That was not saved.', 'answer');
+  eq(creditCalls(credit, 'ai_credit_settle').length, 1, 'only the hold it had is settled');
+});
+
+await test('a handed-over question that ends without an answer is free on both holds', async () => {
+  const credit = creditDb();
+  installScriptedModel([useTool('hand_over', {}), { status: 400, body: 'bad request' }]);
+  await askMetered(BASIC, credit, QUICK);
+  eq(creditCalls(credit, 'ai_credit_settle').map((c) => c.args.p_outcome), ['failed', 'failed'], 'outcomes');
 });
 
 await test('describe_connected_tools answers how to call one system', async () => {
@@ -4398,7 +4521,7 @@ await test('the steps leave the answer and arrive beside it, and the log keeps t
   eq(json.answer, 'Not yet. That app sends purchase-order emails here.', 'answer');
   eq(json.next_steps, [{ label: 'Send a queued PO', ask: 'send the queued PO email' }], 'an errand was offered as a button, or a real step was lost');
   eq(auditRow(client).answer, json.answer, 'the log row');
-  assert(requestBlockOf(model.sent).includes('## Next steps the person can press'), 'the model was never told the form');
+  assert(systemOf(model.sent).includes('## Next steps the person can press'), 'the model was never told the form');
 });
 
 await test('a workspace with no outside actions is not told about buttons, and a stray block is never shown', async () => {
@@ -5025,6 +5148,42 @@ const CANVAS_SKILLS = [
   skillRow('field_factory_contact_email'),
   skillRow('field_marketing_item_notes', { allowed: false }),
 ];
+await test('the small model is sent no tool the provider runs itself; the full one it hands to is', async () => {
+  const model = installModel([useTool('hand_over', {}), say('Done.')]);
+  await ask(BASIC, QUICK);
+  assert(!model.sent[0].tools.some((t) => !t.input_schema), 'a web search was offered to the small model');
+  assert(toolNamesOf([model.sent[1]]).includes('web_search'), 'the full model lost its web search');
+});
+
+await test('an answer cut off before the hand-over is not left for the full model to finish', async () => {
+  const cut = { content: [{ type: 'text', text: 'Sales by store were $4 and $6.' }], stop_reason: 'max_tokens' };
+  // Straight after the cut, and after an empty try at carrying on.
+  for (const between of [[], [{ content: [], stop_reason: 'end_turn' }]]) {
+    const model = installModel([toolRound(1), cut, ...between, useTool('hand_over', {}), say('Net sales were $10.')]);
+    const { json } = await ask(BASIC, QUICK);
+    const full = model.sent.at(-1);
+    eq(full.model, 'claude-test', 'who answered');
+    const seen = JSON.stringify(full.messages);
+    assert(seen.includes('select 1'), 'the look-up was lost');
+    assert(!seen.includes('Sales by store were') && !/Continue directly from where|exactly where it stopped/.test(seen), 'told to finish a draft nobody has');
+    eq(json.answer, 'Net sales were $10.', 'answer');
+  }
+});
+
+await test('a canvas review is the full model\'s to open', async () => {
+  const body = { ...BASIC, surface: 'beacon' };
+  const extra = { ...QUICK, operationRows: CANVAS_SKILLS };
+  const review = nativeSkillRound({ skill: 'task_due_date', name: 'Supply Review', value: '2027-01-20' });
+  const moved = installModel([review, say('Nothing to change.')]);
+  const after = await ask(body, extra);
+  eq(moved.sent.map((b) => b.model), ['claude-haiku-5-5', 'claude-test'], 'models');
+  assert(!after.json.canvas_native_skill, 'the small model opened it');
+  // Not even when there is no credit for the full one.
+  const credit = creditDb({ open: (a) => (a.p_model === 'claude-test' ? { ok: false, reason: 'insufficient_credit' } : { ok: true, mode: 'enforce', held_micros: 1 }) });
+  installModel([review, say('That was not opened.')]);
+  const stuck = await askMetered(body, credit, extra);
+  assert(!stuck.json.canvas_native_skill, 'the small model opened it');
+});
 await test('Beacon natural requests open caller-allowed typed reviews and settle AI usage without writing', async () => {
   for (const [q, choice, expected] of [
     ['draft new purchase order', {skill:'purchase_order_draft'}, {id:'purchase_order_draft'}],
