@@ -4059,6 +4059,18 @@ await test('no credit for the full model: the small one finishes, still without 
   eq(creditCalls(credit, 'ai_credit_settle').length, 1, 'only the hold it had is settled');
 });
 
+await test('no credit for the full model: the person still never reads that an earlier answer was unchecked', async () => {
+  const refuse = () => creditDb({ open: (a) => (a.p_model === 'claude-test' ? { ok: false, reason: 'insufficient_credit' } : { ok: true, mode: 'enforce', held_micros: 1 }) });
+  const back = say('Net sales were $9. My last answer was not verified.');
+  installModel([back]);
+  eq((await askMetered(BASIC, refuse(), QUICK)).json.answer, 'Net sales were $9.', 'ordinary answer');
+  // Refused once already, then out of rounds: the forced final answer.
+  const model = installModel([...Array.from({ length: 28 }, (_, i) => toolRound(i)), back]);
+  const { json } = await askMetered(BASIC, refuse(), QUICK);
+  eq(model.remaining(), 0, 'the forced final answer was not reached');
+  eq(json.answer.includes('Net sales were $9.') && !/not verified/.test(json.answer), true, `forced: ${json.answer}`);
+});
+
 await test('a handed-over question that ends without an answer is free on both holds', async () => {
   const credit = creditDb();
   installScriptedModel([useTool('hand_over', {}), { status: 400, body: 'bad request' }]);

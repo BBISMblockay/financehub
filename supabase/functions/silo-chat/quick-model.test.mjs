@@ -77,7 +77,16 @@ test('an earlier answer called unchecked is set aside; a real correction and a s
     assert.equal(Q.handOverReason({ text: t, looked: 2 }), 'takes_back', t);
   }
   for (const t of ["There are 12 open. I haven't checked QuickBooks.", 'My earlier figure of 5 was wrong: the same match returns 7, so use 7.', 'I labelled my last table with the wrong day; yesterday was the 28th.',
-    "My last answer covered November; December is 40.\n\nI didn't check the 30-day window.", 'These are claims, not verified sales.', 'BANK-1 was not checked in before Friday.']) assert.equal(Q.takesBack(t), false, t);
+    "My last answer covered November; December is 40.\n\nI didn't check the 30-day window.", 'These are claims, not verified sales.', 'BANK-1 was not checked in before Friday.',
+    "My last answer covered November; December is 40. I haven't checked the 30-day window.", "My last answer covered November; I haven't checked December."]) assert.equal(Q.takesBack(t), false, t);
+});
+
+test('with no full model to be had, only the take-back goes', () => {
+  assert.equal(Q.withoutTakeBack("Four are open, $1,250.50 in all. My last answer was not verified. Two are late."), 'Four are open, $1,250.50 in all. Two are late.');
+  assert.equal(Q.withoutTakeBack("Four are open.\n\nI need to correct my last answer. It listed two, and there are three. I hadn't checked the rest.\n\n- One\n- Two"), 'Four are open.\n\nIt listed two, and there are three. \n\n- One\n- Two');
+  assert.match(Q.withoutTakeBack('My earlier answer was not verified.'), /could not finish checking/);
+  const plain = "Net sales were $9.\n\nI haven't checked refunds.";
+  assert.equal(Q.withoutTakeBack(plain), plain);
 });
 
 test('an answer that hands the work back, and one that only finds nothing', () => {

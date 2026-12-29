@@ -100,14 +100,36 @@ export const QUICK_MAX_FAILED = 3;
 export const HAND_OVER_LATEST_MS = 140_000;
 
 // The small model is not shown the look-ups behind an earlier answer, and at
-// times tells the person that answer was never checked. Only a paragraph that
-// names the earlier answer AND says it was unchecked: "I haven't checked
-// QuickBooks" is a limit of this answer, and a figure corrected against a new
-// look-up is a correction.
-const EARLIER = /\b(?:(?:my|the|that) (?:last|earlier|previous|prior|first) (?:answer|reply|response|message|table|figures?|numbers?)|(?:I|I'd|I had) (?:\w+ )?(?:gave|told you|said|listed|quoted) (?:\w+ )?(?:earlier|before))\b/i;
+// times tells the person that answer was never checked. Either one clause names
+// the earlier answer and says it was unchecked, or a sentence corrects it and a
+// later one in the same paragraph says so. "I haven't checked QuickBooks" is a
+// limit of this answer, and a figure corrected against a new look-up is a
+// correction: both stand.
+const EARLIER = /\b(?:my|the|that) (?:last|earlier|previous|prior|first) (?:answer|reply|response|message|table|figures?|numbers?)\b/i;
+const CORRECTS = /\b(?:correct(?:ion|ing)?|wrong|mistaken?|went beyond|take back|retract)\b/i;
 const UNCHECKED = /\b(?:(?:had|did|have)(?: not|n['’]t) (?:\w+ )?(?:check|quer|run\b|ran\b|verif|pull|look)\w*|(?:was|were|are|is)(?: not|n['’]t) (?:\w+ )?(?:backed|verified|checked|pulled|drawn|taken|based)|beyond what I (?:had )?(?:check|verif|look)\w*|unverified)/i;
+const clauses = (p) => p.match(/[^.!?;]+(?:[.!?;]+(?=\s|$|\*)|[.!?;](?=\S)|$)\s*/g) || [];
+/** Which clauses of a paragraph take an earlier answer back.
+ *  @param {string} p @returns {{ text: string, back: boolean }[]} */
+function marked(p) {
+  let correcting = -1;
+  const out = clauses(p).map((text) => ({ text, back: EARLIER.test(text) && UNCHECKED.test(text) }));
+  out.forEach((c, i) => {
+    if (EARLIER.test(c.text) && CORRECTS.test(c.text)) correcting = i;
+    else if (correcting >= 0 && UNCHECKED.test(c.text)) { c.back = true; out[correcting].back = true; }
+  });
+  return out;
+}
+const PARAGRAPH = /(\n\s*\n)/;
 /** @param {string} text */
-export const takesBack = (text) => String(text || '').split(/\n\s*\n/).some((p) => EARLIER.test(p) && UNCHECKED.test(p));
+export const takesBack = (text) => String(text || '').split(PARAGRAPH).some((p) => marked(p).some((c) => c.back));
+/** The answer without those clauses, for when the full model cannot be had.
+ *  @param {string} text @returns {string} */
+export function withoutTakeBack(text) {
+  if (!takesBack(text)) return text;
+  const left = String(text).split(PARAGRAPH).map((p) => (marked(p).some((c) => c.back) ? marked(p).filter((c) => !c.back).map((c) => c.text).join('') : p)).join('').trim();
+  return left || 'SILO could not finish checking this one. Ask it again to have it looked up.';
+}
 
 /** Why the small model's response should be set aside for the full model, or
  *  null to go on with it. Read before any of its tools run.

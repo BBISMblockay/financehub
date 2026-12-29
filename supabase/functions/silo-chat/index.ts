@@ -198,7 +198,7 @@ import {
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
 import { readOnlyClient, readOnlyFetch } from './rehearsal-lib.mjs';
 import { requestSavings, bankAllowed, cacheTranscript, briefConnectionsSection, describeConnectedTools, DESCRIBE_CONNECTED_TOOL, namesOnlyIndex } from './savings-lib.mjs';
-import { DEFAULT_QUICK_MODEL, HAND_OVER_LATEST_MS, QUICK_RULE, QUICK_READS, handOverReason, mergeCredit, withoutThinking, quickModelOn, quickTools, startsQuick } from './quick-model-lib.mjs';
+import { DEFAULT_QUICK_MODEL, HAND_OVER_LATEST_MS, QUICK_RULE, QUICK_READS, handOverReason, mergeCredit, withoutThinking, quickModelOn, quickTools, startsQuick, withoutTakeBack } from './quick-model-lib.mjs';
 import { DEFAULT_CHAT_MODEL, modelRequestControls, resolveEffort, steerForcedTool, bankChatModel } from './model-request-lib.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
 import { classifyRequestMode } from './request-mode-lib.mjs';
@@ -2729,6 +2729,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // the steps travel beside it. Stripped even where the buttons are off,
       // so a stray block is never shown as text.
       rawText = gmailCheckedAnswer(rawText, gmailReadIntent, gmailReadPlan);
+      // Still the small model's words: no hand-over was to be had.
+      if (onQuick) rawText = withoutTakeBack(rawText);
       if (trackerRequest) rawText = buildResultText(canvasBuild, buildContext, buildLeftOut);
       const { text: stepped, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });
       const text = scrubInternalNames(stepped, [
