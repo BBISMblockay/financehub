@@ -40,6 +40,10 @@ on:
         description: 'Audit ids of past questions to ask again instead of the scenarios'
         required: false
         default: ''
+      stop:
+        description: 'With replay: press Stop this many seconds into each question, e.g. 2,8'
+        required: false
+        default: ''
       seed:
         description: Write or reset the BANK- records first
         type: boolean
@@ -84,6 +88,7 @@ jobs:
           MODEL: ${{ inputs.model }}
           SAVINGS: ${{ inputs.savings }}
           REPLAY: ${{ inputs.replay }}
+          STOP: ${{ inputs.stop }}
           SEED: ${{ inputs.seed }}
           PROVISION: ${{ inputs.provision }}
           EMAIL_DOMAIN: ${{ inputs.email_domain }}
@@ -95,6 +100,7 @@ jobs:
           [ -n "$MODEL" ] && args+=(--model "$MODEL")
           [ -n "$SAVINGS" ] && args+=(--savings "$SAVINGS")
           [ -n "$REPLAY" ] && args+=(--replay "$REPLAY")
+          [ -n "$STOP" ] && args+=(--stop "$STOP")
           [ "$SEED" = "true" ] && args+=(--seed)
           # The domain names the bank's users on every run, not only when they are made.
           [ -n "$EMAIL_DOMAIN" ] && args+=(--email-domain "$EMAIL_DOMAIN")
