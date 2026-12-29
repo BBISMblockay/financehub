@@ -5942,7 +5942,9 @@ const sharedRowsOf = (kind, src) => ((WHOLE || S.d).feed || []).filter((f) => f.
 function shareItem(kind, srcId, title, sub, img, payload, allowed = null) {
   const progs = shareProgs();
   const has = sharedRowsOf(kind, srcId).filter((f) => progs.some((p) => p.id === f.program_id));
-  const stop = () => btn('Stop sharing', 'feed-remove', { id: has.map((f) => f.id).join(',') });
+  // One button, so only for the programs the header shows.
+  const mine = has.filter(inLens);
+  const stop = () => (mine.length ? btn('Stop sharing', 'feed-remove', { id: mine.map((f) => f.id).join(',') }) : '');
   if (progs.length < 2) {
     const action = !MANAGE ? (has.length ? pill('shared', 'pos') : '')
       : has.length ? stop()
@@ -8920,7 +8922,9 @@ const A = {
     const boxes = [...document.querySelectorAll('#afDialogBody .af-who')];
     const items = [...new Set(boxes.map((x) => x.dataset.item))];
     // Each program's list is its own save; one nobody touched is left alone.
-    const todo = items.length > 1 ? items.filter((it) => boxes.some((x) => x.dataset.item === it && x.checked !== x.defaultChecked)) : [id];
+    // The rows are the boxes' own, never the row the dialog was opened from:
+    // that program may have nobody to list.
+    const todo = items.length > 1 ? items.filter((it) => boxes.some((x) => x.dataset.item === it && x.checked !== x.defaultChecked)) : items;
     if (!todo.length) { S.feedWho = null; return 'Nothing changed.'; }
     const said = [];
     for (const it of todo) {
@@ -8934,7 +8938,7 @@ const A = {
         throw new Error(`${said.join(' ')} ${pg} was not changed: ${friendly(r.error)}`);
       }
       const n = Number(r.data?.named ?? want.length);
-      said.push(items.length > 1 ? `${pg}: ${n ? `${num(n)} creator(s)` : 'everyone'}.` : n ? `Shared with ${num(n)} creator(s).` : 'Shared with everyone in this program.');
+      said.push(items.length > 1 || it !== id ? `${pg}: ${n ? `${num(n)} creator(s)` : 'everyone'}.` : n ? `Shared with ${num(n)} creator(s).` : 'Shared with everyone in this program.');
     }
     S.feedWho = null;
     await reload();

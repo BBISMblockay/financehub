@@ -37,6 +37,10 @@ const MUTATIONS = {
   otherstore: [JS, '  return !a || !b || a === b;', '  return true;'],
   whomixed: [JS, '(x) => x.program_id === it.program_id && x.status', '(x) => x.status'],
   whoall: [JS, "items.filter((it) => boxes.some((x) => x.dataset.item === it && x.checked !== x.defaultChecked))", 'items'],
+  // The save goes to the row the dialog was opened from, not the one ticked.
+  whoanchor: [JS, 'x.checked !== x.defaultChecked)) : items;', 'x.checked !== x.defaultChecked)) : [id];'],
+  // Stop sharing under a narrowed header stops it in the other programs too.
+  stoplens: [JS, 'const mine = has.filter(inLens);', 'const mine = has;'],
   dmlink: [JS, 'function dmText(x) {\n  const p = progOf(x) || prog();', 'function dmText(x) {\n  const p = S.programs[0];'],
   queuetag: [JS, "    ...progCol,\n    // A DM has", '    // A DM has'],
   exportmixed: [JS, 'const pgs = [...new Set(picks.map((x) => x.program_id))];', 'const pgs = [S.programId];'],
@@ -271,6 +275,29 @@ const ready = () => { const el = document.getElementById('homeBody'); return !!e
     await many.waitForFunction(() => document.querySelector('#shareBody .af-ctile-media[data-id="last"] img'), null, { timeout: 5000 }).catch(() => {});
     R.ok('and the oldest still gets its picture', await many.evaluate(() => !!document.querySelector('#shareBody .af-ctile-media[data-id="last"] img')));
     await many.close();
+
+    // ── Only one program has anybody to name ──
+    const lone = await open({ ...tables, affiliates: [...tables.affiliates.filter((x) => x.program_id !== A), { ...tables.affiliates[1], id: 'b2', display_name: 'Bea Beta', contact_email: 'bea@creator.invalid' }] });
+    await share(lone, 'shared');
+    await lone.click(`${row('Mud season')} [data-act="feed-who"]`);
+    await lone.check('#afDialogBody .af-who[value="b2"]');
+    await lone.click('#afDialogBody [data-act="feed-who-save"]');
+    await lone.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'rpc:affiliate_feed_set_audience'), null, { timeout: 5000 });
+    R.eq(await lone.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'rpc:affiliate_feed_set_audience').map((q) => [q.args.p_item, q.args.p_affiliates, [...q.args.p_scope].sort()])), [['f3', ['b2'], ['b2', 'bb']]], 'who sees it is saved to the program of the person ticked');
+    await lone.close();
+
+    // ── Stop sharing from the source list stays inside the header's program ──
+    const stop = await open({ ...tables, launch_calendar: [...tables.launch_calendar, { ...tables.launch_calendar[0], id: 'L3', title: 'Winter Drop' }, { ...tables.launch_calendar[0], id: 'L4', title: 'Beta Drop' }],
+      affiliate_feed_items: [feed('w1', A, 'launch', 'L3', 'Winter Drop', 1), feed('w2', B, 'launch', 'L3', 'Winter Drop', 1), feed('w3', A, 'launch', 'L4', 'Beta Drop', 1), feed('w4', B, 'launch', 'L4', 'Beta Drop', 1)] });
+    await stop.selectOption('#programSel', A);
+    await share(stop, 'launches');
+    await stop.click(`${row('Winter Drop')} [data-act="feed-remove"]`);
+    await stop.waitForFunction(() => /No longer shared/.test(document.getElementById('status').textContent), null, { timeout: 5000 });
+    R.eq((await wrote(stop, 'affiliate_feed_items', 'delete'))[0].f.id, ['w1'], 'Stop sharing leaves the program the header hides alone');
+    await stop.selectOption('#programSel', '*');
+    await share(stop, 'launches');
+    R.eq(await stop.getAttribute(`${row('Beta Drop')} [data-act="feed-remove"]`, 'data-id'), 'w3,w4', 'on All programs it stops both');
+    await stop.close();
 
     // ── A product page belongs to a store ──
     const two = await open({ ...tables, affiliate_programs: tables.affiliate_programs.map((x) => (x.id === B ? { ...x, shop_domains: ['two.myshopify.com'] } : x)) });

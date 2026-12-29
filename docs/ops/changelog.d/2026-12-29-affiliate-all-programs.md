@@ -22,4 +22,7 @@ not list waiting posts or product requests at all.
 
 Program access is the database's: `affiliate_program_scope_guard()` already refuses a write to a
 program the person was not given. No migration, no function deploy. Tests:
-`v2/tests/browser/affiliate-all-programs.test.js`, 26 mutations in `v2-inventory-tests.yml`.
+`v2/tests/browser/affiliate-all-programs.test.js`, 28 mutations in `v2-inventory-tests.yml`.
+
+Review cycle 1 found two: "Who sees it" saved to the row the dialog was opened from when only another
+program had people to list, and Stop sharing in the source lists reached programs the header hid.
