@@ -1,0 +1,81 @@
+/* Beacon canvas home — cohesion spike (B): one measure, type steps, scale-matched chrome.
+ * Scoped to .tc-preview-beacon at home. Linked after canvas-design.css for review; delete or merge if rejected. */
+
+/* One column width for greeting, command bar, and findings (was 62rem / 52rem / 88rem in different files). */
+#silo-app .tc-preview-beacon.tc-beacon-at-home:has(.sf-home) {
+  --tc-home-width: min(100%, 42rem);
+}
+@media (min-width: 900px) {
+  #silo-app .tc-preview-beacon.tc-beacon-at-home:has(.sf-home) {
+    --tc-home-width: 52rem;
+  }
+}
+
+/* Type ladder: page greeting > finding title > body > section labels > meta. */
+#silo-app .tc-preview-beacon.tc-beacon-at-home .sf-sec > h2,
+#silo-app .tc-preview-beacon .sf-top h2 {
+  margin-bottom: 6px;
+  font: 600 13px/1.35 var(--bcn-font);
+  color: var(--bcn-ink-2);
+  letter-spacing: 0;
+  text-transform: none;
+}
+#silo-app .tc-preview-beacon .sf-sec > h2 small {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--bcn-ink-3);
+}
+#silo-app .tc-preview-beacon .sf-sec > .sf-item > .sf-row .sf-head {
+  font-size: 15px;
+  line-height: 1.35;
+}
+#silo-app .tc-preview-beacon .sf .sf-stake {
+  font-size: 15px;
+}
+#silo-app .tc-preview-beacon .sf-none {
+  padding: 12px 14px;
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--bcn-ink-2);
+}
+#silo-app .tc-preview-beacon .sf-in {
+  padding-inline: 14px;
+  padding-bottom: 14px;
+}
+#silo-app .tc-preview-beacon .sf-in > .sf-body {
+  margin-top: 8px;
+  padding-top: 12px;
+  gap: 12px 20px;
+}
+#silo-app .tc-preview-beacon .sf-facts b {
+  font-size: 13px;
+}
+#silo-app .tc-preview-beacon .sf-sec > .sf-item > .sf-row {
+  min-height: 56px;
+  padding: 10px 14px;
+}
+
+/* Command bar matches the same measure; slightly calmer border so it does not overpower section labels. */
+#silo-app .tc-preview-beacon.tc-beacon-at-home .tc-cmd {
+  min-height: 48px;
+  border-width: 1px;
+  border-color: var(--bcn-border-strong);
+}
+#silo-app .tc-preview-beacon.tc-beacon-at-home .tc-cmd:focus-within {
+  border-width: 1px;
+}
+
+@media (max-width: 760px) {
+  #silo-app .tc-calm.tc-beacon-at-home .tc-header-identity .tc-canvas-greeting {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -.02em;
+  }
+  #silo-app .tc-preview-beacon .tc-focus > .sf-home {
+    padding-top: 12px;
+  }
+  #silo-app .tc-preview-beacon .sf-sec > .sf-item .sf-in .sf-acts .bcn-btn--primary {
+    flex: 1;
+    min-height: 44px;
+  }
+}
