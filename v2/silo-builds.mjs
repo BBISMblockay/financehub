@@ -17,7 +17,7 @@
  */
 import * as C from './silo-build-core.mjs?v=8';
 import * as V from './silo-build-views.mjs?v=1';
-import * as R from './silo-reply-match.mjs?v=3';
+import * as R from './silo-reply-match.mjs?v=4';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
 const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
@@ -683,7 +683,7 @@ export function statusWords(name, value) {
   return STATUS_NAME.test(plain(name)) && /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(v) ? v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, ' ') : v;
 }
 
-function cellInput(col, value, onChange, readOnly, over) {
+function cellInput(col, value, onChange, readOnly, over, long = !!col.fill) {
   if (readOnly) {
     // A source's address and time are drawn for a person, whatever type the
     // column was given: a web address is a link named by its site, an ISO
@@ -719,8 +719,8 @@ function cellInput(col, value, onChange, readOnly, over) {
     n = el('input', 'sb-check'); n.type = 'checkbox'; n.checked = value === true || value === 'true';
     n.addEventListener('change', () => onChange(n.checked));
     return n;
-  } else if (col.fill && col.type === 'text') {
-    n = el('textarea', 'bcn-field sb-cell sb-filled'); n.rows = String(value || '').length > 34 ? 2 : 1; n.value = value == null ? '' : String(value);
+  } else if (long && col.type === 'text') {
+    n = el('textarea', 'bcn-field sb-cell sb-filled'); n.rows = Math.min(5, Math.max(1, Math.ceil(String(value || '').length / 34))); n.value = value == null ? '' : String(value);
   } else {
     n = el('input', 'bcn-field sb-cell');
     n.type = col.type === 'date' ? 'date' : col.type === 'number' || col.type === 'money' || col.type === 'percent' ? 'number' : col.type === 'link' ? 'url' : 'text';
@@ -895,7 +895,14 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
       // Numbers line up under their right-aligned header.
       if (NUMERIC.has(c.type)) td.style.textAlign = 'right';
       const by = C.siloWrote(r, c.name) ? el('span', 'sb-silo', 'SILO') : null;
-      let cell = cellInput(c, r[c.name], (v) => { ctl.setCell(r._key, c.name, v); if (by) by.hidden = !C.siloWrote({ ...r, [c.name]: v }, c.name); }, !canEdit || !!c.field, over);
+      let cell = cellInput(c, r[c.name], (v) => { ctl.setCell(r._key, c.name, v); if (by) by.hidden = !C.siloWrote({ ...r, [c.name]: v }, c.name); }, !canEdit || !!c.field, over, !!c.fill || !!(grid.replies && grid.replies.words === c.name));
+      // The email a reply came in opens from its row; its dots change it.
+      if (by && canEdit && grid.replies && grid.replies.link === c.name) {
+        const field = cell, b = el('button', 'sb-col-more', '⋯');
+        b.type = 'button'; b.setAttribute('aria-label', 'Change ' + c.name); b.setAttribute('data-link-change', '');
+        cell = el('span'); cell.append(cellInput(c, r[c.name], null, true), b);
+        b.addEventListener('click', () => { cell.replaceWith(field); field.focus(); });
+      }
       if (opens && !ci && c.field && !cell.querySelector('a') && cell.tagName !== 'A') {
         const b = el('button', 'sb-row-open'); b.type = 'button'; b.setAttribute('data-row-open', ''); b.setAttribute('aria-expanded', String(open === String(r._key)));
         b.appendChild(cell); b.addEventListener('click', () => ctl.openRow(open === String(r._key) ? null : r._key)); cell = b;
