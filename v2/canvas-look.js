@@ -194,6 +194,12 @@
         top.append(bar);
         // The picture stands on the bar, so the bar's room is what is left under it.
         li.append(top, el('b', 'bcn-num', short({ value: v, semantic: sem })), el('small', null, p.label));
+        // Pressed, it is what the next question is about.
+        if (x.press) {
+          li.classList.add('cl-press'); li.setAttribute('role', 'button'); li.tabIndex = 0; li.setAttribute('aria-label', li.title);
+          li.addEventListener('click', function () { x.press(p.label); });
+          li.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); x.press(p.label); } });
+        }
         list.append(li);
       });
       x.body.replaceChildren(list);

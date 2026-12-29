@@ -144,6 +144,16 @@ await test('a FAST deferred request is answered directly and NOT stored again', 
   eq(rec.stored.length, 0, 'a directly-returned answer was stored too');
 });
 
+await test('...unless nothing else keeps it, and then once, fast or slow', async () => {
+  for (const ms of [0, 40]) {
+    const rec = recorder();
+    const h = withKeepAlive(async () => { await sleep(ms); return json({ answer: 'private' }); }, { firstByteMs: 15, storeResponse: rec.store, alsoStore: (_req, status) => status < 300 });
+    eq((await h(asyncReq())).status, ms ? 202 : 200, 'status');
+    await rec.done; await sleep(30);
+    eq(rec.stored.map((s) => s.body.answer).join(), 'private', 'stored once');
+  }
+});
+
 await test('the store is what is handed to waitUntil, so the worker outlives the delivery', async () => {
   const rec = recorder();
   const seen = [];
