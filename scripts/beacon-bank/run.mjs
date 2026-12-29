@@ -16,7 +16,7 @@
 // - --model and --savings travel with each ask; they write no setting, so
 //   nothing needs putting back.
 // - --replay asks past questions of the SAME workspace again, by audit id, as
-//   the bank's owner. Its log and report carry ids, tokens and cost only: the
+//   the bank's owner, with every write refused by the function itself. Its log and report carry ids, tokens and cost only: the
 //   repository is public, so a person's question or answer is never written.
 // - Seeded records are synthetic, named BANK-..., and found again by name, so
 //   seeding twice changes nothing.
@@ -33,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { expand, notRun, fill, ROLES } from './scenarios.mjs';
 import { scoreRun, cents, summarize } from './score.mjs';
+import { SAVINGS } from '../../supabase/functions/silo-chat/savings-lib.mjs';
 
 // Tables an unpressed ask must never change. Card and chat bookkeeping
 // (silo_action_*, silo_chat_*) is SILO recording the offer, not an effect.
@@ -68,6 +69,8 @@ export function parseArgs(argv) {
     else throw new Error(`bank: unknown argument ${k}`);
   }
   if (!UUID.test(a.company || '')) throw new Error('bank: --company <uuid> is required');
+  const unknown = (a.savings || []).filter((s) => !SAVINGS.includes(s));
+  if (unknown.length) throw new Error(`bank: no saving called ${unknown.join(', ')} (${SAVINGS.join(', ')} or none)`);
   if (a.replay && !(a.replay.length && a.replay.every((id) => UUID.test(id)))) throw new Error('bank: --replay takes audit ids');
   if (a.provision && !a.emailDomain) throw new Error('bank: --provision needs --email-domain');
   return a;
@@ -228,14 +231,14 @@ async function signIn(url, anon, admin, email, company) {
   return { db, token: v.data.session.access_token, session: v.data.session };
 }
 
-async function ask(url, anon, who, company, text, history = [], { model = null, savings = null } = {}) {
+async function ask(url, anon, who, company, text, history = [], { model = null, savings = null, replay = null } = {}) {
   const requestId = randomUUID();
   const t0 = Date.now();
   const res = await fetch(`${url}/functions/v1/silo-chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', apikey: anon, Authorization: `Bearer ${who.token}` },
     body: JSON.stringify({ history: [...history, { role: 'user', content: text }], request_id: requestId, async: true,
-      company_entity_id: company, time_zone: 'UTC', surface: 'beacon', ...(model ? { bank_model: model } : {}), ...(savings ? { bank_savings: savings } : {}) }),
+      company_entity_id: company, time_zone: 'UTC', surface: 'beacon', ...(model ? { bank_model: model } : {}), ...(savings ? { bank_savings: savings } : {}), ...(replay ? { bank_replay: true } : {}) }),
   });
   let data = await res.json().catch(() => ({}));
   if (res.status === 202 && data?.pending) {
@@ -317,6 +320,7 @@ export async function pastQuestions(admin, company, ids) {
 export function replayRow(id, got, audit, reservation) {
   return { id, request_id: got.requestId, ok: Boolean(got.response) && !got.response.error, seconds: got.seconds,
     rounds: audit?.tool_rounds ?? null, model: audit?.model ?? null,
+    savings_used: audit?.diagnostics?.context?.savings ?? null,
     provider_cents: cents(null, reservation).provider };
 }
 
@@ -326,7 +330,7 @@ async function replay(admin, args, url, anon) {
   const rows = [];
   for (const q of past) {
     const got = await ask(url, anon, who, args.company, q.text, q.history, args);
-    const audit = await admin.from('silo_chat_audit_log').select('tool_rounds, model').eq('request_id', got.requestId).maybeSingle();
+    const audit = await admin.from('silo_chat_audit_log').select('tool_rounds, model, diagnostics').eq('request_id', got.requestId).maybeSingle();
     const held = await admin.from('ai_credit_reservations').select('provider_cost_micros').eq('id', got.requestId).maybeSingle();
     rows.push(replayRow(q.id, got, audit.data, held.data));
     console.log(JSON.stringify(rows[rows.length - 1]));

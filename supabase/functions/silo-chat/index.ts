@@ -192,6 +192,7 @@ import {
   renderQueryResult,
 } from './evidence-scope.mjs';
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
+import { readOnlyClient, readOnlyFetch } from './rehearsal-lib.mjs';
 import { requestSavings, bankAllowed, cacheTranscript, briefConnectionsSection, describeConnectedTools, DESCRIBE_CONNECTED_TOOL, namesOnlyIndex } from './savings-lib.mjs';
 import { DEFAULT_CHAT_MODEL, modelRequestControls, resolveEffort, steerForcedTool, bankChatModel } from './model-request-lib.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
@@ -1255,6 +1256,24 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         company_changed: true,
       }, 409);
     }
+    // The scenario bank's own switches (bankChatModel, requestSavings, and a
+    // replay that may change nothing). Every ordinary ask skips this read.
+    const bankAsk = Boolean(body?.bank_model || body?.bank_savings || body?.bank_replay);
+    const { data: workspaceRow } = bankAsk && companyAtStart.companyId
+      ? await callerClient.from('entities').select('meta').eq('id', companyAtStart.companyId).maybeSingle()
+      : { data: null };
+    const workspaceMeta = (workspaceRow as { meta?: unknown } | null)?.meta;
+    // Refused rather than answered normally: a replay that lost its guard
+    // would be an ordinary question, free to write.
+    if (body?.bank_replay && !bankAllowed(workspaceMeta)) {
+      return reply({ error: 'This workspace does not allow replayed questions.', retryable: false }, 403);
+    }
+    // From here on every read, write and call in this handler goes through
+    // these two names, so a replay is read-only without each tool knowing.
+    if (body?.bank_replay) callerClient = readOnlyClient(callerClient);
+    const fetch: typeof globalThis.fetch = body?.bank_replay
+      ? readOnlyFetch(SUPABASE_URL) : (input, init) => globalThis.fetch(input, init);
+
     // Named workflow rather than a boolean: Product Concept is the first
     // structured workflow behind this boundary, not the only one intended.
     // `conceptMode` is still accepted because the UI is statically hosted
@@ -1965,12 +1984,6 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     }));
     const whatIfConnections = whatIfMayRead && actionsEnabled === true
       ? requestedWhatIfConnections(question, connections, mayCall) : [];
-    // Read only when a scenario-bank ask names how it wants to be answered
-    // (bankChatModel, requestSavings); every ordinary ask skips it.
-    const { data: workspaceRow } = (body?.bank_model || body?.bank_savings) && companyAtStart.companyId
-      ? await callerClient.from('entities').select('meta').eq('id', companyAtStart.companyId).maybeSingle()
-      : { data: null };
-    const workspaceMeta = (workspaceRow as { meta?: unknown } | null)?.meta;
     const savings = requestSavings(body?.bank_savings, workspaceMeta);
     // The Gmail action-item check forces its first call, so it needs the
     // arguments in front of it from the start.
@@ -2533,10 +2546,16 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       request_mode: trackerRequest ? 'canvas_artifact' : routed.mode,
       request_mode_reason: trackerRequest ? artifactKind : routed.reason,
       model: requestModel,
-      // A scenario-bank ask that chose its savings: which, and what each part
-      // of the prompt weighed, in characters.
+      // A scenario-bank ask that chose its savings: which it asked for, which
+      // this question really used, and what each part of the prompt weighed.
       ...(Array.isArray(body?.bank_savings) && bankAllowed(workspaceMeta) ? {
-        savings: [...savings],
+        savings_asked: [...savings],
+        savings: [
+          ...(savings.has('transcript') ? ['transcript'] : []),
+          ...(steadySection ? ['steady'] : []),
+          ...(briefApps && connectionsSection ? ['apps'] : []),
+          ...(savings.has('index') && !actionMode && schemaSlice.indexText ? ['index'] : []),
+        ],
         prompt_chars: { tools: JSON.stringify(requestTools).length, blocks: systemPrompt.map((b: { text: string }) => b.text.length) },
       } : {}),
       // The cached prefix this question used, for silo-chat-prompt-warm to
@@ -2553,7 +2572,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // Writing it elsewhere keeps that query reading only the prefix it can
       // actually warm. The lean prefix is not warmed at all: on the small
       // model a cold write of it is about 1c, so there is nothing to protect.
-      ...(trackerRequest
+      // A scenario-bank ask that chose its model or savings is the same case.
+      ...(bankAsk && bankAllowed(workspaceMeta)
+        ? { prompt_prefix_sha256_bank: promptPrefixSha, prompt_prefix_parts_bank: promptPrefixParts }
+        : trackerRequest
         ? { prompt_prefix_sha256_artifact: promptPrefixSha, prompt_prefix_parts_artifact: promptPrefixParts }
         : actionMode
         ? { prompt_prefix_sha256_action: promptPrefixSha, prompt_prefix_parts_action: promptPrefixParts }

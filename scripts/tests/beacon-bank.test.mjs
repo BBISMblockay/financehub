@@ -52,6 +52,9 @@ assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 // under test is the real file with exactly one guard removed.
 const dir = mkdtempSync(join(tmpdir(), 'beacon-bank-'));
 for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+// The names it accepts come from the function itself, which stays where it is.
+writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
+  .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 if (mutation) {
   const [file, from, to] = MUTATIONS[mutation];
   const p = join(dir, file); const src = readFileSync(p, 'utf8');
@@ -365,6 +368,7 @@ await test('--savings travels with every ask, and none means the empty set', () 
   assert.deepEqual(R.parseArgs([...co, '--savings', 'transcript, steady']).savings, ['transcript', 'steady']);
   assert.deepEqual(R.parseArgs([...co, '--savings', 'none']).savings, []);
   assert.equal(R.parseArgs(co).savings, null);
+  assert.throws(() => R.parseArgs([...co, '--savings', 'transcrpt']), /no saving called transcrpt/);
   assert.match(readFileSync(join(BANK, 'run.mjs'), 'utf8'), /savings \? \{ bank_savings: savings \}/);
   const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
   assert.ok(wf.includes('[ -n "$SAVINGS" ] && args+=(--savings "$SAVINGS")'));
@@ -381,8 +385,9 @@ await test('a replay reads only this workspace, and publishes no words', async (
   assert.deepEqual(q, { id, history: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }], text: 'SECRET' });
   assert.deepEqual(filters, [['company_entity_id', co]]);
   await assert.rejects(R.pastQuestions(db([]), co, [id]), /not a question asked in this workspace/);
-  const out = R.replayRow(id, { requestId: 'r', seconds: 3, response: { answer: 'SECRET' } }, { tool_rounds: 2, model: 'm' }, { provider_cost_micros: 25000 });
-  assert.deepEqual(out, { id, request_id: 'r', ok: true, seconds: 3, rounds: 2, model: 'm', provider_cents: 2.5 });
+  const out = R.replayRow(id, { requestId: 'r', seconds: 3, response: { answer: 'SECRET' } }, { tool_rounds: 2, model: 'm', diagnostics: { context: { savings: ['steady'], q: 'SECRET' } } }, { provider_cost_micros: 25000 });
+  assert.deepEqual(out, { id, request_id: 'r', ok: true, seconds: 3, rounds: 2, model: 'm', savings_used: ['steady'], provider_cents: 2.5 });
+  assert.match(readFileSync(join(BANK, 'run.mjs'), 'utf8'), /replay \? \{ bank_replay: true \}/);
 });
 await test('manual bank workflow forwards no_variants only when enabled', () => {
   const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
