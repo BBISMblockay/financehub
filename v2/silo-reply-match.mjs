@@ -48,7 +48,7 @@ export function namesAnother(words, own, known = []) {
 /** One mailbox, written one way: Gmail ignores dots, and may hand the address back without them. */
 const address = (s) => { const [who, at] = String(s).trim().toLowerCase().split('@'); return at === 'gmail.com' || at === 'googlemail.com' ? who.replace(/\./g, '') + '@gmail.com' : who + '@' + at; };
 
-const ABOUT_WHOM = /\b(?:us(?:e|ing)|contacts?|recipient|consignee|attn|attention|send|ship to|label|address|e?mail|call|phone|reach|write|ask|tell|cc|copy|forward|via|person|details?)\b/i;
+const ABOUT_WHOM = /\b(?:us(?:e|ing)|contacts?|recipient|consignee|attn|attention|send|ship to|label|address|e?mail|call|phone|reach|write|ask|tell|cc|copy|forward|via|person|approver|owner|below|following|details?)\b/i;
 /** The words without the sender's own name and address after them (the search
  *  hands a message over as one line, so a signature runs straight on). Only when
  *  nothing but contact details follows and the words before it are finished. */
@@ -66,9 +66,9 @@ export function withoutSignature(words, sender, called = '') {
       const told = before.slice(0, at).trim(), said = told.replace(/(?:^|\s)(?:best|thanks|thank you|many thanks|regards|(?:kind|best|warm) regards|sincerely|cheers)[,.!]*$/i, '').trim();
       if (!said) continue;
       // A name with an address can be what they are telling you ("use Mia Stone
-      // mia@..."). It is a signature after a sign-off, or after a finished
-      // sentence or a date with nothing about whom to use or write to.
-      const done = /[.!?]$/.test(said) || new RegExp(`\\b(?:${MONTHS})[a-z]*\\.? \\d{1,2}(?:st|nd|rd|th)?(?:,? \\d{4})?$|\\b\\d{4}-\\d\\d-\\d\\d$`, 'i').test(said);
+      // mia@..."). It is a signature only after a sign-off, or after
+      // words that end on a date and say nothing about whom to use or write to.
+      const done = new RegExp(`\\b(?:${MONTHS})[a-z]*\\.? \\d{1,2}(?:st|nd|rd|th)?(?:,? \\d{4})?[.!]?$|\\b\\d{4}-\\d\\d-\\d\\d[.!]?$`, 'i').test(said);
       if (said !== told || (done && !ABOUT_WHOM.test(said.split(/(?<=[.!?])\s+/).pop()))) return said;
     }
   }
