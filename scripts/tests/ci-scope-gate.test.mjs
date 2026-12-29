@@ -431,3 +431,16 @@ test('every step of the split board job belongs to a part that runs', () => {
   });
   assert.deepEqual([...new Set(used)].sort(), [...parts].sort(), 'and every part has steps');
 });
+
+test('no job asks for a matrix value it does not have', () => {
+  // Two splits of one job merged cleanly on 2026-12-29 and left steps saying
+  // `if: matrix.part == ...` in a job with no matrix: never run, never red.
+  for (const file of FILES) {
+    for (const [name, text] of jobs(read(file))) {
+      const code = text.replace(/^\s*#.*$/gm, '');
+      for (const [, key] of code.matchAll(/\bmatrix\.([a-z_]+)/g)) {
+        assert.match(code, new RegExp(`^ {4}strategy:[\\s\\S]*^ {8}(?:- )?${key}:`, 'm'), `${file}: job ${name} reads matrix.${key} and has none`);
+      }
+    }
+  }
+});
