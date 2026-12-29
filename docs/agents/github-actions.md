@@ -147,7 +147,7 @@ for themselves, so a verdict here says nothing about them.
 
 | Change | Runs |
 |---|---|
-| `supabase/`, any script or library, a manifest, `sync-tests.yml`, an unknown path, a sign-in / permission / money page | every database job |
+| `supabase/`, any script or library, a manifest, `sync-tests.yml`, an unknown path, a page-folder file of a kind the scope cannot trace (`.wasm`, `.json`; page tests run in full too), a sign-in / permission / money page | every database job |
 | Only ordinary pages, single test files, docs, other workflows | the database jobs whose suites read a changed file |
 | The Beacon shell, a stylesheet many pages load or nothing is seen to load, `pages/config.js`, `mfa.js`, `login.html`, `set-password.html`, the test harness, `v2-inventory-tests.yml` | every page guard |
 | Another script or stylesheet | the guards of every page that loads it, through other scripts |

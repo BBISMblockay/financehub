@@ -220,7 +220,7 @@ test('the shared area covers what every v2 page mounts', () => {
     'v2/silo-chrome.js',
     'v2/nav-config.js',
     'v2/v2-shell.js',
-    'shared-style:v2/beacon.css',
+    'shared:v2/beacon.css',
     'pages/config.js',
     'pages/login.html',
     'v2/tests/lib/harness.js',
@@ -559,7 +559,8 @@ test('an ordinary page runs only the database jobs that read it, and a suite its
   for (const [name, text] of jobs(source)) {
     if (!/outputs\.run/.test(gatedIf(text) || '')) continue;
     const ran = new Set([...text.replace(/^\s*#.*$/gm, '').matchAll(/scripts\/tests\/[A-Za-z0-9_-]+\.test\.mjs/g)].map((m) => m[0]));
-    for (const suite of ran) assert.ok(logicJobs([suite], cwd, source).run.includes(name), `${suite} would skip ${name}`);
+    const { files } = jobReads(text, cwd);
+    for (const suite of ran) assert.ok(files.has(suite), `${suite} would skip ${name}`);
   }
 });
 
@@ -581,6 +582,25 @@ test('a deleted or moved file runs every database job, through the real scope an
   const outputs = scoped(({ write }) => write('v2/plain-page.html', 'changed'));
   assert.equal(outputs.run, ',');
   assert.deepEqual(problems(skipAll(outputs), source, 'passed'), [], 'and an ordinary page may skip them');
+});
+
+test('a kind of file nobody can trace runs everything in both workflows, through the real scope and verdict', (t) => {
+  const skipAll = (source, outputs) => Object.fromEntries([...jobs(source).keys()].filter((n) => n !== 'passed')
+    .map((n) => [n, { result: /outputs\./.test(gatedIf(jobs(source).get(n)) || '') ? 'skipped' : 'success', outputs }]));
+  for (const path of ['v2/new-layout.wasm', 'v2/data.json', 'v3/worker.ts', 'pages/noextension', 'v2/tests/browser/case.xyz', 'v2/Odd.HTML']) {
+    // The file exists, on both sides and here, and an ordinary page beside it hides nothing.
+    const h = scopeHistory(t, ({ write }) => { write(path, 'changed'); write('v2/plain-page.html', 'changed'); },
+      ({ write }) => { write(FILES[1], read(FILES[1])); write(path); });
+    for (const file of FILES) {
+      const source = read(file);
+      const outputs = h.runWorkflowScope({}, file);
+      if (file === FILES[0]) assert.equal(outputs.shared, 'true', path);
+      const gated = [...jobs(source)].filter(([, text]) => /outputs\./.test(gatedIf(text) || '')).map(([name]) => name);
+      const red = problems(skipAll(source, outputs), source, 'passed').join('\n');
+      assert.ok(gated.length >= 10, file);
+      for (const name of gated) assert.ok(red.includes(name), `${path}: ${name} may not be skipped in ${file}`);
+    }
+  }
 });
 
 test('a name built at run time is read as everything it could be', (t) => {

@@ -180,12 +180,12 @@ jobs:
 
           node scripts/lib/ci-scope.mjs pages < /tmp/changed.txt > /tmp/reach.txt \
             || all_in_scope 'Could not follow what the change reaches -- run all guards.'
-          { cat /tmp/changed.txt; grep '^shared-style:' /tmp/reach.txt || true; } > /tmp/shared.txt
+          { cat /tmp/changed.txt; grep '^shared:' /tmp/reach.txt || true; } > /tmp/shared.txt
           pages=$(node scripts/lib/ci-scope.mjs listed .github/workflows/v2-inventory-tests.yml < /tmp/changed.txt) \
             || all_in_scope 'Could not read the path list -- run all guards.'
           echo "pages=$pages" >> "$GITHUB_OUTPUT"; echo "  pages: $pages"
 
-          area shared '^(shared-style:|v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|pages/(config|mfa)\.js|pages/(login|set-password)\.html|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml|scripts/(lib/(ci-|each-guard)|tests/ci-scope-gate\.test\.mjs))' /tmp/shared.txt
+          area shared '^(shared:|v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|pages/(config|mfa)\.js|pages/(login|set-password)\.html|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml|scripts/(lib/(ci-|each-guard)|tests/ci-scope-gate\.test\.mjs))' /tmp/shared.txt
           area payments     '^(v2/payment-request|v2/tests/draft-storage/|supabase/functions/payment-request-extract/)'
           area affiliates   '^(v2/affiliates/|v2/settings-company\.html|v2/tests/browser/affiliate-)'
           area billing      '^(v2/billing|v2/shopify-install\.html|v2/integrations\.html|v2/tasks\.html|v2/tests/browser/(pay-gate-ui|shopify-install-continue|shopify-plan-return|integrations-new-install-usable)\.)'

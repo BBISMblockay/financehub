@@ -13,6 +13,13 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 const CODE = /\.(html|js|mjs|cjs|css)$/;
+// The only kinds of file under the page folders whose readers can be told from
+// the sources: code, and pictures and prose that nothing executes. Any other
+// kind -- a .wasm, a .json, no extension at all -- may be loaded in a way the
+// walks below cannot see, so it runs everything.
+const PAGE_TREE = /^(v2|v3|pages)\//;
+const KNOWN_KIND = /\.(html|js|mjs|cjs|css|md|png|jpe?g|gif|webp|svg|ico|pdf)$/;
+const unknownKind = (path) => PAGE_TREE.test(path) && !KNOWN_KIND.test(path);
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function walk(root, dir, out = []) {
@@ -50,7 +57,7 @@ export function pageReach(changed, root = '.') {
   const reached = new Set(changed);
   const sharedStyles = [];
   for (const start of changed) {
-    if (!/^(v2|v3|pages)\//.test(start) || !/\.(js|mjs|css)$/.test(start) || start.startsWith('v2/tests/')) continue;
+    if (!PAGE_TREE.test(start) || !/\.(js|mjs|cjs|css)$/.test(start) || start.startsWith('v2/tests/')) continue;
     const seen = new Set([start]);
     const queue = [start];
     while (queue.length) {
@@ -87,10 +94,11 @@ const OWN_WORKFLOW = /^v2\/owner-pay-[a-z-]+\.(html|js|css)$/;
 /** Paths whose effect on the database suites is only through a suite that
  *  reads them. Anything else may reach all of them. */
 function narrow(path) {
+  if (unknownKind(path)) return false;
   if (path.startsWith('scripts/tests/')) return /^scripts\/tests\/[^/]+\.test\.mjs$/.test(path);
   if (/^(docs|\.github\/workflows)\//.test(path)) return path !== JOBS_FILE;
   if (/^[A-Za-z-]+\.md$/.test(path) || /^(scripts\/beacon-bank|supabase\/README\.d|v2\/tests\/(browser|unit))\//.test(path)) return true;
-  if (/^(v2|v3|pages)\//.test(path)) return OWN_WORKFLOW.test(path) || !SENSITIVE.test(path);
+  if (PAGE_TREE.test(path)) return OWN_WORKFLOW.test(path) || !SENSITIVE.test(path);
   return false;
 }
 
@@ -197,9 +205,9 @@ if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.arg
   const [, , mode, file] = process.argv;
   if (mode === 'pages') {
     const { reached, sharedStyles } = pageReach(changed);
-    // The workflow's area patterns read this list; a shared stylesheet is
-    // marked so that `shared` can tell it from one page's own.
-    process.stdout.write([...reached, ...sharedStyles.map((p) => `shared-style:${p}`)].map((p) => `${p}\n`).join(''));
+    // The workflow's area patterns read this list; a shared stylesheet, or a
+    // file of an unknown kind, is marked so that `shared` forces every job.
+    process.stdout.write([...reached, ...[...sharedStyles, ...changed.filter(unknownKind)].map((p) => `shared:${p}`)].map((p) => `${p}\n`).join(''));
   } else if (mode === 'logic') {
     const { run, why } = logicJobs(changed);
     if (why.length) console.error(`Every database job: ${why.slice(0, 5).join(', ')}${why.length > 5 ? ` and ${why.length - 5} more` : ''}`);
