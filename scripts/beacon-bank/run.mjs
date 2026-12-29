@@ -16,7 +16,7 @@
 // - --model and --savings travel with each ask; they write no setting, so
 //   nothing needs putting back.
 // - --replay asks past questions of the SAME workspace again, by audit id, as
-//   the bank's owner, with every write refused by the function itself. Its log and report carry ids, tokens and cost only: the
+//   the bank's owner (--stop 2,8 presses Stop that many seconds in), with every write refused by the function itself. Its log and report carry ids, tokens and cost only: the
 //   repository is public, so a person's question or answer is never written.
 // - Seeded records are synthetic, named BANK-..., and found again by name, so
 //   seeding twice changes nothing.
@@ -42,6 +42,8 @@ export const WATCHED = ['po_headers', 'po_lines', 'payment_requests', 'launch_ca
   'affiliate_outreach_drafts', 'beacon_catalog_po_requests'];
 
 const WAIT_MS = 120_000;
+// As long as the canvas waits: Stop lets a slow step finish before it ends.
+const STOP_WAIT_MS = 330_000;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** The browser's own public key, so the bank signs in exactly as a page does. */
@@ -51,7 +53,7 @@ export function publicAnonKey(root = join(dirname(fileURLToPath(import.meta.url)
 }
 
 export function parseArgs(argv) {
-  const a = { only: null, phrasings: null, includeVariants: true, provision: false, seed: false, out: 'beacon-bank.json', company: null, emailDomain: null, model: null, savings: null, replay: null };
+  const a = { only: null, phrasings: null, includeVariants: true, provision: false, seed: false, out: 'beacon-bank.json', company: null, emailDomain: null, model: null, savings: null, replay: null, stop: null };
   for (let i = 0; i < argv.length; i += 1) {
     const k = argv[i];
     const v = () => { i += 1; if (argv[i] == null) throw new Error(`bank: ${k} needs a value`); return argv[i]; };
@@ -64,6 +66,7 @@ export function parseArgs(argv) {
     else if (k === '--model') a.model = v();
     else if (k === '--savings') a.savings = v().split(',').map((s) => s.trim()).filter((s) => s && s !== 'none');
     else if (k === '--replay') a.replay = v().split(',').map((s) => s.trim()).filter(Boolean);
+    else if (k === '--stop') a.stop = v().split(',').map(Number);
     else if (k === '--provision') a.provision = true;
     else if (k === '--seed') a.seed = true;
     else throw new Error(`bank: unknown argument ${k}`);
@@ -72,6 +75,7 @@ export function parseArgs(argv) {
   const unknown = (a.savings || []).filter((s) => !SAVINGS.includes(s));
   if (unknown.length) throw new Error(`bank: no saving called ${unknown.join(', ')} (${SAVINGS.join(', ')} or none)`);
   if (a.replay && !(a.replay.length && a.replay.every((id) => UUID.test(id)))) throw new Error('bank: --replay takes audit ids');
+  if (a.stop && !(a.replay && a.stop.length && a.stop.every((s) => Number.isFinite(s) && s >= 0 && s <= 120))) throw new Error('bank: --stop takes seconds (0 to 120), with --replay');
   if (a.provision && !a.emailDomain) throw new Error('bank: --provision needs --email-domain');
   return a;
 }
@@ -231,26 +235,54 @@ async function signIn(url, anon, admin, email, company) {
   return { db, token: v.data.session.access_token, session: v.data.session };
 }
 
-async function ask(url, anon, who, company, text, history = [], { model = null, savings = null, replay = null } = {}) {
+/** Presses Stop as the person who asked, with the canvas's own code. */
+export async function pressStop(db, company, requestId, root = process.cwd()) {
+  const page = {};
+  new Function('window', readFileSync(join(root, 'v2/today-ask.js'), 'utf8'))(page);
+  return page.SiloTodayAsk.stop({ db, companyId: company, requestId });
+}
+
+export async function ask(url, anon, who, company, text, history = [], { model = null, savings = null, replay = null, stopAfter = null,
+  press = pressStop, send = fetch, poll = 2000, waitMs = stopAfter == null ? WAIT_MS : STOP_WAIT_MS } = {}) {
   const requestId = randomUUID();
   const t0 = Date.now();
-  const res = await fetch(`${url}/functions/v1/silo-chat`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', apikey: anon, Authorization: `Bearer ${who.token}` },
-    body: JSON.stringify({ history: [...history, { role: 'user', content: text }], request_id: requestId, async: true,
-      company_entity_id: company, time_zone: 'UTC', surface: 'beacon', ...(model ? { bank_model: model } : {}), ...(savings ? { bank_savings: savings } : {}), ...(replay ? { bank_replay: true } : {}) }),
-  });
-  let data = await res.json().catch(() => ({}));
-  if (res.status === 202 && data?.pending) {
-    data = null;
-    while (Date.now() - t0 < WAIT_MS) {
-      await new Promise((r) => setTimeout(r, 2000));
-      const got = await who.db.from('silo_chat_responses').select('response').eq('request_id', requestId).maybeSingle();
-      if (got.data?.response) { data = got.data.response; break; }
+  // A question that ends first is never stopped: the press is called off, so no
+  // mark is left behind for a question that is over.
+  const stored = async () => (await who.db.from('silo_chat_responses').select('response').eq('request_id', requestId).maybeSingle()).data?.response ?? null;
+  let pressing = null;
+  // null = not pressed, or whether the mark was saved. An answer stored since the last look counts as ended.
+  const timer = stopAfter == null ? null : setTimeout(() => {
+    pressing = (async () => (await stored() ? null : Boolean(await press(who.db, company, requestId))))().catch(() => false);
+  }, stopAfter * 1000);
+  // Stop lets the step under way finish, so its answer gets the full wait from the press.
+  const until = t0 + (stopAfter ?? 0) * 1000 + waitMs;
+  let data;
+  try {
+    const res = await send(`${url}/functions/v1/silo-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: anon, Authorization: `Bearer ${who.token}` },
+      body: JSON.stringify({ history: [...history, { role: 'user', content: text }], request_id: requestId, async: true,
+        company_entity_id: company, time_zone: 'UTC', surface: 'beacon', ...(model ? { bank_model: model } : {}), ...(savings ? { bank_savings: savings } : {}), ...(replay ? { bank_replay: true } : {}) }),
+    });
+    data = await res.json().catch(() => ({}));
+    if (res.status === 202 && data?.pending) {
+      data = null;
+      while (Date.now() < until) {
+        await new Promise((r) => setTimeout(r, poll));
+        data = await stored();
+        if (data) break;
+      }
+      if (!data) data = { error: 'timeout' };
     }
-    if (!data) data = { error: 'timeout' };
-  }
-  return { requestId, response: data, seconds: Math.round((Date.now() - t0) / 100) / 10 };
+  } finally { if (timer) clearTimeout(timer); }
+  const out = { requestId, response: data, seconds: Math.round((Date.now() - t0) / 100) / 10 };
+  if (stopAfter == null) return out;
+  // ended: whether Stop is what ended it. null = not pressed, or no answer to say.
+  const saved = await pressing;
+  const ended = saved === null || data?.error === 'timeout' ? null : data?.stopped === true;
+  // It answered as Stop was being saved: the mark is on a question that is over.
+  if (saved && ended === false) await who.db.from('silo_chat_progress').delete().eq('request_id', requestId);
+  return { ...out, stop: { after: stopAfter, pressed: saved !== null, saved, ended } };
 }
 
 /**
@@ -331,6 +363,7 @@ export function replayRow(id, got, audit, reservation) {
     rounds: audit?.tool_rounds ?? null, model: audit?.model ?? null,
     // Refused something it would read or do when asked for real: its cost says nothing.
     comparable: Array.isArray(audit?.diagnostics?.context?.replay_refused) && !audit.diagnostics.context.replay_refused.length,
+    ...(got.stop ? { stop: got.stop } : {}),
     savings_used: audit?.diagnostics?.context?.savings ?? null,
     quick: audit?.diagnostics?.context?.quick ?? null,
     provider_cents: cents(null, reservation).provider };
@@ -353,8 +386,9 @@ async function replay(admin, args, url, anon) {
   const who = await signIn(url, anon, admin, await roleUser(admin, args.company, 'owner', args), args.company);
   await replayReady(url, anon, who.token, args.company);
   const rows = [];
-  for (const q of past) {
-    const got = await ask(url, anon, who, args.company, q.text, q.history, args);
+  for (const [n, q] of past.entries()) {
+    // Each question gets the next press time; the list starts over when it runs out.
+    const got = await ask(url, anon, who, args.company, q.text, q.history, { ...args, stopAfter: args.stop ? args.stop[n % args.stop.length] : null });
     const audit = await admin.from('silo_chat_audit_log').select('tool_rounds, model, diagnostics').eq('request_id', got.requestId).maybeSingle();
     rows.push(replayRow(q.id, got, audit.data, await reservationOf(admin, got.requestId, audit.data)));
     console.log(JSON.stringify(rows[rows.length - 1]));

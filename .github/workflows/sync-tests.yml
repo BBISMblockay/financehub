@@ -719,6 +719,7 @@ on:
       - 'scripts/tests/silo-chat-responses-database.test.mjs'
       - 'supabase/migrations/*silo_chat_live_sources*.sql'
       - 'scripts/tests/silo-chat-progress-database.test.mjs'
+      - 'supabase/migrations/20261229040000_silo_chat_stop.sql'
       - 'v2/seo-keywords.html'
       - 'v2/seo-keywords.js'
       # SEO suite: one sidebar row, three tabs (seo-suite.test.mjs).

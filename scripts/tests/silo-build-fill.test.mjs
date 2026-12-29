@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_FILL_MUTATION || '';
-const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames'];
+const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const dir = await mkdtemp(join(tmpdir(), 'build-fill-'));
 await cp(new URL('../../supabase/functions/', import.meta.url), dir, { recursive: true });
@@ -42,6 +42,8 @@ if (MUT === 'unreadkills') await swap(FILL, "} catch { unread += 1; failed(r, 'C
 if (MUT === 'notesmute') await swap(RUN, 'words = fillWords(', 'void fillWords(');
 if (MUT === 'stalefill') await swap(RUN, 'merged.rows = applyFill(merged.rows, grid.columns, fill.patches).rows;', 'merged.rows = (build.filledOnce ||= applyFill(merged.rows, grid.columns, fill.patches).rows);');
 if (MUT === 'rownames') await swap(FILL, 'from: about,', 'from: about, ...about,');
+if (MUT === 'purposeless') await swap(FILL, 'const system = why ?', 'const system = false ?');
+if (MUT === 'runforgets') await swap(RUN, 'purpose: build.spec?.words?.purpose?.t, ', '');
 const F = await import(pathToFileURL(join(dir, FILL)).href);
 const H = await import(pathToFileURL(join(dir, RUN)).href);
 const C = await import(pathToFileURL(join(dir, CORE)).href);
@@ -182,4 +184,15 @@ test('out of credit, the rows still arrive', async () => {
   assert.equal(await w.run(), 'ok');
   assert.equal(w.stores[0].p_rows.length, 3);
   assert.match(w.stores[0].p_note, /^Added 2 new\. .*AI credit is used up/);
+});
+
+test('what the tracker is for goes with every fill, from the page and from the schedule', async () => {
+  const w = world();
+  await go({ purpose: 'Nothing from Brett is missed.' }, w);
+  assert.match(w.asked[0].system, /in its owner's words: Nothing from Brett is missed\.$/);
+  const none = world(); await go({}, none);
+  assert.ok(!/owner's words/.test(none.asked[0].system));
+  const r = runWorld(); build.spec = { ...SPEC, words: { purpose: { t: 'Chase samples.' } } };
+  try { await r.run(); } finally { build.spec = SPEC; }
+  assert.match(r.asked[0].system, /Chase samples\.$/);
 });

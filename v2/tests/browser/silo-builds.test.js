@@ -170,6 +170,43 @@ const MUTATIONS = {
   nochangeline: ['/silo-builds.mjs', "      if (d.lost) say1(d.lost,", "      if (false) say1(d.lost,"],
   // What a person typed still reads as SILO's.
   marksperson: ['/silo-builds.mjs', "if (by) by.hidden = !C.siloWrote({ ...r, [c.name]: v }, c.name); ", ""],
+  // The instructions open by themselves.
+  linesopen: ['/silo-builds.mjs', "    if (st.panel === 'lines') root.appendChild(linesPanel());", "    root.appendChild(linesPanel());"],
+  // SILO's wording takes the place of the person's.
+  lineswords: ['/silo-build-core.mjs', "    if (mine[k] && !undone.includes(k)) out[k] = { t: mine[k].t };\n    else if", "    if"],
+  // A line keeps saying what the build no longer does.
+  linesdrift: ['/silo-build-core.mjs', "|| w.of === partOf(build, key));", "|| true);"],
+  // Rows the new read does not find are not named.
+  linesrows: ['/silo-builds.mjs', "    if (over.length) out.did.unmatched", "    if (0) out.did.unmatched"],
+  // A line that was not done reads as done.
+  linesundone: ['/silo-builds.mjs', "undone: undone.map((u) => u.line) });", "undone: [] });"],
+  // Words whose change did not come back are gone.
+  lineslost: ['/silo-builds.mjs', "lines: { ...(o.lines || {}) },", "lines: {},"],
+  // Nine columns are squeezed beside an open row.
+  overlap: ['/silo-builds.mjs', "th.style.width = w + 'px';", ""],
+  actsqueezed: ['/silo-builds.mjs', "th.style.width = '120px';", ""],
+  // The email's preview is said again over its full text.
+  saidtwice: ['/silo-builds.mjs', "!preview(row[c.name] ?? '') && ", ""],
+  // A row with nothing in it to fill reads as a failure.
+  emptyfails: ['/silo-builds.mjs', "if (f.writes && f.empty) say1(", "if (0) say1("],
+  // A read that found nothing says nothing of the rows it left.
+  emptyread: ['/silo-builds.mjs', " && result.read_rows) {", " && (result.rows || []).length) {"],
+  // A line that could not be done is answered with "nothing changed".
+  reasonlost: ['/today-canvas.js', "made.did && made.did.undone && made.did.undone.length ?", "false ?"],
+  // What is typed while a tracker opens starts a new one.
+  opentyped: ['/today-canvas.js', "if (S.opening && S.opening.latest() && window.SiloBuilds.mayChange(q)) {", "if (0) {"],
+  // A second change typed while it opens replaces the first.
+  typedlost: ['/today-canvas.js', "if (S.opening.q.indexOf(q) < 0) S.opening.q.push(q);", "S.opening.q = [q];"],
+  // Who typed in what is settled when the offer is made.
+  typedsince: ['/silo-builds.mjs', "if (String(ours()) !== String(own)) { draw(); return; }", ""],
+  // Words asked for are taken as a change.
+  writeschange: ['/silo-builds.mjs', "return asked[1] === 'write' ? 'maybe' : 'change';", "return 'change';"],
+  // Opening another tracker loses what was typed for the first.
+  otheropened: ['/today-canvas.js', "if (S.opening && !was) S.opening.back();", ""],
+  // An answer nobody could read counts as one that found nothing.
+  unreadable: ['/silo-builds.mjs', "raw.rows_read === true && ", ""],
+  // What is told to SILO about the open tracker starts a new one.
+  toldsilo: ['/silo-builds.mjs', ".trim().replace(TOLD, '$1')", ".trim()"],
   // The saved order is not drawn.
   unsorted: ['/silo-builds.mjs', "  order.slice(0, 500).forEach((ri) => {", "  rows.map((_, i) => i).slice(0, 500).forEach((ri) => {"],
   // The big headline is back over the build.
@@ -941,6 +978,40 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq(await tk.locator('[data-build-change]').count(), 0);
     await tk.close();
 
+    R.test('a row read with nothing in it to fill says that, not that filling failed', async () => {});
+    for (const [answer, want] of [
+      [{ patches: { n: { full: 'test', cells: {} } }, unread: 0 }, ['1 row read, nothing to fill in']],
+      [{ patches: { n: { n: 1, why: 'Could not be read' } }, unread: 1 }, ['1 could not be read']],
+      [{ patches: { n: { n: 0 } }, unread: 0, stopped: 'credit' }, ['Nothing filled in yet', 'AI credit is used up']],
+    ]) {
+      tk = await openTrack(TRACK(), [{ body: { ok: true, structured: { threads: [{ id: 'n', subject: 'test' }] } } }, { body: { ok: true, stopped: null, ...answer } }]);
+      await tk.click('[data-build-run]');
+      await until(tk, () => /read|yet/.test((document.querySelector('[data-build-change]') || {}).textContent || '') && !document.querySelector('[data-build-filling]'));
+      R.eq(await tk.$$eval('[data-build-change] > *', (es) => es.filter((e) => e.tagName !== 'BUTTON').map((e) => e.textContent.trim())), want);
+      await tk.close();
+    }
+
+    R.test('nine columns and a row open beside them: nothing runs into its neighbour, and the email shows once', async () => {});
+    const field = (name, f, type = 'text') => ({ name, type, field: f });
+    const WIDE = TRACK({ rows: [{ _key: 'w', _source: 'C1', Subject: 'test', 'Email content': 'It&#39;s a test -- Jo Longlastname', From: 'jo.averyveryverylongaddress@longcompanyname.example.com', Received: '2026-12-28T23:53:59Z', 'Open in Gmail': 'https://mail.google.com/mail/#all/x', 'Action Item': '', Due: '', Status: 'New', Notes: '',
+      _full: "It's a test\n--\nJo Longlastname\njo.averyveryverylongaddress@longcompanyname.example.com" }] });
+    WIDE.rows.push({ _key: 'm', _manual: true, Subject: 'typed' });
+    WIDE.spec.blocks[0].columns = [field('Subject', 'subject'), field('Email content', 'snippet'), field('From', 'from'), field('Received', 'date'), field('Open in Gmail', 'url'), ...FILLCOLS.slice(1), { name: 'Notes', type: 'text' }].slice(0, 9);
+    tk = await openTrack(WIDE, { body: {} });
+    await tk.click('[data-row-open]');
+    await until(tk, () => !!document.querySelector('[data-row-full]'));
+    for (const width of [1440, 2540, 390]) {
+      await tk.setViewportSize({ width, height: 900 }); await tk.waitForTimeout(150);
+      if (process.env.SILO_BUILDS_SHOTS) await tk.screenshot({ path: process.env.SILO_BUILDS_SHOTS + '/wide' + width + '.png' });
+      R.eq(await tk.$$eval('[data-build-grid] th, [data-build-grid] tbody td', (all) => all.filter((c) => { const box = c.getBoundingClientRect(), r = document.createRange(); r.selectNodeContents(c);
+        return [...r.getClientRects()].some((q) => q.width && q.right > box.right + 7); }).map((c) => c.textContent.slice(0, 20))), [], 'at ' + width);
+      R.ok('and each column has room for its words at ' + width, await tk.$$eval('[data-build-grid] th', (all) => all.every((c) => c.getBoundingClientRect().width >= 120)));
+    }
+    R.eq([await tk.$$eval('.sb-side dt', (es) => es.map((e) => e.textContent)), await text(tk, '[data-row-full]'), await text(tk, '.sb-grid-head .bcn-pill, [data-build-grid] .bcn-card-header .bcn-pill')], [['From', 'Received', 'Open in Gmail'], "It's a test", '2 rows']);
+    await tk.setViewportSize({ width: 1440, height: 900 }); await tk.click('tr[data-row="m"] .sb-x');
+    R.eq(await text(tk, '[data-build-grid] .bcn-card-header .bcn-pill, .sb-grid-head .bcn-pill'), '1 row', 'one row is one row');
+    await tk.close();
+
     R.test('a change that takes out a column says what typed words go; Discard brings all of it back', async () => {});
     tk = await openTrack(TRACK(), { body: {} }, { body: { answer: 'Here is the build with your change.', queries_run: [], canvas_build: { title: 'Email tracker', revision: 'revise', build_id: 'b-5', build_version: 3,
       spec: { kind: 'tracker', sources: [GMAIL], blocks: [{ type: 'grid', title: 'Emails', source: 'C1', key: 'id', columns: [FILLCOLS[0], FILLCOLS[1], FILLCOLS[3]] }] } } } });
@@ -1052,6 +1123,193 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await typing.mouse.click(press.x + press.width / 2, press.y + press.height / 2);
     await until(typing, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'insert'));
     await typing.close();
+
+    // ── The build in its owner's own words ──────────────────────────────
+    const line = (p, k) => p.inputValue('[data-build-line="' + k + '"]');
+    const LINED = (over) => ({ body: { answer: 'Here is the build with your change.', queries_run: [], canvas_build: { title: 'Email tracker', revision: 'revise', build_id: 'b-5', build_version: 3, rows_read: true,
+      spec: { kind: 'tracker', sources: [GMAIL], blocks: TRACK().spec.blocks }, ...over } } });
+
+    R.test('Instructions are closed until pressed, say what the build does, and cost nothing to read', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, LINED({}));
+    R.eq([await tk.locator('[data-build-lines]').count(), await tk.getAttribute('[data-build-instructions]', 'aria-expanded')], [0, 'false']);
+    await tk.click('[data-build-instructions]');
+    R.eq(await tk.$$eval('[data-build-line]', (all) => all.map((t) => [t.getAttribute('data-build-line'), t.value])), [['purpose', ''], ['reads', 'Gmail: from brett, the last 2 days.'],
+      ['shows', 'Subject, Due, Action Item and Status.'], ['writes', 'Action Item: What the sender needs from us.'], ['order', 'Due, earliest on top. Finished rows last.'], ['runs', 'When you press Refresh. New rows start with Status New.']]);
+    R.ok('nothing to preview yet', await tk.isDisabled('[data-lines-preview]'));
+    await tk.fill('[data-build-line="order"]', ''); await tk.dispatchEvent('[data-build-line="order"]', 'change');
+    R.eq(await line(tk, 'order'), 'Due, earliest on top. Finished rows last.', 'a line is never blank');
+    await tk.fill('[data-build-line="reads"]', 'x'); await tk.click('[data-lines-undo]');
+    R.eq(await line(tk, 'reads'), 'Gmail: from brett, the last 2 days.');
+    await tk.click('th[data-col="Subject"] button');
+    await until(tk, () => /^Subject/.test((document.querySelector('[data-build-line="order"]') || {}).value || ''));
+    R.eq((await edges(tk, 'silo-chat')).length, 0, 'no question asked');
+    await tk.close();
+
+    R.test('a line of the owner\'s says what the part is now once a heading changed it', async () => {});
+    const worded = TRACK(); worded.spec.words = { order: { t: 'Most urgent first.' } };
+    tk = await openTrack(worded, { body: {} });
+    await tk.click('[data-build-instructions]');
+    R.eq(await line(tk, 'order'), 'Most urgent first.');
+    await tk.click('th[data-col="Subject"] button');
+    await until(tk, () => (document.querySelector('[data-build-line="order"]') || {}).value !== 'Most urgent first.', null, 3000);
+    R.eq(await line(tk, 'order'), 'Subject, A to Z. Finished rows last.');
+    await tk.close();
+
+    R.test('Preview sends the rewritten lines, shows what changed beside the old words, and Save keeps them word for word', async () => {});
+    const DANA = { ...GMAIL, arguments: { query: 'from:dana newer_than:2d' } };
+    const listed = TRACK({ schedule: { cadence: 'daily', at: '07:00', mode: 'append' } }); listed.rows[0].Status = ''; listed.rows[0].Due = '';
+    tk = await openTrack(listed, { body: { ok: true, patches: {}, unread: 0, stopped: null } }, LINED({
+      spec: { kind: 'tracker', words: { purpose: { t: 'reworded' }, reads: { t: 'Mail from Dana' }, shows: { t: 'reworded too' } }, sources: [DANA], blocks: TRACK().spec.blocks },
+      edited: { purpose: 'Nothing Dana asks for is missed.', reads: 'everything Dana sends' },
+      rows: [{ _key: 'd', _source: 'C1', Subject: 'From Dana', Due: '', 'Action Item': '', Status: 'New' }] }));
+    await tk.click('[data-build-instructions]');
+    await tk.fill('[data-build-line="purpose"]', 'Nothing Dana asks for is missed.'); await tk.fill('[data-build-line="reads"]', 'everything Dana sends');
+    await tk.click('[data-lines-preview]');
+    await until(tk, () => !!document.querySelector('[data-build-discard-change]'));
+    const linesSent = (await edges(tk, 'silo-chat'))[0];
+    R.eq(JSON.stringify(linesSent).includes('"edited":{"purpose":"Nothing Dana asks for is missed.","reads":"everything Dana sends"}'), true, 'the lines go as the change');
+    R.eq([await line(tk, 'purpose'), await line(tk, 'reads'), await line(tk, 'shows'), await text(tk, '[data-line-was="reads"]')],
+      ['Nothing Dana asks for is missed.', 'everything Dana sends', 'Subject, Due, Action Item and Status.', 'Gmail: from brett, the last 2 days.']);
+    R.eq(await tk.$$eval('.sb-line.is-changed [data-build-line]', (all) => all.map((t) => t.getAttribute('data-build-line'))), ['purpose', 'reads']);
+    R.ok('the line says what it reads changed', /Purpose changed\s*Reads changed/.test(await text(tk, '[data-build-change]')), await text(tk, '[data-build-change]'));
+    R.eq((await text(tk, '[data-change-unmatched]')), '3 rows not in what it reads now, 2 with your typing');
+    await tk.click('[data-change-drop="1"]');
+    R.eq((await tk.$$eval('[data-build-grid] tbody tr', (trs) => trs.map((t) => t.getAttribute('data-row')).sort())), ['b', 'c', 'd']);
+    await tk.click('[data-build-save]');
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 4);
+    const keptWords = (await stored(tk)).spec.words;
+    R.eq([keptWords.purpose.t, keptWords.reads.t, keptWords.shows, (await stored(tk)).rows.length], ['Nothing Dana asks for is missed.', 'everything Dana sends', undefined, 3]);
+    await until(tk, () => !document.querySelector('[data-build-lines]'));
+    await tk.click('[data-build-instructions]');
+    R.eq([await line(tk, 'reads'), await tk.locator('.sb-line.is-changed').count()], ['everything Dana sends', 0]);
+    await tk.close();
+
+    R.test('a purpose alone is a change; a line that could not be done says so and is not kept', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, LINED({ edited: { purpose: 'Chase late samples.', runs: 'every minute' }, undone: [{ line: 'runs', why: 'once a day is the most often' }] }));
+    await tk.click('[data-build-instructions]');
+    await tk.fill('[data-build-line="purpose"]', 'Chase late samples.'); await tk.fill('[data-build-line="runs"]', 'every minute');
+    await tk.click('[data-lines-preview]');
+    await until(tk, () => !!document.querySelector('[data-build-discard-change]'));
+    R.eq([await text(tk, '[data-change-undone]'), await line(tk, 'runs'), await line(tk, 'purpose')], ['Runs is not done as you wrote it: once a day is the most often', 'When you press Refresh. New rows start with Status New.', 'Chase late samples.']);
+    await tk.click('[data-build-discard-change]');
+    await until(tk, () => !document.querySelector('[data-build-lines]') && !document.querySelector('[data-build-discard-change]'));
+    await tk.click('[data-build-instructions]');
+    R.eq(await line(tk, 'purpose'), '');
+    await tk.close();
+
+    /** A tracker on the list whose own read takes a while, pressed. */
+    const openSlow = async (rows, ms = 3000) => {
+      const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [TRACK()] }, { cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-action-run': { body: {} }, 'silo-chat': LINED({ title: 'Email tracker 2' }) } });
+      await p.getByRole('button', { name: 'Workflows', exact: true }).click(); await p.getByRole('button', { name: 'Boards', exact: true }).click();
+      await p.getByRole('button', { name: 'Email tracker', exact: true }).waitFor();
+      await p.evaluate(([r, d]) => { window.__FIXTURE_TABLES__.silo_builds = []; window.__FIXTURE_RPC__.silo_builds_shared = () => ({ __delay: d, rows: r }); }, [rows, ms]);
+      await p.getByRole('button', { name: 'Email tracker', exact: true }).click();
+      // The list gives its button the focus back as it closes, twice: by the
+      // dialog and then by its close event.
+      await until(p, () => !document.querySelector('dialog[open]') && /Workflows/.test(document.activeElement.textContent + document.activeElement.getAttribute('aria-label')));
+      await p.waitForTimeout(200);
+      return p;
+    };
+    const HAVE = 'Have SILO fill Action Item from each email, and start Status as New.';
+    R.test('typed while a saved tracker is still opening: it waits, goes to that tracker, and is sent once', async () => {});
+    tk = await openSlow([TRACK()]);
+    await askIt(tk, HAVE); await askIt(tk, HAVE);
+    R.eq((await edges(tk, 'silo-chat')).length, 0, 'nothing is sent before the tracker is there');
+    await until(tk, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat'));
+    R.eq((await edges(tk, 'silo-chat')).map((b) => JSON.stringify(b).includes('"id":"b-5"')), [true]);
+    await tk.close();
+
+    R.test('a row typed in after the offer was made is not one you have not typed in', async () => {});
+    const offered = TRACK({ schedule: { cadence: 'daily', at: '07:00', mode: 'append' } }); offered.rows[0].Status = ''; offered.rows[0].Due = '';
+    tk = await openTrack(offered, { body: {} }, LINED({ spec: { kind: 'tracker', sources: [DANA], blocks: TRACK().spec.blocks }, rows: [] }));
+    await askIt(tk, 'change this tracker to read from dana');
+    await tk.waitForSelector('[data-change-drop="1"]');
+    const bare = offered.rows[0]._key;
+    await tk.fill(`tr[data-row="${bare}"] [aria-label="Action Item"]`, 'call them back');
+    await tk.click('[data-change-drop="1"]');
+    R.eq([await tk.locator('[data-build-grid] tbody tr').count(), await tk.inputValue(`tr[data-row="${bare}"] [aria-label="Action Item"]`), await text(tk, '[data-change-unmatched]'), await tk.locator('[data-change-drop="1"]').count()],
+      [3, 'call them back', '3 rows not in what it reads now, 3 with your typing', 0]);
+    await tk.click('[data-change-drop="3"]');
+    R.eq(await tk.locator('[data-build-grid] tbody tr[data-row]').count(), 0, 'all of them, once it says so');
+    await tk.close();
+
+    R.test('"write…" with a tracker open asks which is meant', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, LINED({}));
+    await askIt(tk, "Write a status update for Monday's meeting");
+    await tk.waitForTimeout(400);
+    R.eq((await edges(tk, 'silo-chat')).filter((b) => b.canvas_build_context).length, 0, 'it is not sent as a change');
+    await tk.close();
+
+    R.test('a change typed for one tracker comes back when another is opened first', async () => {});
+    tk = await openSlow([TRACK()]);
+    await askIt(tk, HAVE);
+    await tk.evaluate((b) => { window.__FIXTURE_TABLES__.silo_builds = [b]; window.__FIXTURE_RPC__.silo_builds_shared = () => []; }, { ...TRACK(), id: 'b-6', title: 'Other tracker' });
+    await tk.getByRole('button', { name: 'Workflows', exact: true }).click(); await tk.getByRole('button', { name: 'Boards', exact: true }).click();
+    await tk.getByRole('button', { name: 'Other tracker', exact: true }).click();
+    await until(tk, () => !!document.querySelector('[data-silo-build="b-6"]'));
+    await tk.waitForTimeout(3200);
+    R.eq([(await edges(tk, 'silo-chat')).length, await tk.inputValue('.tc-cmd input')], [0, HAVE]);
+    await tk.close();
+
+    R.test('two changes typed while it opens both go, as one; where it does not open both come back', async () => {});
+    const BOTH = HAVE + ' add a due date column';
+    tk = await openSlow([TRACK()]);
+    await askIt(tk, HAVE); await askIt(tk, 'add a due date column');
+    await until(tk, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat'));
+    R.eq((await edges(tk, 'silo-chat')).map((b) => [JSON.stringify(b).includes('"id":"b-5"'), JSON.stringify(b).includes(BOTH)]), [[true, true]]);
+    await tk.close();
+    tk = await openSlow([]);
+    await askIt(tk, HAVE); await askIt(tk, 'add a due date column');
+    await until(tk, () => /not sent/.test(document.getElementById('status').textContent));
+    R.eq([(await edges(tk, 'silo-chat')).length, await tk.inputValue('.tc-cmd input')], [0, BOTH]);
+    await tk.close();
+
+    R.test('a tracker that does not open gives the words back unsent', async () => {});
+    tk = await openSlow([]);
+    await askIt(tk, HAVE);
+    await until(tk, () => /not sent/.test(document.getElementById('status').textContent));
+    R.eq([(await edges(tk, 'silo-chat')).length, await tk.inputValue('.tc-cmd input')], [0, HAVE]);
+    await tk.close();
+
+    R.test('"Have SILO fill…" under an open tracker is a change to it, not a new one', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, LINED({}));
+    await askIt(tk, HAVE);
+    await until(tk, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat'));
+    R.eq((await edges(tk, 'silo-chat')).map((b) => JSON.stringify(b).includes('"id":"b-5"')), [true]);
+    await tk.close();
+
+    R.test('only a line that could not be done: its reason is said, the words stay, nothing is there to save', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, LINED({ edited: { runs: 'every minute' }, undone: [{ line: 'runs', why: 'once a day is the most often' }] }));
+    await tk.click('[data-build-instructions]'); await tk.fill('[data-build-line="runs"]', 'every minute'); await tk.click('[data-lines-preview]');
+    await until(tk, () => /Runs is not done as you wrote it: once a day is the most often\./.test((document.querySelector('[data-ask="done"]') || {}).innerText || ''));
+    R.eq([await line(tk, 'runs'), await tk.locator('[data-build-discard-change]').count(), /Nothing changed/.test(await tk.locator('[data-ask="done"]').innerText())], ['every minute', 0, false]);
+    await tk.close();
+
+    R.test('a new read that finds nothing still says which rows it left behind; no read, or one that could not be read, says nothing of them', async () => {});
+    for (const [rows, want, rows_read = true] of [[[], '3 rows not in what it reads now, 2 with your typing'], [undefined, null], [[], null, false]]) {
+      const was = TRACK({ schedule: { cadence: 'daily', at: '07:00', mode: 'append' } }); was.rows[0].Status = ''; was.rows[0].Due = '';
+      tk = await openTrack(was, { body: {} }, LINED({ spec: { kind: 'tracker', sources: [DANA], blocks: TRACK().spec.blocks }, rows, rows_read }));
+      await askIt(tk, 'change this tracker to read from dana');
+      await until(tk, () => !!document.querySelector('[data-build-discard-change]'));
+      R.eq(await tk.locator('[data-change-unmatched]').count() ? await text(tk, '[data-change-unmatched]') : null, want);
+      R.eq(await tk.locator('[data-build-grid] tbody tr').count(), 3);
+      await tk.close();
+    }
+
+    R.test('a change that does not come back leaves the words as written', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, { body: { answer: 'I could not do that.', queries_run: [] } });
+    await tk.click('[data-build-instructions]');
+    await tk.fill('[data-build-line="order"]', 'whoever shouts loudest');
+    await tk.click('[data-lines-preview]');
+    await until(tk, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat') && (document.querySelector('[data-build-line="order"]') || {}).value === 'whoever shouts loudest' && !document.querySelector('[data-lines-preview]:disabled'));
+    R.eq((await writes(tk, 'silo_builds', 'update')).length, 0);
+    await tk.close();
+
+    R.test('somebody else\'s shared build: its instructions are read, not written', async () => {});
+    tk = await openTrack(TRACK({ created_by: OTHER, shared: true }), { body: {} });
+    await tk.click('[data-build-instructions]');
+    R.eq([await tk.$$eval('[data-build-line]', (all) => all.every((t) => t.readOnly)), await tk.locator('[data-lines-preview]').count()], [true, 0]);
+    await tk.close();
 
     R.test('leaving right after typing still saves it, and the list opens it as typed', async () => {});
     tk = await openTrack(TRACK(), { body: {} });

@@ -389,6 +389,44 @@ await test('a replay reads only this workspace, and publishes no words', async (
   assert.deepEqual(out, { id, request_id: 'r', ok: true, seconds: 3, rounds: 2, model: 'm', comparable: true, savings_used: ['steady'], quick: null, provider_cents: 2.5 });
   assert.match(readFileSync(join(BANK, 'run.mjs'), 'utf8'), /replay \? \{ bank_replay: true \}/);
 });
+await test('Stop is pressed by the asker, with the page code, only on a replay', async () => {
+  const id = '22222222-2222-4222-8222-222222222222'; const co = '11111111-1111-4111-8111-111111111111';
+  assert.deepEqual(R.parseArgs(['--company', co, '--replay', id, '--stop', '2,8']).stop, [2, 8]);
+  for (const bad of [['--stop', '2'], ['--replay', id, '--stop', 'x'], ['--replay', id, '--stop', '500']]) assert.throws(() => R.parseArgs(['--company', co, ...bad]), /--stop takes seconds/);
+  const wrote = [];
+  const db = { from: (table) => ({ upsert: async (row) => { wrote.push([table, row]); return { error: null }; } }) };
+  assert.equal(await R.pressStop(db, co, id, ROOT), true);
+  assert.deepEqual([wrote.length, wrote[0][0], wrote[0][1].request_id, wrote[0][1].company_entity_id, Boolean(wrote[0][1].stopped_at)], [1, 'silo_chat_progress', id, co, true]);
+  const failing = { from: () => ({ upsert: async () => ({ error: { message: 'no' } }) }) };
+  assert.equal(await R.pressStop(failing, co, id, ROOT), false, 'a Stop that was not saved is reported');
+  const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
+  assert.ok(wf.includes('[ -n "$STOP" ] && args+=(--stop "$STOP")') && wf.includes('STOP: ${{ inputs.stop }}'));
+});
+await test('a stopped question is waited for as long as the canvas waits', async () => {
+  const src = readFileSync(join(BANK, 'run.mjs'), 'utf8'); const page = readFileSync(join(ROOT, 'v2/today-ask.js'), 'utf8');
+  assert.equal(Number(src.match(/const STOP_WAIT_MS = ([\d_]+)/)[1].replaceAll('_', '')), Number(page.match(/WAIT_MS = (\d+);/)[1]));
+  assert.ok(src.includes('waitMs = stopAfter == null ? WAIT_MS : STOP_WAIT_MS'));
+});
+await test('a press never lands on a finished question, and an answer after a late press is waited for', async () => {
+  const run = async ({ status = 202, body = { pending: true }, answerAt = Infinity, stopped = true, waitMs = 200, poll = 10 }) => {
+    const t0 = Date.now(); let presses = 0; const removed = [];
+    const read = { select: () => read, eq: () => read, maybeSingle: async () => ({ data: Date.now() - t0 >= answerAt ? { response: stopped ? { error: 'Stopped.', stopped: true } : { answer: 'a' } } : null }) };
+    const got = await R.ask('u', 'a', { token: 't', db: { from: (t) => (t === 'silo_chat_progress' ? { delete: () => ({ eq: async (_c, v) => { removed.push(v); } }) } : read) } }, 'co', 'q', [], { stopAfter: 0.1, poll, waitMs,
+      press: async () => { presses += 1; return true; }, send: async () => ({ status, json: async () => body }) });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(removed.length, got.stop.saved && got.stop.ended === false ? 1 : 0, 'a mark was left on a finished question, or taken off a running one');
+    return { presses, stop: got.stop };
+  };
+  const over = { after: 0.1, pressed: false, saved: null, ended: null };
+  assert.deepEqual(await run({ status: 200, body: { answer: 'a' } }), { presses: 0, stop: over }, 'answered at once');
+  assert.deepEqual(await run({ answerAt: 20, stopped: false }), { presses: 0, stop: over }, 'answered before the press');
+  assert.deepEqual(await run({ answerAt: 70, poll: 60, stopped: false }), { presses: 0, stop: over }, 'answered between two looks, just before the press');
+  assert.deepEqual(await run({ answerAt: 130 }), { presses: 1, stop: { after: 0.1, pressed: true, saved: true, ended: true } });
+  // Later than the wait counted from the question, inside the wait counted from the press.
+  assert.deepEqual((await run({ answerAt: 230 })).stop.ended, true, 'gave up before the stop could be seen');
+  assert.deepEqual((await run({ answerAt: 130, stopped: false })).stop.ended, false, 'answered in spite of it');
+  assert.equal((await run({ waitMs: 60 })).stop.ended, null, 'no answer is not proof either way');
+});
 await test('a question that used two models costs both holds, and an unpriced one is unknown', async () => {
   const held = { a: 1000, b: 20000, c: null };
   const admin = { from: () => ({ select: () => ({ in: async (_c, ids) => ({ data: ids.filter((i) => i in held).map((i) => ({ provider_cost_micros: held[i] })) }) }) }) };

@@ -98,6 +98,18 @@ export function handOverReason({ tools = [], text = '', stopReason = '', round =
   return goesNowhere(text, looked) ? 'dead_end' : null;
 }
 
+/** The turns a new model may be sent. A thinking block is tied to the model,
+ *  tools and instructions it was written under, and the provider refuses the
+ *  whole request when one arrives under others.
+ *  @template {{ content: unknown }} T @param {T[]} messages @returns {T[]} */
+export function withoutThinking(messages) {
+  return messages.flatMap((m) => {
+    if (!Array.isArray(m.content)) return [m];
+    const content = m.content.filter((b) => b?.type !== 'thinking' && b?.type !== 'redacted_thinking');
+    return content.length === m.content.length ? [m] : content.length ? [{ ...m, content }] : [];
+  });
+}
+
 /** One credit result for a request that used two models: what the person sees
  *  is the whole request. @param {Array<any>} results */
 export function mergeCredit(results) {

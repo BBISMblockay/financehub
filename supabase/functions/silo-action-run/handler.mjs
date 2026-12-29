@@ -2273,7 +2273,7 @@ async function fillBuildRows({ body, caller, admin, env, fetchImpl, now, userId 
   };
   const build = typeof body.build_id === 'string' && /^[0-9a-f-]{36}$/i.test(body.build_id) ? body.build_id : null;
   const { patches, unread, stopped } = await fillRows({
-    rows, columns, detail, deadline: Date.now() + FILL_MS,
+    rows, columns, detail, purpose: body.purpose, deadline: Date.now() + FILL_MS,
     read: async (toolName, args) => {
       visible ||= list();
       return readVisibleConnection({ rows: await visible, label: String(body.connection || '').trim(), toolName, args, admin, fetchImpl, now, userId });

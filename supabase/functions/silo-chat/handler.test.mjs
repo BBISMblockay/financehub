@@ -155,6 +155,16 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
   //   HANDLER_MUTATION=savingany      any workspace chooses how it is answered
   //   HANDLER_MUTATION=steadylost     moved instructions never reach the model
   //   HANDLER_MUTATION=markerlost     the transcript is never cached
+  //   HANDLER_MUTATION=stopignored    Stop does not reach the model calls
+  //   HANDLER_MUTATION=stoptools      a tool starts after Stop
+  //   HANDLER_MUTATION=stopdelivers   an answer finished after Stop is delivered and charged
+  //   HANDLER_MUTATION=stopcharges    a stopped question is settled as a failure, not a stop
+  //   HANDLER_MUTATION=stopcard       a task card is drafted after Stop
+  //   HANDLER_MUTATION=stopslow       a stop read that never answers holds the question
+  //   HANDLER_MUTATION=stopretries    a busy provider is asked again after Stop
+  //   HANDLER_MUTATION=stopfirstsend  a round starts after Stop came while its credit was held
+  //   HANDLER_MUTATION=stoproutes     a stopped typed yes falls through to an ordinary answer
+  //   HANDLER_MUTATION=quickthinking  one model is sent another's thinking
   //   HANDLER_MUTATION=quickeverywhere the small model answers where it is off
   //   HANDLER_MUTATION=quickacts      the small model runs a tool that writes
   //   HANDLER_MUTATION=canvasprefix   a canvas prefix is offered to the keep-alive
@@ -175,6 +185,16 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     bankprefix: ['...(bankAsk && bankAllowed(workspaceMeta)', '...(false'],
     savingany: ['requestSavings(body?.bank_savings, workspaceMeta)', "requestSavings(body?.bank_savings, { scenario_bank: 'allowed' })"],
     steadylost: ['const steadySection = keepSteady ? [', 'const steadySection = !keepSteady ? ['],
+    stopignored: ['if (stopped) throw new StoppedError();', ''],
+    stoptools: ['await endIfStopped();\n      const toolResults', 'const toolResults'],
+    stopdelivers: ['await endIfStopped();\n      // The next-step block', '// The next-step block'],
+    stopcharges: ["creditFailOutcome = 'cancelled';", ''],
+    stopcard: ['await endIfStopped();\n          try {\n            const routed', 'try {\n            const routed'],
+    stopslow: ['.abortSignal(AbortSignal.timeout(STOP_READ_MS))', ''],
+    stopretries: ['await opts.beforeSend?.();', ''],
+    stopfirstsend: ['await opts.beforeSend?.();', 'if (attempt) await opts.beforeSend?.();'],
+    stoproutes: ['await endIfStopped();\n              const ran = await fetch(', 'const ran = await fetch('],
+    quickthinking: ['...withoutThinking(messages.filter((m) => !cutOffTurns.has(m)))', '...messages.filter((m) => !cutOffTurns.has(m))'],
     quickeverywhere: ['quickModelOn(body?.bank_model, workspaceMeta, bankAllowed(workspaceMeta))', 'true'],
     quickacts: ['if (onQuick && !QUICK_READS.has(use.name)) {', 'if (false) {'],
     canvasprefix: [': steadySection\n', ': false\n'],
@@ -263,6 +283,10 @@ function makeClient({
   // Make the duplicate-card lookup fail, to prove a card is never proposed on
   // a read that errored -- which is not a read that found nothing.
   duplicateReadError = null,
+  // Stop, pressed on this request: { id, when(state) }.
+  stopped = null,
+  stopReadError = false,
+  stopReadHangs = false,
   // What the row's status reads as after that race.
   cancelRaceStatus = 'approved',
   // Insert errors that clear after the first attempt, so the "column is not
@@ -362,6 +386,12 @@ function makeClient({
     if (b._table === 'entities') {
       return { data: b._eq.some(([c, v]) => c === 'id' && v === lastCompany) && workspaceMeta ? { meta: workspaceMeta } : null, error: null };
     }
+    if (b._table === 'silo_chat_progress' && b._op === 'select') {
+      if (stopReadError) throw new Error('unreachable');
+      if (stopReadHangs) return new Promise((done) => (b._signal ? setTimeout(() => done({ data: null, error: { message: 'aborted' } }), 5) : undefined));
+      const at = b._eq.some(([c, v]) => c === 'request_id' && v === stopped?.id) && stopped.when(state) ? new Date().toISOString() : null;
+      return { data: { stopped_at: at }, error: null };
+    }
     if (b._table === 'silo_action_capabilities') return { data: capabilities, error: null };
     if (b._table === 'silo_mcp_results') return { data: toolLists, error: null };
     if (b._table === 'silo_chat_schema_catalog') return { data: catalog, error: null };
@@ -416,6 +446,7 @@ function makeClient({
       order(col, opts) { b._order.push([col, opts?.ascending !== false]); return b; },
       limit(n) { b._limit = n; return b; },
       maybeSingle() { return b; },
+      abortSignal(signal) { b._signal = signal; return b; },
       single() { return b; },
       update(payload) {
         b._op = 'update';
@@ -3794,6 +3825,70 @@ await test('a replayed question changes nothing, whoever asks and whatever it sa
   eq(none.sent.length, 0, 'a replay without its guard was answered');
 });
 
+const RUNNING = { ...BASIC, request_id: REQUEST_ID, async: true };
+
+await test('Stop ends the question at its next step: nothing more is asked or run, and what was spent is kept', async () => {
+  let model;
+  const stopAfter = (sent) => ({ stopped: { id: REQUEST_ID, when: () => model.sent.length >= sent }, rpcResults: [{ a: 1 }] });
+  // While the first look-up was being chosen: it is not run.
+  const credit = creditDb();
+  model = installModel([{ ...useTool('save_note', { note: 'x' }), usage: { input_tokens: 700, output_tokens: 30 } }, say('Never written.')]);
+  const early = await askMetered(RUNNING, credit, stopAfter(1));
+  eq(model.sent.length, 1, 'model calls after Stop');
+  eq(wrote(early.client, 'silo_chat_notes').length, 0, 'a write began after Stop');
+  assert(early.json.stopped === true && !early.json.answer, 'it answered anyway');
+  const settled = creditCalls(credit, 'ai_credit_settle').map((c) => c.args);
+  eq(settled.map((s) => s.p_outcome), ['cancelled'], 'outcome');
+  eq([settled[0].p_usage.input, settled[0].p_usage.output], [700, 30], 'what it spent');
+  eq([auditRow(early.client).status, auditRow(early.client).error_message], ['error', 'stopped by the person'], 'the log');
+  // Pressed before anything was sent: no model call at all.
+  model = installModel([say('Never written.')]);
+  await ask(RUNNING, stopAfter(0));
+  eq(model.sent.length, 0, 'asked after Stop');
+  // During the answer itself: it is not delivered, so it is not charged.
+  const late = creditDb();
+  model = installModel([toolRound(1), say('Too late.')]);
+  const last = await askMetered(RUNNING, late, stopAfter(2));
+  assert(last.json.stopped === true, 'an answer nobody waits for was delivered');
+  eq(creditCalls(late, 'ai_credit_settle').map((c) => c.args.p_outcome), ['cancelled'], 'charged for it');
+});
+
+await test('Stop pressed while a busy provider is waited out: it is not asked again', async () => {
+  const credit = creditDb();
+  const model = installScriptedModel([{ status: 529, retryAfter: '0' }, say('Never written.')]);
+  const { json } = await askMetered(RUNNING, credit, { stopped: { id: REQUEST_ID, when: () => model.sent.length >= 1 } });
+  eq(model.sent.length, 1, 'provider requests');
+  assert(json.stopped === true, 'it was answered');
+  eq(creditCalls(credit, 'ai_credit_settle').map((c) => c.args.p_outcome), ['cancelled'], 'outcome');
+});
+
+await test('Stop pressed while the next round\'s credit is being held: that round is not sent', async () => {
+  let holding = false;
+  const credit = creditDb({ step: () => { holding = true; return { ok: true }; } });
+  const model = installModel([toolRound(1), say('Never written.')]);
+  const { json } = await askMetered(RUNNING, credit, { stopped: { id: REQUEST_ID, when: () => holding }, rpcResults: [{ a: 1 }] });
+  assert(holding, 'the hold was never grown');
+  eq(model.sent.length, 1, 'provider requests');
+  assert(json.stopped === true, 'it was answered');
+  eq(creditCalls(credit, 'ai_credit_settle').map((c) => c.args.p_outcome), ['cancelled'], 'outcome');
+});
+
+await test('a change that has started when Stop is pressed finishes', async () => {
+  const model = installModel([useTool('save_note', { note: 'x' }), say('Saved.')]);
+  const { client, json } = await ask(RUNNING, { stopped: { id: REQUEST_ID, when: (s) => s.inserts.some((i) => i.table === 'silo_chat_notes') } });
+  eq(wrote(client, 'silo_chat_notes').length, 1, 'the write');
+  eq(model.sent.length, 1, 'and nothing after it');
+  assert(json.stopped === true, 'it went on');
+});
+
+await test('nobody pressed Stop, or it cannot be read: the question is answered', async () => {
+  for (const [body, opts] of [[RUNNING, {}], [RUNNING, { stopReadError: true }], [RUNNING, { stopReadHangs: true }], [RUNNING, { stopped: { id: 'someone-elses', when: () => true } }],
+    [BASIC, { stopped: { id: REQUEST_ID, when: () => true } }]]) {
+    installModel([say('Sales were $10.')]);
+    eq((await ask(body, opts)).json.answer, 'Sales were $10.', JSON.stringify(Object.keys(opts)));
+  }
+});
+
 const QUICK = { workspaceMeta: { ask_silo_quick_model: 'on' }, rpcResults: [{ a: 1 }] };
 const quickOf = (client) => auditRow(client).diagnostics.context.quick;
 
@@ -3850,6 +3945,34 @@ await test('the small model hands over mid-request: nothing it reached for runs,
   eq(ctx.model_calls, ['claude-haiku-5-5', 'claude-haiku-5-5', 'claude-test'], 'the model behind each call');
   eq(ctx.credit_requests, opens.map((o) => o.p_request), 'both holds are findable from the row');
   eq(ctx.quick.handed_over, { why: 'needs_tool', round: 1 }, 'why it moved');
+});
+
+await test('thinking stays with the model that wrote it: the full model is sent none of the small one\'s', async () => {
+  // LIVE, 2026-12-29: the provider refuses the whole request otherwise.
+  const thought = (r, signature) => ({ ...r, content: [{ type: 'thinking', thinking: '', signature }, ...r.content] });
+  const model = installModel([thought(toolRound(1), 'a'), thought(useTool('hand_over', {}), 'b'), thought(toolRound(2), 'c'), say('Done.')]);
+  const { json } = await ask(BASIC, QUICK);
+  eq(json.answer, 'Done.', 'answer');
+  const signatures = model.sent.map((b) => b.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((x) => x.type === 'thinking').map((x) => x.signature));
+  eq(signatures, [[], ['a'], [], ['c']], 'each model sees its own and no other');
+  assert(JSON.stringify(model.sent[2].messages).includes('select 1'), 'the look-up was lost');
+});
+
+await test('Stop on a question that changed models settles both holds once, as cancelled, with what each spent', async () => {
+  const cost = (r, input, output) => ({ ...r, usage: { input_tokens: input, output_tokens: output } });
+  for (const [sent, spent] of [[1, [[700, 30], [0, 0]]], [2, [[700, 30], [900, 40]]]]) {
+    const credit = creditDb();
+    const model = installModel([cost(useTool('hand_over', {}), 700, 30), cost(toolRound(1), 900, 40), say('Never written.')]);
+    const { json } = await askMetered(RUNNING, credit, { ...QUICK, stopped: { id: REQUEST_ID, when: () => model.sent.length >= sent } });
+    assert(json.stopped === true, 'it was answered');
+    eq(model.sent.length, sent, 'provider requests');
+    const holds = creditCalls(credit, 'ai_credit_open').map((c) => c.args.p_request);
+    const settled = creditCalls(credit, 'ai_credit_settle').map((c) => c.args);
+    if (sent === 2) eq(holds.length, 2, 'holds');
+    eq(settled.map((x) => x.p_request).sort(), [...holds].sort(), 'each hold once');
+    assert(settled.every((x) => x.p_outcome === 'cancelled'), 'outcome');
+    eq(holds.map((h) => { const u = settled.find((x) => x.p_request === h).p_usage; return [u.input, u.output]; }), spent.slice(0, holds.length), 'spent');
+  }
 });
 
 await test('a small-model answer that hands the work back is never what the person gets', async () => {
@@ -5170,6 +5293,23 @@ await test('an answer cut off before the hand-over is not left for the full mode
   }
 });
 
+await test('Stop reaches a typed yes, no, retry or send that has not gone out yet', async () => {
+  // Pressed while the waiting card was being looked up.
+  const stopped = { id: REQUEST_ID, when: () => true };
+  for (const said of ['approved', 'cancel it', 'send PO 341', 'try again']) {
+    const calls = installActionRoute({ ok: true, status: 'done', message: 'Done.' });
+    const opts = { connections: PILOT_CONNECTION, siloActionsEnabled: true, waitingCards: said === 'try again' ? FAILED_CARD : said === 'send PO 341' ? [] : ONE_CARD };
+    const body = { ...convo(said), request_id: REQUEST_ID, async: true };
+    const { client, json } = await ask(body, { ...opts, stopped });
+    eq([calls.route.length, calls.model], [0, 0], `"${said}" went on`);
+    eq(client.__state.updates.filter((u) => u.table === 'silo_action_requests').length, 0, `"${said}" changed the card`);
+    assert(json.stopped === true, `"${said}" was answered`);
+    // The control: without Stop it does something.
+    const went = await ask(body, opts);
+    assert(calls.route.length + went.client.__state.updates.filter((u) => u.table === 'silo_action_requests').length > 0, `"${said}", the control`);
+  }
+});
+
 await test('a canvas review is the full model\'s to open', async () => {
   const body = { ...BASIC, surface: 'beacon' };
   const extra = { ...QUICK, operationRows: CANVAS_SKILLS };
@@ -5434,7 +5574,7 @@ await test('"create a task to …" makes the private task card, never edit_task,
     { capability: 'create_silo_task', label: 'Create a task', allowed: true, press: 'person', money: false, safeguards: [], service_kind: 'runner', inputs: {} },
   ];
   const q = 'create a task to sync my gmail with my silo tracker for action tems';
-  const run = async (turns, runnerOk = true) => {
+  const run = async (turns, runnerOk = true, stop = false) => {
     const sent = []; const runner = [];
     globalThis.fetch = async (url, init) => {
       if (String(url).includes('/functions/v1/silo-action-run')) {
@@ -5447,7 +5587,8 @@ await test('"create a task to …" makes the private task card, never edit_task,
       const arrived = turns.shift();
       return { ok: true, status: 200, json: async () => arrived, text: async () => JSON.stringify(arrived) };
     };
-    const r = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: q }] }, { siloActionsEnabled: true, operationRows: rows });
+    const r = await ask({ ...(stop ? RUNNING : BASIC), surface: 'beacon', history: [{ role: 'user', content: q }] },
+      { siloActionsEnabled: true, operationRows: rows, ...(stop ? { stopped: { id: REQUEST_ID, when: () => sent.length > 0 } } : {}) });
     return { ...r, sent, runner };
   };
   const made = await run([nativeSkillRound({ skill: 'task_create', title: 'Sync my Gmail with my SILO tracker for action items' })]);
@@ -5456,6 +5597,8 @@ await test('"create a task to …" makes the private task card, never edit_task,
   eq(made.json.proposed_actions.map((a) => a.capability), ['create_silo_task'], 'the task card');
   eq(made.json.canvas_native_skill, undefined, 'no edit review');
   eq(made.client.__state.updates.length, 0, 'nothing saved');
+  const stopped = await run([nativeSkillRound({ skill: 'task_create', title: 'Sync Gmail' })], true, true);
+  eq([stopped.runner.length, stopped.json.stopped], [0, true], 'a card was drafted after Stop');
   const failed = await run([nativeSkillRound({ skill: 'task_create', title: 'Sync Gmail' })], false);
   assert(/Nothing was created/.test(failed.json.answer), 'a failed card says nothing was created');
   const leaked = await run([nativeSkillRound({ skill: 'edit_task', fields: { notes: 'sync' } }), say("I couldn't open `edit_task` for that.")]);

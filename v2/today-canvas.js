@@ -3266,8 +3266,38 @@
   function openSavedBuild(id) {
     var here = unsavedBuilds().filter(function (s) { return s.buildCtl.build.id === id; })[0];
     if (here) return resumeBuild(here);
-    var latest = isLatest();
-    void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).then(function (m) { if (!latest()) return; if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
+    var was = S.opening && S.opening.id === id && S.opening.latest() ? S.opening : null;
+    // Another is opened first: what was typed for that one goes back unsent.
+    if (S.opening && !was) S.opening.back();
+    var latest = isLatest(), opening = S.opening = { id: id, latest: latest, q: was ? was.q : [] };
+    opening.said = function () { return opening.q.map(function (x, i) { return i < opening.q.length - 1 && !/[.!?]$/.test(x) ? x + '.' : x; }).join(' '); };
+    opening.back = function () {
+      if (!opening.q.length) return;
+      var said = opening.said(), line = S.root.querySelector('.tc-cmd input');
+      if (line && !line.value) line.value = said;
+      status('That build did not open, so this was not sent: “' + clip(said, 60) + '”', 'warn', 6000);
+    };
+    // What was typed meanwhile is about the build being opened: it goes to it
+    // as one change once it is there, and back to the line if it does not come.
+    var typed = function (there) {
+      if (S.opening !== opening) return;
+      S.opening = null;
+      if (!there) opening.back();
+      else if (opening.q.length) submitCanvasQuestion(opening.said());
+    };
+    void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).catch(function () { return null; }).then(function (m) {
+      if (!latest() || !m) { if (latest()) status('That build could not be opened.', 'error'); typed(false); return; }
+      openSiloBuild(m);
+      // It is drawn a moment after it is opened, and takes a line only then.
+      var move = S.moves, state = S.siloBuild;
+      opening.latest = function () { return S.moves === move; };
+      (function drawn() {
+        if (S.opening !== opening) return;
+        if (!opening.latest()) return typed(false);
+        if (state.buildCtl && state.buildCtl.root.isConnected) return typed(true);
+        setTimeout(drawn, 30);
+      })();
+    });
   }
   async function loadScheduled() {
     var r = await S.db.from('silo_builds').select('id, title, spec, schedule, next_run_at, last_run_at, last_run_outcome, last_run_added').eq('company_entity_id', S.company.id).eq('created_by', S.userId).not('schedule', 'is', null).limit(100);
@@ -3974,6 +4004,8 @@
       rowWork: function (node, board) { state.work = rowWork(node, board); return state.work.table; },
       // A change SILO made to a saved build is not saved until the person saves it.
       changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
+      // Instructions whose change did not come back stay written.
+      lines: state.buildMissed && state.buildRevision && state.buildRevision.context ? state.buildRevision.context.edited : null,
       // What the change was made to: Discard goes back to it, with what was not saved in it.
       base: state.buildRevision && !state.buildMissed && state.buildRevision.mode !== 'fork' ? state.buildRevision.base : null,
       baseDirty: !!(state.buildRevision && (state.fromChat ? state.buildRevision.from : state.buildRevision.changed)),
@@ -4357,6 +4389,7 @@
   }
 
   function submitCanvasQuestion(q, elsewhere) {
+    if (S.opening && S.opening.latest() && window.SiloBuilds.mayChange(q)) { if (S.opening.q.indexOf(q) < 0) S.opening.q.push(q); status('Opening the build first…', '', 1500); return; }
     var latest = isLatest();
     // A small ask over the board (sort it, move a date, open a record) changes
     // the board. Anything it does not know exactly goes to SILO as before.
@@ -4461,6 +4494,7 @@
       question: asked, history: revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS), beacon: S.preview, artifactContext: revision && revision.context,
       buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; },
       skipSignIn: skipSignIn === true,
+      onStart: function (id) { a.requestId = id; },
       onProgress: S.preview ? function (list) {
         a.live = list;
         var host = S.ask === a && a.phase === 'reading' && S.root.querySelector('[data-live-sources]');
@@ -4592,8 +4626,10 @@
       if (made) B.liveDates(made, a.q);
       if (made && a.buildRevision) made = B.applyRevision(a.buildRevision.base, made, a.buildRevision.mode);
       if (made && a.buildRevision && a.buildRevision.mode !== 'fork' && !a.fromChat && B.sameBuild(a.buildRevision.base, made)) {
+        // A line that could not be done says why, not that nothing was asked.
+        res.answer = made.did && made.did.undone && made.did.undone.length ? made.did.undone.map(function (t) { return t + '.'; }).join(' ')
+          : 'Nothing changed in this build. Say which column or block to change, and to what.';
         made = null;
-        res.answer = 'Nothing changed in this build. Say which column or block to change, and to what.';
       }
       B.cameFrom(made, res.requestId);
       // The change holds what was edited before it, so the older copy goes.
@@ -5242,6 +5278,11 @@
         S.ask = null;
         if (a.revisingEditor) { S.privateBuild = a.revisingEditor; go('private-build', null); }
         else go('story', null);
+        // Not sent yet: there is nothing running to end.
+        if (!a.requestId) return status('Stopped.', 'info', 3000);
+        void ASK().stop({ db: S.db, companyId: S.company && S.company.id, requestId: a.requestId }).then(function (ok) {
+          status(ok ? 'Stopped. Anything already started will still finish.' : 'Could not stop SILO. It may still finish this one.', ok ? 'info' : 'warn', 6000);
+        });
       }));
       box.appendChild(row);
       if (a.revisingEditor?.editorRoot) {

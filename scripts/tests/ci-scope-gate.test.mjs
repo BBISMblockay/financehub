@@ -440,3 +440,16 @@ test('owner pay style exception cannot hide shared or explicitly affiliate chang
     assert.equal(h.runWorkflowScope()[area], 'true', path);
   }
 });
+
+test('every step of the split board job belongs to a part that runs', () => {
+  const text = jobs(read(FILES[0])).get('guards-today-board');
+  const parts = /^ {8}part: \[(.+)\]$/m.exec(text)[1].split(', ');
+  const steps = text.slice(text.indexOf('name: Install Chromium')).split(/^ {6}- /m).slice(1);
+  assert.ok(steps.length > 20, 'the steps were found');
+  const used = steps.map((step) => {
+    const part = /^ {8}if: matrix\.part == '([a-z]+)'$/m.exec(step)?.[1];
+    assert.ok(parts.includes(part), `"${step.split('\n')[0]}" names no part that runs, so it never would`);
+    return part;
+  });
+  assert.deepEqual([...new Set(used)].sort(), [...parts].sort(), 'and every part has steps');
+});

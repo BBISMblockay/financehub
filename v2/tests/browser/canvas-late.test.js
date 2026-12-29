@@ -24,7 +24,7 @@ const MUTATIONS = {
   // A slow lookup opens over the board asked for after it.
   overtaken: ['/today-canvas.js', '        else if (!latest()) return;\n', ''],
   // So does a slow build.
-  slowbuild: ['/today-canvas.js', 'if (!latest()) return; if (m)', 'if (m)'],
+  slowbuild: ['/today-canvas.js', 'if (!latest() || !m) {', 'if (!m) {'],
   // A late answer takes the page from the board opened since.
   latetakes: ['/today-canvas.js', 'if (S.preview && !stillViewing(a)) { landed(a); return; }', "if (S.preview && !stillViewing(a)) { go('ask', null, true); return; }"],
   // So does a late build.

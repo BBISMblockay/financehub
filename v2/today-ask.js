@@ -183,9 +183,18 @@
     }
   }
 
+  /* End a question that is still being answered: a mark on its own progress
+   * row, which silo-chat reads between steps. True once the mark is kept. */
+  async function stop(o) {
+    try {
+      var r = await o.db.from('silo_chat_progress').upsert({ request_id: o.requestId, company_entity_id: o.companyId, stopped_at: new Date().toISOString() }, { onConflict: 'request_id' });
+      return !(r && r.error);
+    } catch (e) { return false; }
+  }
+
   async function send(o) {
     var finished = false, end = function (x) { finished = true; return x; };
-    try { return end(await ask(o, function (id) { if (o.onProgress) void follow(o, id, function () { return finished; }); })); }
+    try { return end(await ask(o, function (id) { if (o.onStart) o.onStart(id); if (o.onProgress) void follow(o, id, function () { return finished; }); })); }
     finally { finished = true; }
   }
   async function ask(o, started) {
@@ -200,6 +209,8 @@
     }).concat([{ role: 'user', content: String(o.question).slice(0, 4000) }]);
     var tz = null;
     try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) { tz = null; }
+    // Stopped before it was ever sent.
+    if (o.cancelled && o.cancelled()) return null;
     var askedAt = Date.now();
     var res, data;
     started(requestId);
@@ -360,7 +371,7 @@
   }
 
   global.SiloTodayAsk = {
-    send: send, normalise: normalise, pictureQuery: pictureQuery, isDiagnostic: isDiagnostic, tilesOf: tilesOf, newConversationId: uuid,
+    send: send, stop: stop, normalise: normalise, pictureQuery: pictureQuery, isDiagnostic: isDiagnostic, tilesOf: tilesOf, newConversationId: uuid,
     plain: plain, split: split, profile: profile, plan: plan,
     fmt: fmt, shortFmt: shortFmt, labelOf: labelOf, words: words, num: num
   };
