@@ -464,8 +464,9 @@ async function callAnthropic(
   opts: {
     forceAnswer?: boolean; forceTool?: string; timeoutMs?: number;
     retryUntil?: number; onRetry?: (status: number, waitMs: number) => void;
-    // Before each retry: throws when the person has pressed Stop.
-    beforeRetry?: () => Promise<void>;
+    // Before every request, the first one too: throws when the person has
+    // pressed Stop.
+    beforeSend?: () => Promise<void>;
     // Which model answers this round. ai_credit_open resolves one rate_id for
     // a whole reservation, so a request that hands over to another model opens
     // a second reservation for it (handOver) and never mixes two in one.
@@ -477,7 +478,7 @@ async function callAnthropic(
   const deadlineAt = opts.timeoutMs ? Date.now() + opts.timeoutMs : 0;
   const capAt = deadlineAt || opts.retryUntil || 0;
   for (let attempt = 0; ; attempt++) {
-    if (attempt) await opts.beforeRetry?.();
+    await opts.beforeSend?.();
     let res: Response;
     const remaining = deadlineAt ? deadlineAt - Date.now() : 0;
     if (deadlineAt && remaining <= 0) throw new ModelCallDeadlineError(opts.timeoutMs!);
@@ -3022,7 +3023,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         const sentTools = onQuick ? quickTools(args[2]) : args[2];
         const data = await callAnthropic(args[0], sentSystem, sentTools, {
           model: requestModel,
-          beforeRetry: endIfStopped,
+          beforeSend: endIfStopped,
           cacheTranscript: savings.has('transcript'),
           ...opts,
           // A call with no deadline of its own may retry only while the

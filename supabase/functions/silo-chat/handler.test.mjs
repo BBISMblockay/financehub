@@ -160,6 +160,7 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
   //   HANDLER_MUTATION=stopdelivers   an answer finished after Stop is delivered and charged
   //   HANDLER_MUTATION=stopcharges    a stopped question is settled as a failure, not a stop
   //   HANDLER_MUTATION=stopretries    a busy provider is asked again after Stop
+  //   HANDLER_MUTATION=stopfirstsend  a round starts after Stop came while its credit was held
   //   HANDLER_MUTATION=stoproutes     a stopped typed yes falls through to an ordinary answer
   //   HANDLER_MUTATION=quickthinking  one model is sent another's thinking
   //   HANDLER_MUTATION=quickeverywhere the small model answers where it is off
@@ -186,7 +187,8 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     stoptools: ['await endIfStopped();\n      const toolResults', 'const toolResults'],
     stopdelivers: ['await endIfStopped();\n      // The next-step block', '// The next-step block'],
     stopcharges: ["creditFailOutcome = 'cancelled';", ''],
-    stopretries: ['if (attempt) await opts.beforeRetry?.();', ''],
+    stopretries: ['await opts.beforeSend?.();', ''],
+    stopfirstsend: ['await opts.beforeSend?.();', 'if (attempt) await opts.beforeSend?.();'],
     stoproutes: ['await endIfStopped();\n              const ran = await fetch(', 'const ran = await fetch('],
     quickthinking: ['...withoutThinking(messages.filter((m) => !cutOffTurns.has(m)))', '...messages.filter((m) => !cutOffTurns.has(m))'],
     quickeverywhere: ['quickModelOn(body?.bank_model, workspaceMeta, bankAllowed(workspaceMeta))', 'true'],
@@ -3848,6 +3850,17 @@ await test('Stop pressed while a busy provider is waited out: it is not asked ag
   const credit = creditDb();
   const model = installScriptedModel([{ status: 529, retryAfter: '0' }, say('Never written.')]);
   const { json } = await askMetered(RUNNING, credit, { stopped: { id: REQUEST_ID, when: () => model.sent.length >= 1 } });
+  eq(model.sent.length, 1, 'provider requests');
+  assert(json.stopped === true, 'it was answered');
+  eq(creditCalls(credit, 'ai_credit_settle').map((c) => c.args.p_outcome), ['cancelled'], 'outcome');
+});
+
+await test('Stop pressed while the next round\'s credit is being held: that round is not sent', async () => {
+  let holding = false;
+  const credit = creditDb({ step: () => { holding = true; return { ok: true }; } });
+  const model = installModel([toolRound(1), say('Never written.')]);
+  const { json } = await askMetered(RUNNING, credit, { stopped: { id: REQUEST_ID, when: () => holding }, rpcResults: [{ a: 1 }] });
+  assert(holding, 'the hold was never grown');
   eq(model.sent.length, 1, 'provider requests');
   assert(json.stopped === true, 'it was answered');
   eq(creditCalls(credit, 'ai_credit_settle').map((c) => c.args.p_outcome), ['cancelled'], 'outcome');
