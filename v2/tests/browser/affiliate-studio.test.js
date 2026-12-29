@@ -873,6 +873,10 @@ const openFind = async (page) => {
 const openProspectMore = async (page, id) => {
   await toDiscovery(page);
   if (await page.$(`#prospectsBody [data-act="prospect-more"][data-id="${id}"]`)) {
+    // The last row sits under the status line: press the line away first, as a
+    // person would, rather than wait the five seconds it stays.
+    const under = await page.$eval(`#prospectsBody [data-act="prospect-more"][data-id="${id}"]`, (el) => { el.scrollIntoView({ block: 'nearest' }); const r = el.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.id === 'status'; });
+    if (under) await page.click('#status');
     await page.click(`#prospectsBody [data-act="prospect-more"][data-id="${id}"]`);
     await page.waitForSelector('#afDialogBody .af-actions', { timeout: 5000 });
   }
@@ -1996,11 +2000,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await loop.waitForFunction((n) => window.__QUERIES__.filter((q) => q.table === 'affiliate_programs' && q._op === 'update').length > n, beforeStore, { timeout: 5000 });
     const storeRow = await loop.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_programs' && q._op === 'update').pop().patch);
     R.eq(JSON.stringify(storeRow?.shop_domains), '["brand-a.myshopify.com"]', 'unticking a store saves only the stores still ticked');
-    // A chip press saves too, with the choice it shows.
-    const before = await loop.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_programs' && q._op === 'update').length);
     await loop.click('#programBody [data-seg="pKind"][data-v="fixed_per_order"]');
     R.ok('choosing a fixed amount shows the amount, not the percent', await loop.evaluate(() => document.getElementById('rowPct').hidden && !document.getElementById('rowFixed').hidden));
-    await loop.waitForFunction((n) => window.__QUERIES__.filter((q) => q.table === 'affiliate_programs' && q._op === 'update').length > n, before, { timeout: 5000 }).catch(() => {});
     await loop.close();
     const nomoney = await suite.open('/v2/affiliates/index.html', loopTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: false } });
     await toProgram(nomoney);
@@ -3097,7 +3098,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.has(allText, 'Test send 1 approved payout', 'Send all counts only the payouts it can actually send');
     await ppAll.click('[data-act="pp-send-all"]');
     await ppAll.click('[data-act="pp-send-all"]');   // the confirm
-    await ppAll.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'send'), { timeout: 5000 }).catch(() => {});
+    await ppAll.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'send'), null, { timeout: 5000 }).catch(() => {});
     const sentAll = await ppAll.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'send').map((c) => c.body.payout_id));
     R.eq(sentAll, [PP], 'and sends only those, skipping the affiliate with no address');
     await ppAll.close();
@@ -3120,7 +3121,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // The check is fired after the tab renders, so wait for it rather than
     // reading the call log on the same tick -- a slower runner had not got
     // there yet, which is what made this red on main.
-    await ppFlight.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'refresh'), { timeout: 5000 }).catch(() => {});
+    await ppFlight.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'refresh'), null, { timeout: 5000 }).catch(() => {});
     const auto = await ppFlight.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'refresh'));
     R.ok('and the open attempt is checked without being asked', auto.length === 1);
     R.ok('that automatic check never asks PayPal to send', auto[0]?.body?.retry !== true);
@@ -3194,7 +3195,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await closeDialog(ppTwice);
     await ppTwice.click('#tabs [data-tab="payouts"]');
     // Give a second check every chance to land before counting it.
-    await ppTwice.waitForFunction(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'refresh').length > 1, { timeout: 1500 }).catch(() => {});
+    await ppTwice.waitForFunction(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'refresh').length > 1, null, { timeout: 1500 }).catch(() => {});
     const twice = await ppTwice.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.body?.action === 'refresh'));
     R.ok('the automatic check does not repeat on every render', twice.length === 1);
     await ppTwice.close();
@@ -3359,7 +3360,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     });
     await ppFail.click('#payoutsBody [data-act="pp-send"]');
     await ppFail.click('#payoutsBody [data-act="pp-send"]');   // the confirm
-    await ppFail.waitForFunction(() => !document.querySelector('#payoutsBody [data-act="pp-send"]'), { timeout: 5000 }).catch(() => {});
+    await ppFail.waitForFunction(() => !document.querySelector('#payoutsBody [data-act="pp-send"]'), null, { timeout: 5000 }).catch(() => {});
     R.has(await text(ppFail, '#status'), 'may have gone through', 'the person is told the money may have moved');
     R.ok('and the row stops offering Send', !(await ppFail.$('#payoutsBody [data-act="pp-send"]')));
     R.ok('offering Check status instead', !!(await ppFail.$('#payoutsBody [data-act="pp-refresh"]')));
@@ -5206,7 +5207,6 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await mcp.evaluate(() => {
       window.__FIXTURE_TABLES__.affiliate_outreach_drafts.push({ id: 'd-hand', company_entity_id: window.__FIXTURE_TABLES__.affiliate_prospects[0].company_entity_id, program_id: window.__FIXTURE_TABLES__.affiliate_prospects[0].program_id, prospect_id: 'p1', channel: 'email', state: 'sent', created_at: new Date().toISOString() });
     });
-    await mcp.click('[data-act="prospect-more"][data-id="p1"]').catch(() => {});
     await mcp.click('#afDialogBody [data-act="prospect-contacted"][data-id="p1"]').catch(() => {});
     const gone = await mcp.waitForFunction(() => !document.querySelector('#afDialogBody [data-act="prospect-contacted"][data-id="p1"]'), null, { timeout: 5000 }).then(() => true, () => false);
     R.ok('a creator already marked contacted loses that button in the pop-up, without closing it', gone);
@@ -6063,7 +6063,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         // unsubscribed after the list loaded still gets a DM, never email.
         // Let the reload after the first Add land first, so the list holds
         // the OLD consent when it flips.
-        await pg.waitForFunction(() => /Approve them on Outreach/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        await pg.waitForFunction(() => /queued to send on Outreach/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
         await pg.waitForTimeout(800);
         // A NEW row object: the fake may hand the page the same objects, and
         // editing one in place would change the page's snapshot too.
@@ -6187,7 +6187,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.ok('Find creators shows no program picker', !(await pg.$('#prospectsBody [aria-label="Find for"]')) && !(await pg.$('#prospectsBody [data-act="find-pg"]')));
       const nBefore = researchCalls.filter((c) => c.action === 'research').length;
       await pg.click('#prospectsBody [data-act="research-run"]').catch(() => {});
-      await pg.waitForFunction(() => /Research started/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      await pg.waitForFunction(() => /^Searching/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
       const rcB = researchCalls.filter((c) => c.action === 'research').slice(nBefore);
       R.ok('Find creators still runs', rcB.length === 1 && [PROG, PROGB].includes(rcB[0].program_id));
       // Add to: their own row in the other program, shortlisted, without that
