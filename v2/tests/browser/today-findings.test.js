@@ -14,6 +14,14 @@ const eq = (got, want, name) => R.ok(name, JSON.stringify(got) === JSON.stringif
 const MUT = process.env.TODAY_FINDINGS_MUTATION || '';
 const F = '/today-findings.js', T = '/today-canvas.js', C = '/today-control.js', B = '/board-work.mjs';
 const MUTATIONS = {
+  // A row with no picture leaves the room a wide one would take.
+  widegap: ['/canvas-design.css', 'grid-template-columns: fit-content(216px) minmax(0, 1fr) auto 32px;', 'grid-template-columns: 216px minmax(0, 1fr) auto 32px;'],
+  // Two bare amounts are drawn as two bars with no names.
+  twobars: ['/canvas-pictures.js', 'paid.length > 2 && ', ''],
+  // Every row without a picture shows a letter.
+  letters: [F, 'var d = o.icon && o.icon(key),', "var d = '',"],
+  // What opens under "Also noticed" is square.
+  square: [F, "var hold = el('div', 'sf-card sf-rest');", "var hold = el('div');"],
   // A refused permission is not said anywhere.
   quietrefusal: [C, 'error: h.refused(),', 'error: null,'],
   // An older permission reads as SILO checking the business.
@@ -649,6 +657,21 @@ const txt = (p, sel) => p.locator(sel).first().evaluate((n) => n.tagName === 'DE
     await bad.close();
   });
 
+  await part('a home with little on it', async () => {
+    const bills = finding({ id: 'f-two', issue_key: 'two', area_key: 'ap', headline: '2 open bills have no invoice attached', stake_usd: 138, clears: false,
+      source: { stake_label: 'without an invoice', stake_kind: 'fact', facts: [], picture: { kind: 'list', rows: [{ label: 'Vendor A', value: '$125' }, { label: 'Vendor B', value: '$13' }] } } });
+    const p = await open({ silo_findings: [bills], silo_today_checks: [],
+      silo_builds: [{ id: 'b1', company_entity_id: CO.id, created_by: USER, title: 'Vendor emails', spec: {}, schedule: { cadence: 'weekdays', at: '07:00', mode: 'append' }, next_run_at: new Date(Date.now() + 36e5).toISOString(), last_run_at: ago(2), last_run_outcome: 'failed', updated_at: ago(2) }] }, { width: 1440, height: 900 });
+    await p.locator('.sf-rest .sf-row', { hasText: 'did not run' }).waitFor();
+    if (await p.locator('details[data-section="also"]:not([open])').count()) await p.locator('details[data-section="also"] > summary').click();
+    const rows = await p.evaluate(() => [...document.querySelectorAll('.sf-row')].filter((r) => r.checkVisibility()).map((r) => { const g = r.querySelector('.sf-glyph'), a = r.querySelector('.sf-pic').firstElementChild.getBoundingClientRect(), b = r.querySelector('.sf-head').getBoundingClientRect(), c = r.closest('.sf-rest'); return { icon: !!g && !!g.querySelector('svg path') && !g.textContent, gap: Math.round(b.left - a.right), round: !!c && parseFloat(getComputedStyle(c).borderRadius) > 0, bars: !!r.querySelector('.cp-cols') }; }));
+    eq(rows.length, 2, 'both rows are there');
+    R.ok('each has its icon, and no chart of two bare amounts', rows.every((r) => r.icon && !r.bars), JSON.stringify(rows));
+    R.ok('the title stands beside it', rows.every((r) => r.gap >= 12 && r.gap <= 40), JSON.stringify(rows));
+    R.ok('both cards are round', rows.every((r) => r.round), JSON.stringify(rows));
+    await p.close();
+  });
+
   await part('the phone', async () => {
     const PHONE = { width: 390, height: 844 };
     const LATE = finding({ ...TOTE, id: 'f-late', area_key: 'launches', headline: 'Spring drop has no ship date', stake_usd: 300, steps: [] });
@@ -698,7 +721,9 @@ const txt = (p, sel) => p.locator(sel).first().evaluate((n) => n.tagName === 'DE
     await p.locator(item('f-tote') + ' > .sf-row').click();
     eq(await p.locator('.sf-open').count(), 0, 'and it shuts');
 
-    // Everything else.
+    // Everything else. What just came in stands over it until it is put away.
+    for (const x of await p.locator('.tc-banner-x:visible').all()) await x.click();
+    await p.waitForFunction(() => !document.querySelector('.tc-banner'));
     const rest = p.locator('.tc-phone-sheet[open]');
     await p.locator('.sf-else').click();
     eq(await rest.locator('h3').allInnerTexts(), ['Also needs you', 'SILO is following up', 'Also noticed', 'Suggested', 'Could not be checked'], 'all the rest, named');
