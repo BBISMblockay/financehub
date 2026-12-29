@@ -408,9 +408,10 @@ export function sameBuild(a, b) {
 }
 /** What a fill was asked of: another source, second read or instruction is
  *  another question, and an answer to the old one is not laid in. */
+const readAsk = (b, g) => ({ source: b.spec.sources.find((x) => x.id === g.source) || null, key: g.key || null, rows_path: g.rows_path || null });
 const fillAsk = (b) => {
   const g = b && b.spec.blocks.find((x) => x.type === 'grid');
-  return JSON.stringify(g ? sorted({ source: b.spec.sources.find((x) => x.id === g.source) || null, key: g.key || null, detail: g.detail || null,
+  return JSON.stringify(g ? sorted({ ...readAsk(b, g), detail: g.detail || null,
     fills: g.columns.filter((c) => c.fill).map((c) => [c.name, c.type, c.options || null, c.fill]) }) : null);
 };
 /** What this person typed since `base`, laid over what is saved now: by row and
@@ -421,9 +422,10 @@ export function laidOver(base, mine, now) {
   if (!g) return out;
   const was = new Map(((base && base.rows) || []).map((r) => [String(r._key), r])), here = new Map((mine.rows || []).map((r) => [String(r._key), r]));
   const own = g.columns.filter((c) => !c.field).map((c) => c.name);
+  const mg = mine.spec.blocks.find((b) => b.type === 'grid') || {};
   const sameAsk = fillAsk(mine) === fillAsk(now), same = (a, b) => JSON.stringify(sorted(a ?? null)) === JSON.stringify(sorted(b ?? null));
   out.rows = (out.rows || []).filter((r) => here.has(String(r._key)) || !was.has(String(r._key))).map((r) => {
-    const m = here.get(String(r._key)), w = was.get(String(r._key)) || {};
+    const m = here.get(String(r._key)), w = was.get(String(r._key)) || C.newRow({ _key: r._key }, g.columns, g.detail || null);
     if (!m) return r;
     const row = { ...r };
     for (const n of own) if (n in m && String(m[n] ?? '') !== String(w[n] ?? '')) {
@@ -437,7 +439,15 @@ export function laidOver(base, mine, now) {
     return row;
   });
   const there = new Set(out.rows.map((r) => String(r._key)));
-  const added = (mine.rows || []).filter((r) => !was.has(String(r._key)) && !there.has(String(r._key)));
+  const sameRead = JSON.stringify(sorted(readAsk(mine, mg))) === JSON.stringify(sorted(readAsk(now, g)));
+  // A row found here comes along where the same thing is still read; what SILO
+  // wrote in it for another instruction does not, and it waits for the new one.
+  const added = (mine.rows || []).filter((r) => !was.has(String(r._key)) && !there.has(String(r._key)) && (r._manual || sameRead)).map((r) => {
+    if (r._manual || sameAsk) return r;
+    const { _ai, _full, _due, _miss, ...row } = r;
+    for (const n of Object.keys(_ai || {})) if (C.siloWrote(r, n)) row[n] = '';
+    return C.newRow(row, g.columns, g.detail || null);
+  });
   out.rows = C.reshapeRows([...added.filter((r) => !r._manual), ...out.rows, ...added.filter((r) => r._manual)], g.columns).slice(0, C.ROWS_MAX);
   return out;
 }
@@ -1238,7 +1248,7 @@ export function mount(host, build, o) {
         const old = normalise({ ...st.build, title: v.title, spec: v.spec, rows: v.rows });
         if (!old) { say('That version could not be read.', 'error'); return; }
         // The version's own rows, as saved: figures re-read, the grid untouched.
-        Object.assign(st.build, { title: old.title, spec: { ...old.spec, ...askIds(st.build.spec.asks) }, rows: old.rows }); st.panel = null; touch(); void readFigures();
+        letGo(); Object.assign(st.build, { title: old.title, spec: { ...old.spec, ...askIds(st.build.spec.asks) }, rows: old.rows }); st.panel = null; touch(); void readFigures();
         say('Version ' + v.version + ' is back. Save to keep it.', 'pos');
       });
       back.setAttribute('data-version-restore', String(v.version));

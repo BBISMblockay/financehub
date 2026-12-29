@@ -156,6 +156,12 @@ const MUTATIONS = {
   dropsask: ['/silo-builds.mjs', "    if (sameAsk && !same(m._due, w._due) && same(r._due, w._due)) for", "    if (sameAsk && !same(m._due, w._due)) for"],
   // The answer to a discarded change lands in the saved build.
   latefill: ['/silo-builds.mjs', "letGo(); st.build = back;", "st.build = back;"],
+  // A version brought back is filled with an answer about the rows it replaced.
+  laterestore: ['/silo-builds.mjs', "        letGo(); Object.assign(st.build, { title: old.title,", "        Object.assign(st.build, { title: old.title,"],
+  // A row found here brings along what SILO wrote for another instruction.
+  newrowkeeps: ['/silo-builds.mjs', "    if (r._manual || sameAsk) return r;", "    return r;"],
+  // A row found by a read the build no longer makes is added to it.
+  oldsource: ['/silo-builds.mjs', "&& (r._manual || sameRead)).map(", ").map("],
   // An answer to an instruction since rewritten is kept.
   oldask: ['/silo-builds.mjs', "      if (asked !== fillAsk(st.build)) { letGo(); return fillNew(); }\n", ""],
   // Rows already here are filled without being asked.
@@ -1003,6 +1009,38 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq((await edges(tk, 'silo-action-run')).map((b) => b.columns.find((c) => c.fill).fill), ['Say it in Spanish', 'One word']);
     await letFill(tk);
     await until(tk, () => (document.querySelector('tr[data-row="b"] [aria-label="Action Item"]') || {}).value === 'new answer');
+    await tk.close();
+
+    R.test('a new row found while another tab changed the instruction arrives without the old answer, and waits for the new one', async () => {});
+    for (const [what, change, want] of [
+      ['instruction', (b) => { b.spec.blocks[0].columns.find((c) => c.fill).fill = 'Say it in Spanish'; }, ['', null, { n: 0 }]],
+      ['source', (b) => { b.spec.sources[0].arguments = { query: 'from:somebody-else' }; }, null],
+    ]) {
+      tk = await openTrack(TRACK(), [{ body: { ok: true, structured: { threads: [{ id: 'n', subject: 'New mail' }] } } }, GOT({ n: { full: 'x', cells: { 'Action Item': 'in English' } } })]);
+      await holdFill(tk);
+      await tk.click('[data-build-run]');
+      await until(tk, () => window.__held.length === 1);
+      const other = TRACK({ version: 4 }); other.spec = JSON.parse(JSON.stringify(other.spec)); change(other);
+      await tk.evaluate((b) => { window.__FIXTURE_TABLES__.silo_builds[0] = b; }, other);
+      await letFill(tk);
+      await tk.waitForFunction(() => /Filled on/.test((document.querySelector('[data-build-filled]') || {}).textContent || ''), null, { timeout: 6000 });
+      await tk.waitForTimeout(1500);
+      const n = (await stored(tk)).rows.find((x) => x._key === 'n');
+      R.eq(n ? [n['Action Item'], n._ai || null, n._due || null] : null, want, what);
+      await tk.close();
+    }
+
+    R.test('Restore while SILO is still reading: the version comes back untouched', async () => {});
+    const asItWas = TRACK(); asItWas.rows = [{ _key: 'b', _source: 'C1', Subject: 'Boxes as they were', Due: '', 'Action Item': '', Status: 'New', _due: { n: 0 } }];
+    tk = await openTrack(asks, [{ body: { ok: true, structured: { threads: [] } } }, GOT({ b: { cells: { 'Action Item': 'about the newer row' } } })]);
+    await tk.evaluate((v) => { window.__FIXTURE_TABLES__.silo_build_versions = [v]; }, { id: 'v-2', build_id: 'b-5', company_entity_id: CO.id, version: 2, title: asItWas.title, spec: asItWas.spec, rows: asItWas.rows, created_at: '2026-12-20T10:00:00Z' });
+    await holdFill(tk);
+    await tk.click('[data-build-run]');
+    await until(tk, () => window.__held.length === 1);
+    await more(tk, '[data-build-versions]'); await tk.click('[data-version-restore="2"]');
+    await until(tk, () => document.querySelectorAll('[data-build-grid] tbody tr').length === 1);
+    await letFill(tk); await tk.waitForTimeout(600);
+    R.eq([await tk.inputValue('tr[data-row="b"] [aria-label="Action Item"]'), await tk.locator('[data-build-filling]').count()], ['', 0]);
     await tk.close();
 
     R.test('leaving right after typing still saves it, and the list opens it as typed', async () => {});
