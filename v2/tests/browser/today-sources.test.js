@@ -192,7 +192,8 @@ const ANSWER = { answer: 'Two bills are due this week: **$1,296** in total.', qu
     const mark = await stopped.evaluate(() => ({ id: window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').pop().body.request_id,
       rows: window.__QUERIES__.filter((q) => q.table === 'silo_chat_progress' && q._op === 'upsert').map((q) => q.rows) }));
     R.ok('its own question, in this company, once', mark.rows.length === 1 && mark.rows[0].request_id === mark.id && mark.rows[0].company_entity_id === CO.id && !!mark.rows[0].stopped_at && !('sources' in mark.rows[0]), JSON.stringify(mark));
-    R.eq(await stopped.locator('[data-ask]').count(), 0, 'and it leaves the page');
+    // The page fades from one view to the next, so the old one goes a moment later.
+    await wait(stopped, () => !document.querySelector('[data-ask]'));
     await stopped.close();
   } catch (error) { R.ok('no error stopped the suite', false, String((error && error.stack) || error)); }
   finally { await suite.close(); }
