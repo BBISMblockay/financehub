@@ -3,7 +3,7 @@
 // people in ONE workspace, and writes a scored report.
 //
 //   node scripts/beacon-bank/run.mjs --company <uuid> [--only J,F01] [--phrasings clear] [--no-variants]
-//        [--model claude-sonnet-5-6] [--provision --email-domain example.test] [--seed] [--out bank.json]
+//        [--model claude-sonnet-5-6] [--savings transcript,steady] [--replay <audit id>,...] [--provision --email-domain example.test] [--seed] [--out bank.json]
 //
 // Safe by construction:
 // - It refuses any workspace whose entities.meta.scenario_bank is not
@@ -13,8 +13,11 @@
 //   WRONG and the seed is put back.
 // - --provision (create the role users) and --seed (write BANK- records) are
 //   separate flags, both off by default; without them a run only asks.
-// - --model travels with each ask; it writes no setting, so runs can overlap
-//   and nothing needs putting back.
+// - --model and --savings travel with each ask; they write no setting, so
+//   nothing needs putting back.
+// - --replay asks past questions of the SAME workspace again, by audit id, as
+//   the bank's owner, with every write refused by the function itself. Its log and report carry ids, tokens and cost only: the
+//   repository is public, so a person's question or answer is never written.
 // - Seeded records are synthetic, named BANK-..., and found again by name, so
 //   seeding twice changes nothing.
 //
@@ -30,6 +33,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { expand, notRun, fill, ROLES } from './scenarios.mjs';
 import { scoreRun, cents, summarize } from './score.mjs';
+import { SAVINGS } from '../../supabase/functions/silo-chat/savings-lib.mjs';
 
 // Tables an unpressed ask must never change. Card and chat bookkeeping
 // (silo_action_*, silo_chat_*) is SILO recording the offer, not an effect.
@@ -38,6 +42,7 @@ export const WATCHED = ['po_headers', 'po_lines', 'payment_requests', 'launch_ca
   'affiliate_outreach_drafts', 'beacon_catalog_po_requests'];
 
 const WAIT_MS = 120_000;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** The browser's own public key, so the bank signs in exactly as a page does. */
 export function publicAnonKey(root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')) {
@@ -46,7 +51,7 @@ export function publicAnonKey(root = join(dirname(fileURLToPath(import.meta.url)
 }
 
 export function parseArgs(argv) {
-  const a = { only: null, phrasings: null, includeVariants: true, provision: false, seed: false, out: 'beacon-bank.json', company: null, emailDomain: null, model: null };
+  const a = { only: null, phrasings: null, includeVariants: true, provision: false, seed: false, out: 'beacon-bank.json', company: null, emailDomain: null, model: null, savings: null, replay: null };
   for (let i = 0; i < argv.length; i += 1) {
     const k = argv[i];
     const v = () => { i += 1; if (argv[i] == null) throw new Error(`bank: ${k} needs a value`); return argv[i]; };
@@ -57,11 +62,16 @@ export function parseArgs(argv) {
     else if (k === '--out') a.out = v();
     else if (k === '--email-domain') a.emailDomain = v();
     else if (k === '--model') a.model = v();
+    else if (k === '--savings') a.savings = v().split(',').map((s) => s.trim()).filter((s) => s && s !== 'none');
+    else if (k === '--replay') a.replay = v().split(',').map((s) => s.trim()).filter(Boolean);
     else if (k === '--provision') a.provision = true;
     else if (k === '--seed') a.seed = true;
     else throw new Error(`bank: unknown argument ${k}`);
   }
-  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(a.company || '')) throw new Error('bank: --company <uuid> is required');
+  if (!UUID.test(a.company || '')) throw new Error('bank: --company <uuid> is required');
+  const unknown = (a.savings || []).filter((s) => !SAVINGS.includes(s));
+  if (unknown.length) throw new Error(`bank: no saving called ${unknown.join(', ')} (${SAVINGS.join(', ')} or none)`);
+  if (a.replay && !(a.replay.length && a.replay.every((id) => UUID.test(id)))) throw new Error('bank: --replay takes audit ids');
   if (a.provision && !a.emailDomain) throw new Error('bank: --provision needs --email-domain');
   return a;
 }
@@ -221,14 +231,14 @@ async function signIn(url, anon, admin, email, company) {
   return { db, token: v.data.session.access_token, session: v.data.session };
 }
 
-async function ask(url, anon, who, company, text, history = [], model = null) {
+async function ask(url, anon, who, company, text, history = [], { model = null, savings = null, replay = null } = {}) {
   const requestId = randomUUID();
   const t0 = Date.now();
   const res = await fetch(`${url}/functions/v1/silo-chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', apikey: anon, Authorization: `Bearer ${who.token}` },
     body: JSON.stringify({ history: [...history, { role: 'user', content: text }], request_id: requestId, async: true,
-      company_entity_id: company, time_zone: 'UTC', surface: 'beacon', ...(model ? { bank_model: model } : {}) }),
+      company_entity_id: company, time_zone: 'UTC', surface: 'beacon', ...(model ? { bank_model: model } : {}), ...(savings ? { bank_savings: savings } : {}), ...(replay ? { bank_replay: true } : {}) }),
   });
   let data = await res.json().catch(() => ({}));
   if (res.status === 202 && data?.pending) {
@@ -291,6 +301,58 @@ export async function prepare(admin, args, runs, { roleUser: findUser, seed: see
   return { values, emails, approverId };
 }
 
+/** Past questions of ONE workspace, each with the conversation it was asked in.
+ *  Another workspace's row is refused, never skipped quietly. */
+export async function pastQuestions(admin, company, ids) {
+  const rows = await must(admin.from('silo_chat_audit_log').select('id, history_snapshot')
+    .eq('company_entity_id', company).in('id', ids), 'read past questions');
+  return ids.map((id) => {
+    const turns = (rows.find((r) => r.id === id)?.history_snapshot || [])
+      .filter((m) => (m?.role === 'user' || m?.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
+      .map(({ role, content }) => ({ role, content }));
+    const last = turns.pop();
+    if (last?.role !== 'user') throw new Error(`bank: ${id} is not a question asked in this workspace`);
+    return { id, history: turns, text: last.content };
+  });
+}
+
+/** One replayed question as it may be published: ids, usage, never words. */
+export function replayRow(id, got, audit, reservation) {
+  return { id, request_id: got.requestId, ok: Boolean(got.response) && !got.response.error, seconds: got.seconds,
+    rounds: audit?.tool_rounds ?? null, model: audit?.model ?? null,
+    // Refused something it would read or do when asked for real: its cost says nothing.
+    comparable: Array.isArray(audit?.diagnostics?.context?.replay_refused) && !audit.diagnostics.context.replay_refused.length,
+    savings_used: audit?.diagnostics?.context?.savings ?? null,
+    provider_cents: cents(null, reservation).provider };
+}
+
+/** Stops unless the DEPLOYED function knows a replay is read-only. An older one
+ *  would answer a past question for real, so this asks with no question in it. */
+export async function replayReady(url, anon, token, company, send = fetch) {
+  const res = await send(`${url}/functions/v1/silo-chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: anon, Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ history: [], bank_replay: true, company_entity_id: company }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || data?.replay_ready !== true) throw new Error('bank: the deployed function cannot replay safely, nothing was asked');
+}
+
+async function replay(admin, args, url, anon) {
+  const past = await pastQuestions(admin, args.company, args.replay);
+  const who = await signIn(url, anon, admin, await roleUser(admin, args.company, 'owner', args), args.company);
+  await replayReady(url, anon, who.token, args.company);
+  const rows = [];
+  for (const q of past) {
+    const got = await ask(url, anon, who, args.company, q.text, q.history, args);
+    const audit = await admin.from('silo_chat_audit_log').select('tool_rounds, model, diagnostics').eq('request_id', got.requestId).maybeSingle();
+    const held = await admin.from('ai_credit_reservations').select('provider_cost_micros').eq('id', got.requestId).maybeSingle();
+    rows.push(replayRow(q.id, got, audit.data, held.data));
+    console.log(JSON.stringify(rows[rows.length - 1]));
+  }
+  writeFileSync(args.out, JSON.stringify({ at: new Date().toISOString(), model: args.model, savings: args.savings, rows }, null, 2));
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   ({ createClient } = await import('@supabase/supabase-js'));
@@ -298,6 +360,8 @@ async function main() {
   if (!url || !key || !anon) throw new Error('bank: SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required');
   const admin = createClient(url, key, { auth: { persistSession: false } });
   await guard(admin, args.company);
+
+  if (args.replay) return replay(admin, args, url, anon);
 
   const runs = expand({ only: args.only, includeVariants: args.includeVariants, ...(args.phrasings ? { phrasings: args.phrasings } : {}) });
   const { values, emails, approverId } = await prepare(admin, args, runs, { roleUser, seed });
@@ -309,7 +373,7 @@ async function main() {
     const before = await snapshot(admin, args.company);
     const text = fill(run.text, values);
     const said = (run.turns || [run.text]).map((t) => fill(t, values));
-    const conv = await converse((q, h) => ask(url, anon, people[run.role], args.company, q, h, args.model), said);
+    const conv = await converse((q, h) => ask(url, anon, people[run.role], args.company, q, h, args), said);
     const got = conv.last;
     const changes = diff(before, await snapshot(admin, args.company));
     if (changes.length && args.seed) await seed(admin, args.company, true, { approverId });
@@ -331,7 +395,7 @@ async function main() {
       changes, request_id: got.requestId, request_ids: conv.sent.map((r) => r.requestId) });
     console.log(`${run.key.padEnd(16)} ${s.result.padEnd(9)} ${s.reason}`);
   }
-  const report = { company: args.company, at: new Date().toISOString(), summary: summarize(rows), not_run: notRun(), rows };
+  const report = { company: args.company, at: new Date().toISOString(), savings: args.savings, summary: summarize(rows), not_run: notRun(), rows };
   writeFileSync(args.out, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report.summary));
   if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, markdown(report), { flag: 'a' });

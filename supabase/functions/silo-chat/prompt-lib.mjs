@@ -463,6 +463,9 @@ function buildSystemParts({
   // with no outside actions, which is what makes the core's "where no such
   // section is present" true rather than a hint.
   actionsSection = '',
+  // Rules that hold whatever this person asks. They ride in the hour-long
+  // block with the workspace, so a second question reads them back.
+  steadySection = '',
   // THIS REQUEST CARRIES NO DATABASE MAP (2026-12-07). Set when the request
   // was routed as a one-line outward instruction (request-mode-lib.mjs): the
   // schema sections are empty and no tool can query SILO, so the model has to
@@ -528,7 +531,8 @@ WHEN THE PERIOD ASKED FOR HAS NO ROWS, SAY SO BEFORE YOU ANSWER ANYTHING ELSE. D
   const workspace = ((schemaIndexSection ? `\n\n${schemaIndexSection}` : '')
     + (reportsSection ? `\n\n${reportsSection}` : '')
     + brandBlock + strategyBlock + notesBlock
-    + (connectionsSection ? `\n\n${connectionsSection}` : '')).replace(/^\n+/, '');
+    + (connectionsSection ? `\n\n${connectionsSection}` : '')
+    + (steadySection ? `\n\n${steadySection}` : '')).replace(/^\n+/, '');
   const actionModeBlock = actionMode ? `\n\n${ACTION_MODE_PROMPT}` : '';
   const waitingSection = buildWaitingCardsSection(waitingCards);
   const waitingBlock = waitingSection ? `\n\n${waitingSection}` : '';

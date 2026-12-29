@@ -52,6 +52,9 @@ assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 // under test is the real file with exactly one guard removed.
 const dir = mkdtempSync(join(tmpdir(), 'beacon-bank-'));
 for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+// The names it accepts come from the function itself, which stays where it is.
+writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
+  .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 if (mutation) {
   const [file, from, to] = MUTATIONS[mutation];
   const p = join(dir, file); const src = readFileSync(p, 'utf8');
@@ -354,11 +357,51 @@ await test('a chat sends every turn, meters every request, and fails on a failed
 await test('--model travels with every ask and writes no workspace setting', () => {
   assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--model', 'claude-sonnet-5-6']).model, 'claude-sonnet-5-6');
   const src = readFileSync(join(BANK, 'run.mjs'), 'utf8');
-  assert.match(src, /ask\(url, anon, people\[run\.role\], args\.company, q, h, args\.model\)/);
+  assert.match(src, /ask\(url, anon, people\[run\.role\], args\.company, q, h, args\)/);
   assert.match(src, /model \? \{ bank_model: model \}/);
   assert.doesNotMatch(src, /from\('entities'\)\.update/);
   const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
   assert.ok(wf.includes('[ -n "$MODEL" ] && args+=(--model "$MODEL")'));
+});
+await test('--savings travels with every ask, and none means the empty set', () => {
+  const co = ['--company', '11111111-1111-4111-8111-111111111111'];
+  assert.deepEqual(R.parseArgs([...co, '--savings', 'transcript, steady']).savings, ['transcript', 'steady']);
+  assert.deepEqual(R.parseArgs([...co, '--savings', 'none']).savings, []);
+  assert.equal(R.parseArgs(co).savings, null);
+  assert.throws(() => R.parseArgs([...co, '--savings', 'transcrpt']), /no saving called transcrpt/);
+  assert.match(readFileSync(join(BANK, 'run.mjs'), 'utf8'), /savings \? \{ bank_savings: savings \}/);
+  const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
+  assert.ok(wf.includes('[ -n "$SAVINGS" ] && args+=(--savings "$SAVINGS")'));
+  assert.ok(wf.includes('[ -n "$REPLAY" ] && args+=(--replay "$REPLAY")'));
+});
+await test('a replay reads only this workspace, and publishes no words', async () => {
+  const id = '22222222-2222-4222-8222-222222222222';
+  const co = '11111111-1111-4111-8111-111111111111';
+  assert.throws(() => R.parseArgs(['--company', co, '--replay', 'nope']), /audit ids/);
+  const filters = [];
+  const db = (rows) => ({ from: () => { const q = { select: () => q, eq: (k, v) => { filters.push([k, v]); return q; }, in: async () => ({ data: rows }) }; return q; } });
+  const row = { id, history_snapshot: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }, { role: 'user', content: 'SECRET' }] };
+  const [q] = await R.pastQuestions(db([row]), co, [id]);
+  assert.deepEqual(q, { id, history: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }], text: 'SECRET' });
+  assert.deepEqual(filters, [['company_entity_id', co]]);
+  await assert.rejects(R.pastQuestions(db([]), co, [id]), /not a question asked in this workspace/);
+  const out = R.replayRow(id, { requestId: 'r', seconds: 3, response: { answer: 'SECRET' } }, { tool_rounds: 2, model: 'm', diagnostics: { context: { savings: ['steady'], replay_refused: [], q: 'SECRET' } } }, { provider_cost_micros: 25000 });
+  assert.deepEqual(out, { id, request_id: 'r', ok: true, seconds: 3, rounds: 2, model: 'm', comparable: true, savings_used: ['steady'], provider_cents: 2.5 });
+  assert.match(readFileSync(join(BANK, 'run.mjs'), 'utf8'), /replay \? \{ bank_replay: true \}/);
+});
+await test('nothing is replayed on a function that does not know replays, or compared when a read was refused', async () => {
+  const sent = [];
+  const server = (status, body) => async (_u, init) => { sent.push(JSON.parse(init.body)); return { ok: status < 400, status, json: async () => body }; };
+  await R.replayReady('u', 'a', 't', 'co', server(200, { replay_ready: true }));
+  await assert.rejects(R.replayReady('u', 'a', 't', 'co', server(400, { error: 'history is required' })), /nothing was asked/);
+  await assert.rejects(R.replayReady('u', 'a', 't', 'co', server(200, { answer: 'x' })), /nothing was asked/);
+  assert.ok(sent.every((b) => b.history.length === 0 && b.bank_replay === true));
+  const src = readFileSync(join(BANK, 'run.mjs'), 'utf8');
+  const body = src.slice(src.indexOf('async function replay('), src.indexOf('async function main('));
+  assert.ok(body.indexOf('await replayReady(') > 0 && body.indexOf('await replayReady(') < body.indexOf('await ask('), 'asked before checking');
+  const row = (ctx) => R.replayRow('i', { requestId: 'r', seconds: 1, response: { answer: 'a' } }, { diagnostics: { context: ctx } }, null);
+  assert.equal(row({ replay_refused: ['silo-action-run'] }).comparable, false);
+  assert.equal(row({}).comparable, false, 'unknown is not comparable');
 });
 await test('manual bank workflow forwards no_variants only when enabled', () => {
   const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');

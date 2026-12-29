@@ -148,10 +148,24 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
   //   HANDLER_MUTATION=foundshared    the found list goes into the workspace block
   //   HANDLER_MUTATION=foundnoconv    a read is kept with no conversation to keep it for
   //   HANDLER_MUTATION=foundtwice     the keep drops ignoreDuplicates
+  //   HANDLER_MUTATION=replaywrites   a replayed question can write to the database
+  //   HANDLER_MUTATION=replaycalls    ...or call the function that performs actions
+  //   HANDLER_MUTATION=replayanywhere ...or runs unguarded where the bank is not allowed
+  //   HANDLER_MUTATION=bankprefix     a bank prefix is recorded as an ordinary one
+  //   HANDLER_MUTATION=savingany      any workspace chooses how it is answered
+  //   HANDLER_MUTATION=steadylost     moved instructions never reach the model
+  //   HANDLER_MUTATION=markerlost     the transcript is never cached
   const MUTATIONS = {
     foundanyone: [".eq('user_id', userData.user.id)\n          .order('found_at'", ".order('found_at'"],
     foundshared: ['      connectionsSection,\n', '      connectionsSection: connectionsSection + foundSection,\n'],
     foundnoconv: ["if (conversationId) {\n                try {\n                  const things", "if (true) {\n                try {\n                  const things"],
+    replaywrites: ['if (body?.bank_replay) callerClient = readOnlyClient(callerClient);', ''],
+    replaycalls: ['? readOnlyFetch(SUPABASE_URL, replayRefused) :', '? ((input, init) => globalThis.fetch(input, init)) :'],
+    replayanywhere: ['if (body?.bank_replay && !bankAllowed(workspaceMeta))', 'if (false)'],
+    bankprefix: ['...(bankAsk && bankAllowed(workspaceMeta)', '...(false'],
+    savingany: ['requestSavings(body?.bank_savings, workspaceMeta)', "requestSavings(body?.bank_savings, { scenario_bank: 'allowed' })"],
+    steadylost: ['const steadySection = keepSteady ? [', 'const steadySection = !keepSteady ? ['],
+    markerlost: ["cacheTranscript: savings.has('transcript')", 'cacheTranscript: false'],
     foundtwice: ["{ onConflict: 'user_id,conversation_id,ids_digest', ignoreDuplicates: true }", "{ onConflict: 'user_id,conversation_id,ids_digest' }"],
     //   HANDLER_MUTATION=chipsalways   next-step buttons are returned where they are off
     //   HANDLER_MUTATION=chipsintext   the block is left in the answer the person reads
@@ -3671,6 +3685,87 @@ await test('a bank ask is answered, held and logged on the model it names, only 
   installModel([say('Sales were ...')]);
   const plain = await ask(BASIC, { workspaceMeta: { scenario_bank: 'allowed' } });
   assert(!plain.client.__state.builders.some((b) => b._table === 'entities'), 'an ordinary ask paid for the read');
+});
+
+await test('savings reach a bank ask that names them, and nobody else', async () => {
+  const NAMED = { ...BASIC, bank_savings: ['transcript', 'steady', 'apps', 'index'] };
+  const connected = { connections: PILOT_CONNECTION, siloActionsEnabled: true, workspaceMeta: { scenario_bank: 'allowed' } };
+  const run = async (body, opts) => {
+    const model = installModel([say('ok')]);
+    const { client } = await ask(body, opts);
+    const [req] = model.sent;
+    const marked = JSON.stringify(req.messages).includes('cache_control');
+    return { req, marked, brief: toolNamesOf(model.sent).includes('describe_connected_tools'), context: auditRow(client).diagnostics.context };
+  };
+  const on = await run(NAMED, connected);
+  assert(on.marked, 'the transcript is cached');
+  assert(on.brief, 'connected tools are described on demand');
+  eq(on.context.savings_asked, ['transcript', 'steady', 'apps', 'index'], 'asked for');
+  eq(on.context.savings, ['transcript', 'apps', 'index'], 'only what this question used is reported as used');
+  // The keep-alive reads the last five ordinary prefixes; these are not one.
+  assert(!('prompt_prefix_sha256' in on.context) && on.context.prompt_prefix_sha256_bank, 'a bank prefix stood among the live ones');
+  const markers = JSON.stringify(on.req).split('"cache_control"').length - 1;
+  assert(markers <= 4, `the provider allows four cache markers, sent ${markers}`);
+  // The same request without them: what everyone gets.
+  const plain = await run(BASIC, connected);
+  for (const [what, got] of [['a plain ask', plain], ['another workspace', await run(NAMED, { ...connected, workspaceMeta: { ask_silo_actions: 'on' } })]]) {
+    assert(!got.marked && !got.brief, `${what} got a saving`);
+    assert(!('savings' in got.context), `${what} recorded savings`);
+  }
+  // `steady` moves words, it never drops them.
+  const canvas = await run({ ...BASIC, surface: 'beacon' }, connected);
+  const steady = await run({ ...BASIC, surface: 'beacon', bank_savings: ['steady'] }, connected);
+  const lines = (r) => r.system.map((b) => b.text).join('\n\n').split('\n').filter(Boolean).sort();
+  eq(lines(steady.req), lines(canvas.req), 'the same instructions');
+  assert(steady.req.system[2].text.length < canvas.req.system[2].text.length, 'the per-question block did not shrink');
+});
+
+await test('a replayed question changes nothing, whoever asks and whatever it says', async () => {
+  const ALLOWED = { workspaceMeta: { scenario_bank: 'allowed' } };
+  const REPLAY = { ...convo('Remember that we never discount in March'), bank_replay: true };
+  const tryNote = () => installModel([useTool('save_note', { note: 'No discounts in March.' }), say('I could not save that.')]);
+  // The control: the same words, asked for real, do write.
+  tryNote();
+  eq(wrote((await ask({ ...REPLAY, bank_replay: undefined }, ALLOWED)).client, 'silo_chat_notes').length, 1, 'control');
+  const model = tryNote();
+  const { client } = await ask(REPLAY, ALLOWED);
+  const s = client.__state;
+  const own = ['silo_chat_audit_log', 'silo_chat_responses', 'silo_chat_progress'];
+  eq([...s.inserts, ...s.updates, ...s.upserts].filter((w) => !own.includes(w.table)), [], 'writes');
+  eq(s.rpcCalls.map((c) => c.name).filter((n) => /note_relation_use|file_failure/.test(n)), [], 'writing functions');
+  assert(JSON.stringify(model.sent[1].messages).includes('nothing was changed'), 'the model was not told');
+  assert(auditRow(client), 'the replay is still logged');
+  // An action route and a card proposal both go through the runner.
+  for (const said of ['send PO 341', 'approved']) {
+    const calls = installActionRoute({ ok: true, status: 'done', message: 'Done.' });
+    const opts = { ...ALLOWED, connections: PILOT_CONNECTION, siloActionsEnabled: true, waitingCards: ONE_CARD };
+    await ask({ ...convo(said), bank_replay: true }, opts);
+    eq(calls.route.length, 0, `"${said}" reached the runner`);
+    await ask(convo(said), opts);
+    eq(calls.route.length, 1, `"${said}", the control`);
+  }
+  // A connected read it was refused is on the record, so the answer is not
+  // compared with one that had the read.
+  installModel([useTool('call_connected_tool', { connection: 'Mailbox', tool: 'search', arguments: {} }), say('I could not read that.')]);
+  const reader = [{ ...PILOT_CONNECTION[0], tool_allowlist: ['search'], write_allowlist: [], tools: [{ name: 'search', inputSchema: { type: 'object' } }] }];
+  const read = await ask(REPLAY, { ...ALLOWED, connections: reader, siloActionsEnabled: true });
+  eq(auditRow(read.client).diagnostics.context.replay_refused, ['silo-action-run'], 'refused reads');
+  eq(auditRow(client).diagnostics.context.replay_refused, [], 'nothing refused');
+  // What the runner asks first, without anyone's words in it.
+  const probe = installModel([say('ok')]);
+  eq((await ask({ history: [], bank_replay: true }, ALLOWED)).json, { replay_ready: true }, 'ready');
+  eq(probe.sent.length, 0, 'the check cost a model call');
+  // Where the bank is not allowed it is refused, never asked for real.
+  const none = installModel([say('ok')]);
+  await ask(REPLAY, { workspaceMeta: {} });
+  eq(none.sent.length, 0, 'a replay without its guard was answered');
+});
+
+await test('describe_connected_tools answers how to call one system', async () => {
+  const model = installModel([useTool('describe_connected_tools', { connection: 'Mailbox' }), say('ok')]);
+  await ask({ ...BASIC, bank_savings: ['apps'] }, { connections: PILOT_CONNECTION, siloActionsEnabled: true, workspaceMeta: { scenario_bank: 'allowed' } });
+  const got = JSON.stringify(model.sent[1].messages);
+  assert(got.includes('### Mailbox'), 'the system was not described');
 });
 
 await test('no connected system means no action mode, whatever the question says', async () => {

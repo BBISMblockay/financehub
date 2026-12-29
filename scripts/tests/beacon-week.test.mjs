@@ -47,6 +47,8 @@ assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
 mkdirSync(dir, { recursive: true });
 for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
+  .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 if (mutation) {
   const [from, to] = MUTATIONS[mutation];
   const p = join(dir, 'week-run.mjs'); const src = readFileSync(p, 'utf8');
