@@ -290,7 +290,7 @@ jobs:
         run: node --test supabase/functions/silo-chat/about.test.mjs
 
       - name: Ways to send less with each question, off for people until switched on
-        run: node --test supabase/functions/silo-chat/savings-lib.test.mjs supabase/functions/silo-chat/quick-model.test.mjs
+        run: node --test supabase/functions/silo-chat/savings-lib.test.mjs supabase/functions/silo-chat/quick-model.test.mjs supabase/functions/silo-chat/figures.test.mjs
 
       # The model EVALUATION is deliberately NOT run here -- it makes paid
       # Anthropic calls and its results are not deterministic, so it would be a
@@ -652,7 +652,7 @@ jobs:
           set -u
           bash scripts/lib/each-guard.sh HANDLER_MUTATION 4 300 \
             'node supabase/functions/silo-chat/handler.test.mjs' -- \
-            foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld savingany steadylost markerlost replaywrites replaycalls replayanywhere bankprefix stopignored stoptools stopdelivers stopcharges stopcard stopslow stopretries stopfirstsend stoproutes quickthinking quickeverywhere quickacts quickreview quickweb quickdraft quickempty canvasprefix quickonerate quickunpaid quickprefix abouteverywhere aboutlogged aboutquoted aboutfollowed aboutunkept aboutlost
+            foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld savingany steadylost markerlost replaywrites replaycalls replayanywhere bankprefix stopignored stoptools stopdelivers stopcharges stopcard stopslow stopretries stopfirstsend stoproutes quickthinking quickeverywhere quickacts quickreview quickweb quickdraft quickempty canvasprefix quickonerate quickunpaid quickprefix figuresunread figuresloop figuresleft figuressilent figuresnoday abouteverywhere aboutlogged aboutquoted aboutfollowed aboutunkept aboutlost
       # The ticket queue on real PostgreSQL. The function is granted to every
       # signed-in member, so what it accepts is an assertion: each mutation
       # lets a caller say something for themselves and must turn the suite red.
