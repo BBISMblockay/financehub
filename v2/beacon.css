@@ -586,6 +586,8 @@ table { border-collapse: collapse; }
   padding: 0 18px;
   font-size: 13px;
   overflow-x: auto;
+  /* The tabs sit 1px over the border, which would draw a scrollbar beside them. */
+  overflow-y: hidden;
   scrollbar-width: thin;
 }
 .bcn-tab {

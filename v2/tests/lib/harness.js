@@ -788,6 +788,9 @@ async function startSuite(options = {}) {
   const browser = await chromium.launch({
     executablePath: chromiumPath(),
     args: ['--host-resolver-rules=MAP silo.test 127.0.0.1'],
+    // A headless browser hides every scrollbar; a suite that lays pages out
+    // the way a Windows browser does asks for them.
+    ...(options.scrollbars ? { ignoreDefaultArgs: ['--hide-scrollbars'] } : {}),
   });
   const context = await browser.newContext({ viewport });
 
