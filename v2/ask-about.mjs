@@ -236,7 +236,7 @@ async function readBuild(open, s) {
       if (x.type === 'notes') return { title: x.title || 'Notes', type: x.type, text: x.text };
       if (x.type === 'what_if') return { title: x.title || 'What if', type: x.type, text: JSON.stringify(x.calculation) };
       // Made from the tracker's rows, which go once, in the tracker itself.
-      if (x.view) {
+      if (x.view && ['kpi', 'line', 'bars', 'table', 'cards'].includes(x.type)) {
         const here = (b.rows || []).length > 0, f = globalThis.SiloBuilds.figure(b, x), rows = x.type === 'cards' || !here ? [] : f.rows;
         return { title: x.title || 'Cards', type: x.type, rows: rows.slice(0, 12), total_rows: x.type === 'cards' ? f.keys.length : rows.length, as_saved: now.asSaved, unread: !here, ...(f.note ? { text: f.note } : {}) };
       }

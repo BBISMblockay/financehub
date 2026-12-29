@@ -136,7 +136,7 @@ export function normalise(raw) {
     if (b.type === 'notes') return typeof b.text === 'string';
     if (b.type === 'what_if') return !!(b.calculation && global().SiloBeaconTrackers?.cleanCalculation?.(b.calculation));
     return false;
-  }).slice(0, 12).filter((b, i, all) => !b.view || all.some((x) => x.type === 'grid')));
+  }).slice(0, 12).filter((b, i, all) => !b.view || newer(b) || all.some((x) => x.type === 'grid')));
   if (!blocks.some((b) => !newer(b))) return null;
   const out = {
     title: raw.title.trim().slice(0, 100),
@@ -1061,7 +1061,7 @@ export function mount(host, build, o) {
   function keepViews(next) {
     const cols = grid().columns, lost = [];
     st.build.spec.blocks = st.build.spec.blocks.flatMap((b) => {
-      if (!b.view) return [b];
+      if (!b.view || newer(b)) return [b];
       const n = next(b), made = V.cleanView(n, cols, n.type);
       if (!made.view) { lost.push(b.title || 'Cards'); return []; }
       return [{ ...n, ...made }];
@@ -1077,6 +1077,18 @@ export function mount(host, build, o) {
     const when = p.value !== null && b.view.per && readableTime(p.value);
     return { label: b.title + (p.value === null ? '' : ': ' + (when || p.value)), keys: new Set(keys) };
   }
+  const members = () => { const f = st.pick && filterNow(); return f ? JSON.stringify([f.label, [...f.keys]]) : ''; };
+  /** A typed cell moved its row in or out of what is picked. The table is left
+   *  alone while someone is in it, or a press is under way, then drawn again. */
+  function refilter() {
+    clearTimeout(st.refilter);
+    st.refilter = setTimeout(() => {
+      if (!root.isConnected) return;
+      const at = document.activeElement;
+      if (root.matches(':active') || (at && root.contains(at) && at.closest('tr[data-row]'))) { refilter(); return; }
+      draw();
+    }, 200);
+  }
   /** Whether the rows are here for this reader: someone else's are not shared. */
   const rowsHere = () => (st.build.rows || []).length > 0 || !st.reading && !st.readError && (mine() || !fromApp(st.build));
 
@@ -1087,11 +1099,13 @@ export function mount(host, build, o) {
     },
     setCell(key, name, v) {
       const g = grid(), row = (st.build.rows || []).find((x) => String(x._key) === String(key)); if (!row || row[name] === v) return;
-      const over = settled(row, g.columns);
+      const over = settled(row, g.columns), among = members();
       row[name] = v;
       const c = g.columns.find((x) => x.name === name) || {}, pick = c.type === 'choice' || c.type === 'checkbox';
       // A pick can move the row; a typed cell is left alone while it is typed in.
-      typedNow(pick && (over !== settled(row, g.columns) || (g.sort && g.sort.column === name)));
+      const moved = among !== members();
+      if (moved && !pick) refilter();
+      typedNow(pick && (moved || over !== settled(row, g.columns) || (g.sort && g.sort.column === name)));
       if (pick && !root.contains(document.activeElement)) { const at = root.querySelector('tr[data-row="' + CSS.escape(String(row._key)) + '"] [aria-label="' + CSS.escape(name) + '"]'); if (at) at.focus({ preventScroll: true }); }
     },
     fills: () => !!(grid() || {}).source,
@@ -1696,7 +1710,7 @@ export function mount(host, build, o) {
     if (figures) body.appendChild(figures.node);
     const canEdit = mine(), filter = filterNow();
     if (figures) { figures.tiles.pick(st.pick); figures.tiles.rows(st.build); }
-    if (st.build.spec.blocks.some((b) => b.view) && !st.reading && !rowsHere()) { const p = el('p', 'sb-muted', 'Its figures need rows only its owner can see'); p.setAttribute('data-build-unshown', ''); body.appendChild(p); }
+    if (st.build.spec.blocks.some((b) => b.view && !newer(b)) && !st.reading && !rowsHere()) { const p = el('p', 'sb-muted', 'Its figures need rows only its owner can see'); p.setAttribute('data-build-unshown', ''); body.appendChild(p); }
     st.build.spec.blocks.forEach((b, bi) => {
       if (b.type === 'grid') drawGrid(body, st.build, ctl, canEdit, st.readError, st.editing, st.open, filter);
       else if (b.type === 'cards') { if (rowsHere()) drawCards(body, st.build, b, ctl, filter && filter.keys, st.open); }

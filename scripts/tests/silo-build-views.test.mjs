@@ -19,6 +19,10 @@ const MUTS = {
   countstwice: ['if (seen.has(k)) { repeats += 1; continue; }', ''],
   // Two rows with nothing in them are taken for one.
   blanksalike: ['if (view.once && !view.once.some((c) => blank(r[c])))', 'if (view.once)'],
+  // Invoice 00123 is taken for invoice 123.
+  idsalike: ['numeric.has(c) ? numberOf(r[c]) : null', 'numberOf(r[c])'],
+  // What came before the line's window goes unsaid.
+  earliergone: ['g.name < all[0].name', 'false'],
   // Finished rows are counted as open.
   countsdone: ['(view.open && over(r)) || ', ''],
   // A total does not say what gave it one.
@@ -32,7 +36,7 @@ const MUTS = {
   // Due today is past due.
   todaylate: ["d >= today : d < today", "d > today : d < today"],
   // A day nothing happened on is left out of a line.
-  gaps: ['all.push(by2.get(at) || { name: at, rows: [] })', 'by2.get(at) && all.push(by2.get(at))'],
+  gaps: ['all.unshift(by2.get(at) || { name: at, rows: [] })', 'by2.get(at) && all.unshift(by2.get(at))'],
 };
 if (MUT && !MUTS[MUT]) { console.error('unknown mutation ' + MUT); process.exit(3); }
 let source = await readFile(SHARED, 'utf8');
@@ -104,6 +108,19 @@ test('a line has every day between, and says what had no date', () => {
   assert.deepEqual([r.rows.length, r.rows[0], r.rows[2], r.rows.at(-1).Due, r.note], [9, { Due: '2026-12-28', Rows: 1 }, { Due: '2026-12-30', Rows: 0 }, '2027-01-05', '2 with no date']);
   assert.deepEqual(of('line', { by: 'Due', per: 'week', open: true }).rows.map((x) => x.Due), ['2026-12-28', '2027-01-04']);
   assert.deepEqual(of('line', { by: 'Due', per: 'month' }).rows.map((x) => x.Rows), [1, 2, 1]);
+});
+
+test('a line over many years ends at the latest day and says what came before', () => {
+  const rows = [{ _key: 'a', Due: '2010-01-01' }, { _key: 'b', Due: '2026-12-29' }];
+  const r = of('line', { by: 'Due' }, {}, rows);
+  assert.deepEqual([r.rows.length, r.rows.at(-1), r.note], [60, { Due: '2026-12-29', Rows: 1 }, '1 earlier']);
+  const m = of('line', { by: 'Due', per: 'month' }, {}, [{ _key: 'a', Due: '2026-11-30' }, { _key: 'b', Due: '2027-01-31' }]);
+  assert.deepEqual(m.rows.map((x) => x.Due), ['2026-11-01', '2026-12-01', '2027-01-01']);
+});
+
+test('once: an identifier is its own text, an amount is its value', () => {
+  const rows = [{ _key: 'a', Item: '00123', Amount: 100 }, { _key: 'b', Item: '123', Amount: 250 }, { _key: 'c', Item: '123 ', Amount: '$250.00' }];
+  assert.deepEqual([of('kpi', { of: 'sum', column: 'Amount', once: ['Item'] }, {}, rows).rows[0].Amount, of('kpi', { of: 'sum', column: 'Amount', once: ['Item', 'Amount'] }, {}, rows).rows[0].Amount], [350, 350]);
 });
 
 test('ids stay with their blocks, and two never share one', () => {

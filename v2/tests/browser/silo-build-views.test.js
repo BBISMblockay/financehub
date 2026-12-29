@@ -45,6 +45,11 @@ const MUTATIONS = {
   losesrename: ['/silo-build-views.mjs', ' || cols.find((c) => c.from === name)', ''],
   // A block that went with its column goes unsaid.
   quietloss: ['/silo-builds.mjs', "if (lost.length) { say(", "if (false) { say("],
+  // A row moved out of what is picked stays in the table, picked or typed.
+  leftbehind: ['/silo-builds.mjs', 'typedNow(pick && (moved || ', 'typedNow(pick && ('],
+  leftbehindtyped: ['/silo-builds.mjs', 'if (moved && !pick) refilter();', ''],
+  // A column renamed takes out a block this page does not know.
+  losesnewer: ['/silo-builds.mjs', 'if (!b.view || newer(b)) return [b];', 'if (!b.view) return [b];'],
   // A keyboard cannot press a figure.
   nokeys: ['/silo-boards.mjs', "(e.key === 'Enter' || e.key === ' ')", 'false'],
 };
@@ -158,6 +163,27 @@ async function page0(suite) {
     R.eq(await page.locator('.dw[data-widget-id="b6"] tbody tr.is-picked').count(), 1);
     await page.click('[data-build-filter]');
 
+    R.test('2. a row changed so it is no longer among them leaves the table', async () => {});
+    await page.locator('.dw[data-widget-id="b6"] tbody tr', { hasText: 'Priya' }).click();
+    R.eq((await subjects(page)).sort(), ['m5', 'm6']);
+    await page.click('[data-build-filter]');
+    await page.click('[data-card-row="m1"]'); await page.click('[data-side-close]');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.click('.dw[data-widget-id="b4"] .dw-kpi');
+    await page.fill('[data-row="m4"] [aria-label="Due"]', day(40)); await page.keyboard.press('Tab');
+    R.eq((await subjects(page)).sort(), ['m1', 'm4'], 'not under the person still in it');
+    await page.evaluate(() => document.activeElement.blur());
+    await until(page, () => document.querySelectorAll('[data-build-grid] tbody tr[data-row]').length === 1).catch(() => {});
+    R.eq([await subjects(page), (await text(page, '[data-build-grid] .sb-grid-head')).includes('1 of 7 rows')], [['m1'], true], 'once they leave');
+    await page.click('[data-build-filter]');
+    await page.fill('[data-row="m4"] [aria-label="Due"]', day(5)); await page.keyboard.press('Tab');
+    await page.locator('.dw[data-widget-id="b5"]').evaluate((n) => n.scrollIntoView({ block: 'center' })); await page.waitForTimeout(300);
+    const bar = await page.evaluate(() => { const node = document.querySelector('.dw[data-widget-id="b5"] canvas').closest('[_echarts_instance_]'), chart = window.echarts.getInstanceByDom(node), op = chart.getOption(), flat = op.yAxis[0].type === 'category', n = (flat ? op.yAxis : op.xAxis)[0].data.indexOf('Info'), p = chart.convertToPixel('grid', flat ? [0.5, n] : [n, 0.5]), r = node.getBoundingClientRect(); return { x: r.x + p[0], y: r.y + p[1] }; });
+    await page.mouse.click(bar.x, bar.y); await until(page, () => !!document.querySelector('[data-build-filter]'));
+    await page.selectOption('[data-row="m6"] [aria-label="Kind"]', 'Bill');
+    R.eq([(await subjects(page)).length, await filter(page)], [7, ''], 'the last of its kind gone, every row is shown');
+    await page.selectOption('[data-row="m6"] [aria-label="Kind"]', 'Info');
+
     R.test('3. a card opens its row', async () => {});
     await page.click('[data-card-row="m4"]');
     R.has(await text(page, '.sb-side'), 'Insurance quote'); R.has(await text(page, '.sb-side'), 'Slate Mutual');
@@ -194,9 +220,14 @@ async function page0(suite) {
     await page.close();
 
     R.test('6. a block this page does not know is kept', async () => {});
-    const n = await open(TABLES(BUILD([VIEWS[0], VIEWS[3], { type: 'brief', id: 'b9', title: 'Morning brief', text: 'x', links: ['m1'] }])));
+    const n = await open(TABLES(BUILD([VIEWS[0], VIEWS[3], { type: 'brief', id: 'b9', title: 'Morning brief', text: 'x', links: ['m1'], view: { of: 'count', by: 'Kind' } }])));
     R.has(await text(n, '[data-build-newer]'), 'Morning brief');
     await n.selectOption('[data-row="m4"] [aria-label="Status"]', 'Done');
+    await n.locator('[data-build-grid] th', { hasText: 'Amount' }).locator('.sb-col-more').click();
+    await n.fill('.sb-col-menu input.bcn-field >> nth=0', 'Total');
+    await n.locator('.sb-col-menu button', { hasText: /^(Apply|Done|Save)$/ }).first().click();
+    R.eq(await n.locator('[data-build-newer]').count(), 1, 'through a column renamed');
+    await n.click('[data-build-save]');
     await until(n, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'), null, 12000).catch(() => {});
     const saved = await n.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'silo_builds' && q._op === 'update').map((q) => JSON.stringify(q)).pop() || '');
     R.ok('and saved as it was', saved.includes('"links":["m1"]') && saved.includes('"brief"'), saved.slice(0, 400));

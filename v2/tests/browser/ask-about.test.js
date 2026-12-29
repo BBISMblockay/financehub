@@ -67,7 +67,7 @@ const MUTATIONS = {
   // The turn after one about a build no longer says it was private.
   forgetsprivate: ['/today-canvas.js', 'if (a.private) reply.private = true;', ''],
   // A figure of the tracker's rows goes as if it could not be read.
-  figureslost: ['/ask-about.mjs', '      if (x.view) {', '      if (false) {'],
+  figureslost: ['/ask-about.mjs', "      if (x.view && ['kpi'", "      if (false && ['kpi'"],
   // A price is added up.
   addsrates: ['/ask-about.mjs', 'T.additive(c) && ', ''],
 };

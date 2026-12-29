@@ -151,14 +151,15 @@ function holds(row, w, today) {
 
 /** The rows a rule is about: { rows, repeats } with rows that say the same
  *  thing again left out. A row with nothing in one of those columns is never
- *  taken for another. o = { over(row), today: 'YYYY-MM-DD' }. */
-export function rowsIn(rows, view, { over = () => false, today = iso(new Date()) } = {}) {
-  const seen = new Set(), out = [];
+ *  taken for another. A number is known by its value, anything else by what it
+ *  says: invoice 00123 is not invoice 123. o = { over(row), today: 'YYYY-MM-DD' }. */
+export function rowsIn(rows, view, columns, { over = () => false, today = iso(new Date()) } = {}) {
+  const seen = new Set(), out = [], numeric = new Set((columns || []).filter((c) => NUMBERS.has(c.type)).map((c) => c.name));
   let repeats = 0;
   for (const r of rows || []) {
     if ((view.open && over(r)) || !(view.where || []).every((w) => holds(r, w, today))) continue;
     if (view.once && !view.once.some((c) => blank(r[c]))) {
-      const k = JSON.stringify(view.once.map((c) => { const n = numberOf(r[c]); return n === null ? said(r[c]) : n; }));
+      const k = JSON.stringify(view.once.map((c) => { const n = numeric.has(c) ? numberOf(r[c]) : null; return n === null ? said(r[c]) : n; }));
       if (seen.has(k)) { repeats += 1; continue; }
       seen.add(k);
     }
@@ -180,10 +181,10 @@ const start = (day, per) => {
   const [y, m, d] = day.split('-').map(Number);
   return plus(day, -((new Date(y, m - 1, d).getDay() + 6) % 7));
 };
-const next = (at, per) => {
-  if (per !== 'month') return plus(at, per === 'week' ? 7 : 1);
+const before = (at, per) => {
+  if (per !== 'month') return plus(at, per === 'week' ? -7 : -1);
   const [y, m] = at.split('-').map(Number);
-  return iso(new Date(y, m, 1));
+  return iso(new Date(y, m - 2, 1));
 };
 
 /** What a block shows now: { rows: [{ [label]: …, [value]: … }], label, value,
@@ -191,7 +192,7 @@ const next = (at, per) => {
  *  leaves out, so a total never passes for more rows than gave it one. */
 export function figureOf(block, rows, columns, o = {}) {
   const view = block.view, col = (n) => (columns || []).find((c) => c.name === n) || {};
-  const { rows: mine, repeats } = rowsIn(rows, view, o);
+  const { rows: mine, repeats } = rowsIn(rows, view, columns, o);
   const key = (r) => String(r._key), value = view.of === 'count' ? 'Rows' : view.column;
   const groups = new Map(), whole = measure(mine, view);
   let undated = 0, earlier = 0, out;
@@ -212,12 +213,11 @@ export function figureOf(block, rows, columns, o = {}) {
     if (view.per) {
       list.sort((a, b) => a.name < b.name ? -1 : 1);
       if (list.length) {
-        const by2 = new Map(list.map((g) => [g.name, g])), last = list[list.length - 1].name, all = [];
-        // A day nothing happened on is a day with none, not a day left out.
-        for (let at = list[0].name; at <= last && all.length < 4000; at = next(at, view.per)) all.push(by2.get(at) || { name: at, rows: [] });
-        list = all.slice(-POINTS_MAX);
-        const kept = new Set(list);
-        earlier = all.filter((g) => !kept.has(g)).reduce((n, g) => n + g.rows.length, 0);
+        const by2 = new Map(list.map((g) => [g.name, g])), first = list[0].name, all = [];
+        // Back from the latest. A day nothing happened on is a day with none, not a day left out.
+        for (let at = list[list.length - 1].name; at >= first && all.length < POINTS_MAX; at = before(at, view.per)) all.unshift(by2.get(at) || { name: at, rows: [] });
+        earlier = list.filter((g) => g.name < all[0].name).reduce((n, g) => n + g.rows.length, 0);
+        list = all;
       }
     } else {
       const size = (g) => measure(g.rows, view).value ?? -Infinity;

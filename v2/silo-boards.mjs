@@ -154,7 +154,7 @@ export function widgetsOf(build, data, figure = () => null) {
     return widget(b.id || 'b' + (i + 1), b.title, b, T.visualType(b.type), config);
   });
   // Made from the build's rows: named by the person, so no total is added for them.
-  const own = build.spec.blocks.flatMap((b) => { const f = b.view && b.type !== 'cards' ? figure(b) : null; return f ? [viewWidget(b, f)] : []; });
+  const own = build.spec.blocks.flatMap((b) => { const f = b.view && ['kpi', 'line', 'bars', 'table'].includes(b.type) ? figure(b) : null; return f ? [viewWidget(b, f)] : []; });
   out.push(...own);
   // No figure named: the totals of what is drawn lead, as they did before.
   if (!out.some((w) => w.visual_type === 'kpi')) {
