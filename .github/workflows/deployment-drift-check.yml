@@ -91,6 +91,8 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: latest
+          # Without it the release look-up shares GitHub's unauthenticated limit.
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # --use-api unbundles server-side, so no Docker on the runner. Every
       # deployed function is written into supabase/functions/<slug>/, over
