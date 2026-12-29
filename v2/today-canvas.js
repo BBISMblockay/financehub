@@ -3620,6 +3620,10 @@
    * press is a move, and a board still being found gives way to it; an answer
    * that simply arrives is not one. */
   function go(mode, key, arrived) {
+    var left = S.mode !== mode && (S.mode === 'silo-build' ? S.siloBuild : S.mode === 'ask' ? S.ask : null);
+    // A change asked for carries what is not saved with it.
+    var carried = mode === 'ask' && S.ask && S.ask.buildRevision;
+    if (left && !carried && left.buildCtl && left.buildCtl.unsaved && unsavedBuilds().indexOf(left) >= 0) status('“' + clip(buildOf(left).title, 60) + '” is not saved. Its changes are in Boards while this page is open.', 'warn', 8000);
     if (!arrived) S.moves += 1;
     S.actionChoices = null;
     if (S.drill && !(mode === 'story' && key === S.drill.check)) S.drill = null;
@@ -3766,6 +3770,7 @@
     renderChats();
   }
   function newChat() {
+    unsavedBuilds();
     S.askConversationId = ASK() ? ASK().newConversationId() : null;
     S.askLog = [];
     S.ask = null;
@@ -3814,8 +3819,10 @@
     res.actions = [];
     res.canvasNativeSkill = null;
     res.trackerDraft = null;
+    res.requestId = last.request_id;
     if (res.signIn) await stillNeeded(res);
     if (given()) return;
+    unsavedBuilds();
     S.chatOpening = null;
     S.askConversationId = id;
     S.askLog = log;
@@ -3959,14 +3966,30 @@
   function buildOptions(state) {
     return { db: S.db, companyId: S.company && S.company.id, userId: S.userId, functionsUrl: S.functionsUrl, anonKey: S.anonKey,
       readOnly: runAny, setStatus: status, look: canvasLook(),
-      revise: function (text, context, mode, base, changed) { ask(text, { build: { context: context, mode: mode, base: base, changed: changed } }); },
+      revise: function (text, context, mode, base, changed) { ask(text, { build: { context: context, mode: mode, base: base, changed: changed, from: state } }); },
       openReview: openBuildReview,
       openBuild: function (model) { openSiloBuild(model); },
       ask: function (t) { submitCanvasQuestion(t); },
       rowWork: function (node, board) { state.work = rowWork(node, board); return state.work.table; },
       // A change SILO made to a saved build is not saved until the person saves it.
       changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
-      onSaved: function (b) { state.build = b; } };
+      // The saved one is the only one: an older copy still held is let go.
+      onSaved: function (b) {
+        state.build = b;
+        S.unsavedBuilds = (S.unsavedBuilds || []).filter(function (s) { return s === state || buildOf(s).id !== b.id; });
+        if (S.siloBuild && S.siloBuild !== state && buildOf(S.siloBuild).id === b.id) S.siloBuild = null;
+      }, onDeleted: buildGone };
+  }
+  function buildOf(s) { return (s && ((s.buildCtl && s.buildCtl.build) || s.build)) || {}; }
+  /** A build that was deleted leaves the page too: open, held or scheduled. */
+  function buildGone(id) {
+    var isIt = function (s) { return buildOf(s).id === id; };
+    S.scheduled = (S.scheduled || []).filter(function (b) { return b.id !== id; });
+    S.unsavedBuilds = (S.unsavedBuilds || []).filter(function (s) { return !isIt(s); });
+    var open = (S.mode === 'silo-build' && isIt(S.siloBuild)) || (S.mode === 'ask' && isIt(S.ask));
+    if (isIt(S.siloBuild)) S.siloBuild = null;
+    if (isIt(S.ask)) S.ask = null;
+    if (open) go('story', null);
   }
   function mountBuild(holder, state) {
     if (!state.buildCtl) state.buildCtl = window.SiloBuilds.mount(holder, state.build, buildOptions(state));
@@ -3976,9 +3999,16 @@
   }
   /** Builds with edits nobody has saved. Opening something else keeps them. */
   function unsavedBuilds() {
-    var all = (S.unsavedBuilds || []).concat(S.siloBuild && (S.unsavedBuilds || []).indexOf(S.siloBuild) < 0 ? [S.siloBuild] : []);
-    return S.unsavedBuilds = all.filter(function (s) { return s.buildCtl && s.buildCtl.dirty; });
+    var held = (S.unsavedBuilds || []).slice();
+    [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl && held.indexOf(s) < 0) held.push(s); });
+    held = held.filter(function (s) { return s === S.siloBuild || !s.phase ? s.buildCtl && s.buildCtl.dirty : s.buildCtl && s.buildCtl.unsaved; });
+    // Of two copies of one build, the one changed last.
+    held = held.filter(function (s, i) { var id = buildOf(s).id; return !id || !held.slice(i + 1).some(function (x) { return buildOf(x).id === id; }); });
+    held.forEach(function (s) { if (!s.key) s.key = 'answer:' + s.at; });
+    return S.unsavedBuilds = held;
   }
+  // Closing or reloading the page would lose them, so the browser asks first.
+  window.addEventListener('beforeunload', function (ev) { if (S.preview && unsavedBuilds().length) { ev.preventDefault(); ev.returnValue = ''; } });
   /* ------------------------------------------------- guided setup */
   // A new company's owner is taken to it unless they are already doing
   // something: a press, an open answer or a half-typed question comes first.
@@ -4324,12 +4354,16 @@
     });
   }
 
-  function submitCanvasQuestion(q) {
+  function submitCanvasQuestion(q, elsewhere) {
     var latest = isLatest();
     // A small ask over the board (sort it, move a date, open a record) changes
     // the board. Anything it does not know exactly goes to SILO as before.
     var over = S.mode === 'board' && S.board ? S.board.work : S.mode === 'silo-build' && S.siloBuild ? S.siloBuild.work : null;
     if (over && over.command(q)) return;
+    // With a build open, a change to it is a change to that build.
+    var openBuild = S.mode === 'silo-build' ? S.siloBuild : S.preview && S.mode === 'ask' && S.ask && S.ask.phase === 'done' ? S.ask : null;
+    if (!elsewhere && openBuild && openBuild.buildCtl && openBuild.buildCtl.root.isConnected
+      && openBuild.buildCtl.asked(q, function () { submitCanvasQuestion(q, true); })) return;
     if (S.setup && S.setup.command(q)) return;
     // "What can you do" on an open record lists that record's reviewable
     // actions in place. Anywhere else SILO answers it (it carries the person's
@@ -4414,6 +4448,7 @@
     // it keeps its own prior, so the chain walks back as far as it goes).
     a.prior = S.preview && !revision && !a.buildRevision && !d && S.mode === 'ask' && S.ask && S.ask.phase === 'done' ? S.ask : null;
     for (var depth = 0, p = a.prior; p; p = p.prior, depth++) if (depth >= 5) { p.prior = null; break; }
+    unsavedBuilds();
     S.ask = a;
     if (d) { d.ask = a; d.narrow = null; render(); }
     else go('ask', null);
@@ -4529,8 +4564,34 @@
     var B = S.preview && window.SiloBuilds;
     if (B && (res.build || res.tiles || a.buildRevision)) {
       var made = res.build ? B.normalise(res.build) : res.tiles ? B.fromTiles(res.tiles) : null;
+      // From an earlier chat: the build it was saved as, or the one it changes.
+      if (a.fromChat && made) {
+        var was;
+        try { was = await B.reopened({ db: S.db, companyId: S.company && S.company.id }, res.build, res.requestId); }
+        catch (e) { was = null; }
+        if (S.ask !== a) return;
+        if (!was || was.saved || was.moved) {
+          res.build = res.tiles = null;
+          res.answer = !was ? 'This build could not be read. Open it from Boards.'
+            : was.saved ? 'Here is your saved build.' : 'Here is your saved build. It has changed since this answer.';
+          if (was) { a.build = was.saved || was.moved; res.build = a.build; }
+          arrive(a);
+          return;
+        }
+        if (was.base) a.buildRevision = { base: was.base, mode: 'revise', context: B.contextOf(was.base, 'revise'), changed: true };
+      }
       if (made) B.liveDates(made, a.q);
       if (made && a.buildRevision) made = B.applyRevision(a.buildRevision.base, made, a.buildRevision.mode);
+      if (made && a.buildRevision && a.buildRevision.mode !== 'fork' && !a.fromChat && B.sameBuild(a.buildRevision.base, made)) {
+        made = null;
+        res.answer = 'Nothing changed in this build. Say which column or block to change, and to what.';
+      }
+      B.cameFrom(made, res.requestId);
+      // The change holds what was edited before it, so the older copy goes.
+      if (made && a.buildRevision && a.buildRevision.from && a.buildRevision.mode !== 'fork') {
+        S.unsavedBuilds = (S.unsavedBuilds || []).filter(function (s) { return s !== a.buildRevision.from; });
+        if (S.siloBuild === a.buildRevision.from) S.siloBuild = null;
+      }
       a.build = made || (a.buildRevision ? B.normalise(a.buildRevision.base) : null);
       a.buildMissed = !made;
       if (a.build) {
@@ -6025,6 +6086,7 @@
           trackerRead = true;
           var bo = { db: S.db, companyId: S.company.id, userId: S.userId, find: boardFind,
             unsaved: unsavedBuilds().map(function (s) { return { build: s.buildCtl.build, open: function () { wd.close(); resumeBuild(s); } }; }),
+            setStatus: status, onDeleted: buildGone,
             openBoard: function (id) { wd.close(); openBoard(id); }, open: function (id) { wd.close(); openSavedBuild(id); } };
           trackers.replaceChildren();
           boardFind = null;

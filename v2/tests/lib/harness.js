@@ -230,6 +230,7 @@ window.__QUERIES__ = [];
           }
           if (f.op === 'ilike') return matchIlike(v, f.val);
           if (f.op === 'like') return matchLike(v, f.val);
+          if (f.op === 'contains') return Object.keys(f.val).every(function (k) { return f.val[k].every(function (x) { return ((v || {})[k] || []).indexOf(x) !== -1; }); });
           if (f.op === 'in') return (f.vals || []).map(String).indexOf(String(v)) !== -1;
           if (f.op === 'is') {
             if (f.val === null || f.val === 'null') return v === null || v === undefined;
@@ -290,6 +291,8 @@ window.__QUERIES__ = [];
       // page of transaction ids, and a no-op would hand every fixture split
       // to whichever page asked first.
       in:     function (col, vals) { q.filters.push({ op: 'in', col: col, vals: vals || [] }); return api; },
+      // jsonb @>, for the shapes pages ask: { key: [value] }.
+      contains: function (col, val) { q.filters.push({ op: 'contains', col: col, val: val }); return api; },
       lt:     function (col, val) { q.filters.push({ op: 'lt',  col: col, val: val }); return api; },
       gt:     function (col, val) { q.filters.push({ op: 'gt',  col: col, val: val }); return api; },
       neq:    function (col, val) { q.filters.push({ op: 'neq', col: col, val: val }); return api; },
@@ -416,7 +419,8 @@ window.__QUERIES__ = [];
         var api = {
           eq: function (c, v) { q.filters.push({ op: 'eq', col: c, val: v }); if (c === 'id' || idVal === null) idVal = v; return api; },
           in: function (c, vals) { q.filters.push({ op: 'in', col: c, vals: vals || [] }); return api; },
-          select: function () { return Promise.resolve({ data: [{ id: idVal }], error: null }); },
+          // window.__FIXTURE_DELETE_NONE__: RLS let nothing go.
+          select: function () { return Promise.resolve({ data: window.__FIXTURE_DELETE_NONE__ ? [] : [{ id: idVal }], error: null }); },
           then: function (res, rej) { return Promise.resolve({ data: [], error: null }).then(res, rej); }
         };
         return api;

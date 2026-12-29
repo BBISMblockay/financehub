@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BUILD_TOOL, BUILD_RULE, RECORD_KEYS, cleanBuild, cleanBuildContext, buildContextMessage, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
+import { BUILD_TOOL, BUILD_RULE, RECORD_KEYS, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 
 const SALES = 'select sum(net_sales) as net_sales from sales_by_day';
 const log = [{ result_id: 'R1', ok: true }, { result_id: 'R2', ok: false }, { result_id: 'R3', ok: true }];
@@ -125,4 +125,31 @@ test('a row that is a record carries the column the canvas opens it by', () => {
     assert.ok(sql.includes(`'${col}'`), `${col} is a key column`);
     assert.ok(BUILD_TOOL.description.includes(`${kind}: ${col}`), kind);
   }
+});
+
+test('a change keeps the rows it was shown: their keys, their unsaid cells, and a new row never takes one', () => {
+  const context = cleanBuildContext({ title: 'Steps', mode: 'revise', spec: { sources: [], blocks: [{ type: 'grid', columns: [{ name: 'Step' }, { name: 'Notes' }] }] },
+    rows: [{ _key: 'r1', Step: 'One', Notes: 'typed' }, { _key: 'r2', Step: 'Two', Notes: '' }] });
+  const b = cleanBuild({ title: 'Steps', blocks: [{ type: 'grid', columns: [{ name: 'Step' }, { name: 'Notes' }], remove_rows: ['r2', 'never-shown'],
+    rows: [{ Step: 'New' }, { Step: 'One' }, { _key: 'r2', Step: 'Two', Notes: '' }] }] }, { context });
+  assert.ok(!['r1', 'r2'].includes(b.rows[0]._key));
+  assert.deepEqual(b.rows.slice(1).map((r) => [r._key, r.Notes]), [['r1', 'typed'], ['r2', '']]);
+  assert.deepEqual(b.removed_rows, ['r2']);
+});
+
+test('the same app read keeps the key its rows are known by, while it still names each row once', () => {
+  const context = (key) => cleanBuildContext({ title: 'Mail', mode: 'revise', rows: [], spec: { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 'search_threads', arguments: {} }], blocks: [{ type: 'grid', source: 'C1', key, columns: [{ name: 'Subject', field: 'subject' }] }] } });
+  const ask = (ctx) => cleanBuild({ title: 'Mail', blocks: [{ type: 'grid', source: 'C1', key: 'subject', columns: [{ name: 'Subject', field: 'subject' }] }] }, { appReads: [gmail], context: ctx });
+  assert.deepEqual(ask(context('id')).rows.map((r) => r._key), ['t1', 't2']);
+  assert.equal(ask(context('id')).spec.blocks[0].key, 'id');
+  assert.equal(ask(context('snippet')).spec.blocks[0].key, 'subject', 'one row has no snippet');
+});
+
+test('an answer says which saved build it changed; the model is not sent the ids', () => {
+  const id = '0c95a77f-a1ce-41e0-b324-33bcde467fe3';
+  const ctx = cleanBuildContext({ title: 'Mail', mode: 'revise', id, version: 4, spec: { asks: ['r-1'], sources: [], blocks: [] }, rows: [] });
+  assert.deepEqual(revisionOf(ctx), { revision: 'revise', build_id: id, build_version: 4 });
+  assert.ok(!/0c95a77f|r-1/.test(buildContextMessage(ctx, 'tracker')));
+  assert.deepEqual(revisionOf(cleanBuildContext({ title: 'Mail', spec: {}, id: 'not-an-id' })), { revision: 'revise' });
+  assert.deepEqual(revisionOf(null), {});
 });

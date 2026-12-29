@@ -149,7 +149,8 @@ export function rowsFromSource(sourceRows, { columns = [], key = null, source = 
  *   refresh: the source's rows in its order; the person's own columns stay
  *            on the row with the same key; rows the person added stay last.
  *   append:  everything already there stays as it is; only keys never seen
- *            are added, at the top (newest first).
+ *            are added, at the top (newest first). A source cell still empty
+ *            on a row the source returns (a column added since) is filled.
  * Returns the rows and how many were new.
  */
 export function mergeRows(current, incoming, columns, mode = 'refresh') {
@@ -160,13 +161,20 @@ export function mergeRows(current, incoming, columns, mode = 'refresh') {
   let added = 0;
   if (mode === 'append') {
     const adds = [];
+    const sourced = (columns || []).filter((c) => c.field).map((c) => c.name);
+    const filled = new Map();
     for (const r of fresh) {
-      if (byKey.has(String(r._key))) continue;
+      const was = byKey.get(String(r._key));
+      if (was) {
+        const blank = sourced.filter((n) => (was[n] ?? '') === '' && (r[n] ?? '') !== '');
+        if (blank.length) filled.set(was, { ...was, ...Object.fromEntries(blank.map((n) => [n, r[n]])) });
+        continue;
+      }
       const row = { ...r };
       for (const n of own) if (!(n in row)) row[n] = '';
       adds.push(row); added += 1;
     }
-    return { rows: [...adds, ...now].slice(0, ROWS_MAX), added };
+    return { rows: [...adds, ...now.map((r) => filled.get(r) || r)].slice(0, ROWS_MAX), added };
   }
   const out = [];
   const used = new Set();
@@ -201,7 +209,10 @@ export function reshapeRows(rows, columns) {
 export function cleanColumn(raw) {
   const name = text(raw?.name, 40);
   if (!name || name.startsWith('_')) return null;
-  const type = COLUMN_TYPES.includes(raw?.type) ? raw.type : 'text';
+  // Choices make a choice column, whatever it was called ("dropdown", "text").
+  const listed = Array.isArray(raw?.options) && raw.options.some((o) => text(o, 40));
+  const type = listed && (raw.type === 'text' || !COLUMN_TYPES.includes(raw.type)) || /^(dropdown|select|status)$/i.test(raw?.type || '') ? 'choice'
+    : COLUMN_TYPES.includes(raw?.type) ? raw.type : 'text';
   const col = { name, type };
   const field = text(raw?.field, 120);
   if (field && /^[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+){0,7}$/.test(field)) col.field = field;

@@ -118,7 +118,7 @@ export function normalise(raw) {
   if (!blocks.length) return null;
   const out = {
     title: raw.title.trim().slice(0, 100),
-    spec: { ...(typeof spec.kind === 'string' ? { kind: spec.kind } : {}), sources, blocks,
+    spec: { ...(typeof spec.kind === 'string' ? { kind: spec.kind } : {}), ...askIds(spec.asks), sources, blocks,
       ...(Array.isArray(spec.next) ? { next: spec.next.filter((n) => n && str(n.label, 40) && str(n.ask, 300)).slice(0, 4) } : {}) },
     rows: (Array.isArray(raw.rows) ? raw.rows : []).filter((r) => r && typeof r === 'object' && r._key != null).slice(0, C.ROWS_MAX),
     // Left undefined when the answer said nothing about it, so a revision
@@ -128,8 +128,33 @@ export function normalise(raw) {
   for (const k of ['id', 'version', 'shared', 'created_by', 'forked_from', 'last_run_at', 'last_run_outcome', 'last_run_note', 'last_run_added', 'updated_at', 'next_run_at']) {
     if (raw[k] !== undefined && raw[k] !== null) out[k] = raw[k];
   }
+  if (Array.isArray(raw.removed_rows)) out.removed_rows = raw.removed_rows.map(String).slice(0, 60);
   if (raw.revision === 'revise' || raw.revision === 'fork') out.revision = raw.revision;
   return out;
+}
+/* The answers a build came from (their request ids), kept in it: an answer
+ * read back from an earlier chat is found as the build it was saved as. */
+const askIds = (v) => { const ids = (Array.isArray(v) ? v : []).filter((x) => typeof x === 'string' && x && x.length <= 64).slice(-20); return ids.length ? { asks: ids } : {}; };
+export function cameFrom(build, requestId) {
+  if (build && requestId) Object.assign(build.spec, askIds([...(build.spec.asks || []).filter((x) => x !== requestId), requestId]));
+  return build;
+}
+/** What an answer from an earlier chat is now: { saved } the build it was
+ *  saved as; { base } the saved build it is an unsaved change of; { moved }
+ *  that build, saved again since; or nothing, where it was never saved. */
+export async function reopened(o, made, requestId) {
+  if (requestId) {
+    const r = await o.db.from('silo_builds').select('*').eq('company_entity_id', o.companyId).contains('spec', { asks: [requestId] })
+      .order('updated_at', { ascending: false }).limit(1);
+    if (r.error) throw new Error(r.error.message);
+    const saved = r.data && r.data[0] && normalise(r.data[0]);
+    if (saved) return { saved };
+  }
+  if (!made || made.revision !== 'revise' || !made.build_id) return {};
+  const r = await o.db.from('silo_builds').select('*').eq('id', made.build_id).maybeSingle();
+  if (r.error) throw new Error(r.error.message);
+  const base = r.data && normalise(r.data);
+  return !base ? {} : base.version === made.build_version ? { base } : { moved: base };
 }
 function global() { return typeof window !== 'undefined' ? window : globalThis; }
 
@@ -175,27 +200,83 @@ export function liveDates(build, question) {
   return build;
 }
 
-/* What a revision brings back, laid over the build it changed. The model saw
- * at most 30 rows, so a longer grid keeps its own rows (renamed columns carry
- * their values); a new source brings its own rows. */
+const typed = (v) => v !== undefined && v !== null && v !== '' && v !== false;
+/** One read, whatever its id: an answer numbers its own reads from C1 again. */
+const readOf = (build, grid) => {
+  const s = build.spec.sources.find((x) => x.id === (grid && grid.source));
+  return s ? JSON.stringify(sorted(s.kind === 'sql' ? { sql: s.sql } : { connection: s.connection, tool: s.tool, arguments: s.arguments || {} })) : null;
+};
+
+/* A column the person typed in never becomes the source's: the source would
+ * write over it on the next refresh. What they typed keeps its column, and the
+ * source's comes in beside it. */
+function keepTyped(was, rows, columns) {
+  const out = [];
+  for (const c of columns) {
+    const old = was.columns.find((x) => x.name === c.name) || was.columns.find((x) => x.name === c.from);
+    if (!c.field || !old || old.field || !rows.some((r) => typed(r[old.name]))) { out.push(c); continue; }
+    if (c.name !== old.name) {
+      // Its new name is free, so only what was typed needs its own column back.
+      if (!columns.some((x) => x.name === old.name)) out.push({ ...old });
+      out.push({ ...c, from: undefined });
+      continue;
+    }
+    const taken = (n) => [...columns, ...was.columns, ...out].some((x) => x.name.toLowerCase() === n.toLowerCase());
+    let name = c.name.slice(0, 28) + ' (source)';
+    for (let n = 2; taken(name); n++) name = c.name.slice(0, 26) + ' (source ' + n + ')';
+    out.push({ ...old }, { ...c, name, from: undefined, moved: c.name });
+  }
+  return out.slice(0, C.COLUMNS_MAX);
+}
+
+/* The rows of a changed build: the person's rows, reshaped to the new columns,
+ * with what the change read laid in by row. The answer holds only what one read
+ * found, or the rows the model wrote, never all that was there: a row goes when
+ * the change named it (removed_rows), or when a build that refreshes now reads
+ * something else and nobody typed in that row. */
+function revisedRows(base, result, was, now, schedule) {
+  const gone = new Set(result.removed_rows || []);
+  const held = (base.rows || []).filter((r) => !gone.has(String(r._key)));
+  now.columns = keepTyped(was, held, now.columns);
+  const kept = C.reshapeRows(held, now.columns);
+  const fresh = (result.rows || []).filter((r) => !gone.has(String(r._key))).map((r) => {
+    const row = { ...r };
+    for (const c of now.columns) if (c.moved) { row[c.name] = r[c.moved]; delete row[c.moved]; }
+    return row;
+  });
+  now.columns.forEach((c) => { delete c.moved; });
+  if (!fresh.length) return kept;
+  const append = [schedule, base.schedule].some((s) => s && s.mode === 'append');
+  const merged = now.source ? C.mergeRows(kept, fresh, now.columns, append ? 'append' : 'refresh').rows
+    : fresh.map((r) => ({ ...kept.find((k) => String(k._key) === String(r._key)), ...r }));
+  const have = new Set(merged.map((r) => String(r._key)));
+  const same = !now.source || readOf(base, was) === readOf(result, now);
+  const own = now.columns.filter((c) => !c.field).map((c) => c.name);
+  return [...merged, ...kept.filter((r) => !have.has(String(r._key)) && (same || own.some((n) => typed(r[n]))))].slice(0, C.ROWS_MAX);
+}
+
+/* What a revision brings back, laid over the build it changed. */
 export function applyRevision(base, result, mode) {
   if (!result) return base;
   const out = clone(result);
-  delete out.revision;
+  delete out.revision; delete out.removed_rows;
   if (!base) return out;
   if (mode === 'fork') {
     for (const k of ['id', 'version', 'shared', 'created_by', 'last_run_at', 'last_run_outcome', 'last_run_note', 'last_run_added', 'updated_at', 'next_run_at']) delete out[k];
     if (base.id) out.forked_from = base.id;
+    delete out.spec.asks;
   } else {
     for (const k of ['id', 'version', 'shared', 'created_by', 'forked_from']) if (base[k] !== undefined) out[k] = base[k];
+    delete out.spec.asks; Object.assign(out.spec, askIds(base.spec.asks));
   }
   const was = (base.spec.blocks || []).find((b) => b.type === 'grid');
   const now = (out.spec.blocks || []).find((b) => b.type === 'grid');
-  if (was && now && (was.source || null) === (now.source || null) && (base.rows || []).length > 30) {
-    out.rows = C.reshapeRows(base.rows, now.columns);
-  } else if (was && now && !(Array.isArray(result.rows) && result.rows.length)) {
-    // No rows came back (normalise turns "none sent" into []): a change to
-    // the build keeps the person's rows, reshaped to the new columns.
+  if (was && now && mode !== 'fork') {
+    // The same rows are found again by the same key.
+    const src = now.source && out.spec.sources.find((x) => x.id === now.source);
+    if (!now.key && was.key && src && src.kind === 'sql' && new RegExp('\\b' + was.key.replace(/[^\w]/g, '\\$&') + '\\b').test(src.sql)) now.key = was.key;
+    out.rows = revisedRows(base, result, was, now, result.schedule);
+  } else if (was && now && ((was.source || null) === (now.source || null) && (base.rows || []).length > 30 || !(result.rows || []).length)) {
     out.rows = C.reshapeRows(base.rows || [], now.columns);
   }
   if (now) now.columns = now.columns.map((c) => { const k = { ...c }; delete k.from; return k; });
@@ -203,9 +284,31 @@ export function applyRevision(base, result, mode) {
   return out;
 }
 
+/* A line typed to SILO with a build open: 'change' when it is about the
+ * build's own shape, 'maybe' when it names one of its columns but could as well
+ * be about the record, '' when it is a question like any other. */
+const CHANGE = /^(?:(?:please|can you|could you|now|also|and|then) )*(?:add|change|edit|update|revise|replace|remove|delete|drop|adjust|rename|set|include|make|put|move|sort|order|hide|turn|fill|split|group|show|start)\b/;
+const SHAPE = /\b(?:columns?|rows?|drop ?-?downs?|tracker|build|table|chart|header|checklist|fields?|on top|at the top)\b/;
+// "Make a tracker of open POs" may well be a new build.
+const ANOTHER = /\b(?:(?:make|show|start|set|put)\b.*\b(?:a|an|new|another) (?:(?!(?:this|the|to|in|on|of)\b)[\w-]+ ){0,3}(?:tracker|build|table|chart|checklist)|add (?:a|another) (?:new )?(?:tracker|build))\b/;
+export function changeOf(q, build) {
+  const said = String(q || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!CHANGE.test(said) || /\?$/.test(said)) return '';
+  if (SHAPE.test(said)) return ANOTHER.test(said) ? 'maybe' : 'change';
+  const g = build.spec.blocks.find((x) => x.type === 'grid');
+  const names = g ? g.columns.flatMap((c) => c.name.toLowerCase().split(/[^\p{L}\p{N}]+/u)).filter((w) => w.length > 3) : [];
+  return names.some((n) => said.split(/[^\p{L}\p{N}]+/u).some((w) => w === n || w === n + 's')) || /\b(?:this|it|them|each)\b/.test(said) ? 'maybe' : '';
+}
+/** Whether a change left the build exactly as it was. */
+export function sameBuild(a, b) {
+  const of = (x) => JSON.stringify(sorted({ title: x.title, blocks: x.spec.blocks, sources: x.spec.sources, rows: rowOf(x).rows, schedule: x.schedule || null }));
+  return of(a) === of(b);
+}
+
 /* What is sent when the person asks for a change: the build as data. */
 export function contextOf(build, mode) {
-  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', spec: clone(build.spec), rows: (build.rows || []).slice(0, 30) };
+  const { asks: _asks, ...spec } = clone(build.spec);
+  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', spec, rows: (build.rows || []).slice(0, 30), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
 }
 
 /* What is stored. */
@@ -352,8 +455,10 @@ function cellInput(col, value, onChange, readOnly, over) {
   let n;
   if (col.type === 'choice') {
     n = el('select', 'bcn-field sb-cell');
-    for (const o of ['', ...(col.options || [])]) { const op = el('option', null, o || '—'); op.value = o; n.appendChild(op); }
-    n.value = (col.options || []).includes(value) ? value : '';
+    // A value the choices do not have (typed before they were set) still shows.
+    const has = col.options || [], held = value == null || has.includes(value) ? '' : String(value);
+    for (const o of ['', ...has, ...(held ? [held] : [])]) { const op = el('option', null, o || '—'); op.value = o; n.appendChild(op); }
+    n.value = held || value || '';
   } else if (col.type === 'checkbox') {
     n = el('input', 'sb-check'); n.type = 'checkbox'; n.checked = value === true || value === 'true';
     n.addEventListener('change', () => onChange(n.checked));
@@ -370,6 +475,38 @@ function cellInput(col, value, onChange, readOnly, over) {
     onChange(v);
   });
   return n;
+}
+
+/** A press that cannot be taken back is asked once, in its own place. */
+function askOnce(label, question, yes, act, { key, cls = '', name } = {}) {
+  const box = el('span', 'sb-once');
+  const rest = () => {
+    const d = btn(label, 'bcn-btn--ghost' + cls, ask);
+    d.setAttribute('data-build-' + key, ''); if (name) d.setAttribute('aria-label', name);
+    box.replaceChildren(d);
+  };
+  const ask = () => {
+    const go = btn(yes, 'bcn-btn--danger', async () => { go.disabled = true; if (await act() === false) rest(); });
+    go.setAttribute('data-build-' + key + '-yes', '');
+    const keep = btn('Keep', 'bcn-btn--ghost', () => { rest(); box.firstChild.focus(); });
+    keep.setAttribute('data-build-' + key + '-no', '');
+    box.replaceChildren(el('span', 'sb-muted', question), go, keep);
+    keep.focus();
+  };
+  rest();
+  return box;
+}
+function deleteButton(b, o, done, cls) {
+  return askOnce('Delete', b.schedule ? 'Delete it, its rows and its schedule?' : 'Delete it and its rows?', 'Delete', async () => {
+    const failed = (m) => { o.setStatus('Not deleted: ' + m, 'error', 6000); return false; };
+    try {
+      const r = await o.db.from('silo_builds').delete().eq('id', b.id).select('id');
+      if (r.error) return failed(r.error.message);
+      if (!(r.data || []).length) return failed('it is no longer there, or it is not yours.');
+    } catch (e) { return failed(String(e && e.message || e)); }
+    o.setStatus('Deleted “' + b.title + '”' + (b.schedule ? '. It no longer runs.' : '.'), 'pos', 5000);
+    done();
+  }, { key: 'delete', cls, name: 'Delete ' + b.title });
 }
 
 function columnBar(col, i, ctl) {
@@ -528,14 +665,14 @@ function drawWhatIf(host, b, bi, ctl) {
  * saved build carrying a change that has not been saved, so Save is offered.
  */
 export function mount(host, build, o) {
-  const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null };
+  const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null, touched: false, problem: '', question: null };
   const root = el('section', 'sb-build');
   root.setAttribute('data-silo-build', st.build.id || 'new');
   host.appendChild(root);
   const mine = () => !st.build.id || !st.build.created_by || st.build.created_by === o.userId;
   const say = (m, t) => { if (o.setStatus) o.setStatus(m, t || 'info', 4000); };
   const grid = () => st.build.spec.blocks.find((b) => b.type === 'grid');
-  const touch = () => { st.dirty = true; draw(); };
+  const touch = () => { st.dirty = st.touched = true; draw(); };
 
   const ctl = {
     setCell(ri, name, v) { if (st.build.rows[ri]) { st.build.rows[ri][name] = v; markDirty(); } },
@@ -570,11 +707,31 @@ export function mount(host, build, o) {
     openReview(a, r) { if (o.openReview) o.openReview(a.skill, String(r[a.name_column] ?? '').slice(0, 150)); },
   };
 
-  async function save() {
+  /** What went wrong with a save stays on the build until one goes through. */
+  const notSaved = (m) => { st.problem = m; say(m, 'error'); };
+  async function save(asNew) {
     if (st.saving) return;
-    if (!o.companyId) { say('Choose a workspace first.', 'error'); return; }
+    if (!o.companyId) { notSaved('Not saved: choose a workspace first.'); return; }
+    st.problem = ''; st.question = null;
     st.saving = true; paintHead();
     try {
+      if (!st.build.id && asNew !== true) {
+        // A second build of one name is only ever the person's choice.
+        const same = await o.db.from('silo_builds').select('*').eq('company_entity_id', o.companyId).eq('title', st.build.title).order('updated_at', { ascending: false }).limit(1);
+        if (same.error) throw new Error(same.error.message);
+        const there = (same.data || [])[0] && normalise(same.data[0]);
+        if (there) {
+          st.question = { words: 'Not saved yet. You already have “' + there.title + '”.', options: [
+            ['Update it', 'update', () => {
+              const mine = st.build; st.question = null;
+              st.build = applyRevision(there, { ...clone(mine), schedule: mine.schedule || undefined }, 'revise');
+              for (const x of mine.spec.asks || []) cameFrom(st.build, x);
+              st.dirty = true; draw(); void save();
+            }],
+            ['Save as new', 'new', () => { void save(true); }]] };
+          return;
+        }
+      }
       const row = rowOf(st.build);
       let r;
       if (st.build.id && mine()) {
@@ -585,8 +742,14 @@ export function mount(host, build, o) {
           // Changed since it was opened (a scheduled run, another tab): read
           // what is there now; the person's edit is not written over it.
           const now = await o.db.from('silo_builds').select('*').eq('id', st.build.id).maybeSingle();
+          if (!now.data && !now.error) {
+            for (const k of ['id', 'version', 'shared', 'created_by', 'updated_at', 'next_run_at']) delete st.build[k];
+            root.setAttribute('data-silo-build', 'new');
+            notSaved('Not saved: this build was deleted. Save again to keep it as a new one.');
+            return;
+          }
           if (now.data) { st.build = normalise(now.data) || st.build; st.dirty = false; draw(); }
-          say('This build changed since you opened it. Showing the latest; make your change again.', 'warn');
+          notSaved('Not saved: this build changed since you opened it. Showing the latest; make your change again.');
           return;
         }
       } else {
@@ -597,10 +760,10 @@ export function mount(host, build, o) {
       Object.assign(st.build, { id: r.data.id, version: r.data.version, shared: r.data.shared, created_by: r.data.created_by,
         forked_from: r.data.forked_from || undefined, updated_at: r.data.updated_at, next_run_at: r.data.next_run_at });
       root.setAttribute('data-silo-build', st.build.id);
-      st.dirty = false; st.versions = null;
+      st.dirty = st.touched = false; st.versions = null;
       if (o.onSaved) o.onSaved(clone(st.build));
     } catch (e) {
-      say(/row-level security|permission|42501/i.test(String(e && e.message)) ? 'Your access does not allow this change, so nothing was saved.' : 'Not saved: ' + String(e && e.message || e), 'error');
+      notSaved(/row-level security|permission|42501/i.test(String(e && e.message)) ? 'Not saved: your access does not allow this change.' : 'Not saved: ' + String(e && e.message || e));
     } finally { st.saving = false; draw(); }
   }
 
@@ -682,7 +845,7 @@ export function mount(host, build, o) {
         const old = normalise({ ...st.build, title: v.title, spec: v.spec, rows: v.rows });
         if (!old) { say('That version could not be read.', 'error'); return; }
         // The version's own rows, as saved: figures re-read, the grid untouched.
-        Object.assign(st.build, { title: old.title, spec: old.spec, rows: old.rows }); st.panel = null; touch(); void readFigures();
+        Object.assign(st.build, { title: old.title, spec: { ...old.spec, ...askIds(st.build.spec.asks) }, rows: old.rows }); st.panel = null; touch(); void readFigures();
         say('Version ' + v.version + ' is back. Save to keep it.', 'pos');
       });
       back.setAttribute('data-version-restore', String(v.version));
@@ -725,7 +888,11 @@ export function mount(host, build, o) {
   // which is the mousedown of whatever is pressed next, so rebuilding the
   // header there swallowed that press (edit a cell, then Refresh: nothing).
   function markDirty() {
-    st.dirty = true;
+    st.dirty = st.touched = true;
+    const flag = headEl && headEl.querySelector('[data-build-unsaved]');
+    if (flag) flag.hidden = false;
+    const drop = headEl && headEl.querySelector('[data-build-dropped]');
+    if (drop) drop.hidden = false;
     const sv = headEl && headEl.querySelector('[data-build-save]');
     if (sv) { sv.textContent = st.saving ? 'Saving…' : 'Save'; sv.disabled = st.saving; } else paintHead();
   }
@@ -748,6 +915,7 @@ export function mount(host, build, o) {
     }
     top.appendChild(title);
     const pills = el('div', 'sb-pills');
+    if (mine()) { const p = el('span', 'bcn-pill sb-unsaved', 'Not saved'); p.setAttribute('data-build-unsaved', ''); p.hidden = !st.dirty; pills.appendChild(p); }
     if (b.spec.kind && KIND_LABEL[b.spec.kind] && b.spec.kind !== 'tracker') pills.appendChild(el('span', 'bcn-pill', KIND_LABEL[b.spec.kind]));
     sourcePills(b).forEach((n) => { const p = el('span', 'bcn-pill sb-src', n); p.setAttribute('data-build-source', n); pills.appendChild(p); });
     // A schedule runs only on a saved build: until then the pill says so.
@@ -766,9 +934,20 @@ export function mount(host, build, o) {
     headEl.appendChild(top);
     const acts = el('div', 'sb-actions');
     if (mine()) {
-      const sv = btn(st.saving ? 'Saving…' : !st.dirty && b.id ? '✓ Saved' : 'Save', 'bcn-btn--primary', save);
+      const sv = btn(st.saving ? 'Saving…' : !st.dirty && b.id ? '✓ Saved' : 'Save', 'bcn-btn--primary', () => { void save(); });
       sv.setAttribute('data-build-save', ''); sv.disabled = st.saving || (!st.dirty && !!b.id);
       acts.appendChild(sv);
+      if (b.id) {
+        const back = askOnce('Discard', 'Go back to the saved one?', 'Discard', async () => {
+          const r = await o.db.from('silo_builds').select('*').eq('id', b.id).maybeSingle();
+          const was = !r.error && r.data && normalise(r.data);
+          if (!was) { say('The saved one could not be read.', 'error'); return false; }
+          st.build = was; st.dirty = st.touched = false; st.problem = ''; st.panel = null; st.versions = null;
+          if (o.onSaved) o.onSaved(clone(was));
+          draw(); void readFigures(); say('Back to the saved one', 'pos');
+        }, { key: 'discard' });
+        back.setAttribute('data-build-dropped', ''); back.hidden = !st.dirty; acts.appendChild(back);
+      }
       const sc = btn(b.schedule ? 'Schedule ✓' : 'Schedule', 'bcn-btn--ghost', () => { st.panel = st.panel === 'schedule' ? null : 'schedule'; draw(); });
       sc.setAttribute('data-build-schedule', ''); acts.appendChild(sc);
       if (b.id) {
@@ -782,6 +961,7 @@ export function mount(host, build, o) {
       const fk = btn('Copy', 'bcn-btn--ghost', () => {
         const copy = clone(st.build);
         for (const k of ['id', 'version', 'shared', 'created_by', 'last_run_at', 'last_run_outcome', 'last_run_note', 'last_run_added', 'updated_at', 'next_run_at']) delete copy[k];
+        delete copy.spec.asks;
         copy.forked_from = st.build.id; copy.title = (st.build.title + ' copy').slice(0, 100);
         if (o.openBuild) o.openBuild(copy);
       });
@@ -791,7 +971,24 @@ export function mount(host, build, o) {
       const rn = btn(st.reading ? 'Reading…' : 'Refresh', 'bcn-btn--ghost', () => run(true));
       rn.setAttribute('data-build-run', ''); rn.disabled = st.reading; acts.appendChild(rn);
     }
+    if (b.id && mine() && o.onDeleted) acts.appendChild(deleteButton(b, { db: o.db, setStatus: (m, t) => say(m, t) }, () => o.onDeleted(b.id)));
     headEl.appendChild(acts);
+  }
+
+  function change(t) {
+    const mode = mine() ? 'revise' : 'fork';
+    if (o.revise) o.revise(t, contextOf(st.build, mode), mode, clone(st.build), st.dirty);
+  }
+  /** A line typed to SILO while this build is open. True where it is taken. */
+  function asked(q, elsewhere) {
+    const kind = o.revise ? changeOf(q, st.build) : '';
+    if (kind === 'change') { change(q); return true; }
+    if (kind !== 'maybe') return false;
+    st.question = { words: '“' + q + '”', options: [['Change this build', 'change', () => { st.question = null; change(q); }],
+      ['Ask SILO', 'ask', () => { st.question = null; draw(); elsewhere(); }]] };
+    draw();
+    root.querySelector('[data-build-question] button').focus();
+    return true;
   }
 
   function draw() {
@@ -799,6 +996,13 @@ export function mount(host, build, o) {
     headEl = el('header', 'sb-head');
     root.appendChild(headEl);
     paintHead();
+    if (st.problem) { const p = el('p', 'sb-error', st.problem); p.setAttribute('role', 'alert'); p.setAttribute('data-build-problem', ''); root.appendChild(p); }
+    if (st.question) {
+      const card = el('div', 'bcn-card sb-ask'); card.setAttribute('data-build-question', ''); card.setAttribute('role', 'group');
+      card.appendChild(el('span', null, st.question.words));
+      st.question.options.forEach(([label, key, on], i) => { const x = btn(label, i ? 'bcn-btn--ghost' : 'bcn-btn--primary', on); x.setAttribute('data-build-answer', key); card.appendChild(x); });
+      root.appendChild(card);
+    }
     if (st.panel === 'schedule') root.appendChild(schedulePanel());
     if (st.panel === 'versions') root.appendChild(versionsPanel());
     root.appendChild(body);
@@ -830,8 +1034,7 @@ export function mount(host, build, o) {
     form.addEventListener('submit', (e) => {
       e.preventDefault();
       const t = inp.value.trim(); if (!t) return ask(); if (!o.revise) return;
-      const mode = mine() ? 'revise' : 'fork';
-      o.revise(t, contextOf(st.build, mode), mode, clone(st.build), st.dirty);
+      change(t);
     });
     root.appendChild(form);
     if (next.length && o.ask) {
@@ -850,7 +1053,9 @@ export function mount(host, build, o) {
     showFigures();
     if (root.isConnected || !host.isConnected) draw();
   }
-  return { root, get build() { return clone(st.build); }, get dirty() { return st.dirty; }, save, refresh: run,
+  return { root, get build() { return clone(st.build); }, get dirty() { return st.dirty; },
+    /** Edited here, or a change to a saved build: not to be lost by leaving. */
+    get unsaved() { return mine() && st.dirty && (!!st.build.id || st.touched); }, asked, save, refresh: run,
     schedule() { st.panel = 'schedule'; draw(); } };
 }
 
@@ -949,7 +1154,7 @@ export async function list(host, o) {
   box.appendChild(find);
   const t = el('table', 'bcn-table sb-list-table');
   const th = el('thead'); const hr = el('tr');
-  ['Board', 'Reads', 'Schedule', 'Last run', 'Updated'].forEach((h) => hr.appendChild(el('th', null, h)));
+  ['Board', 'Reads', 'Schedule', 'Last run', 'Updated', ''].forEach((h) => hr.appendChild(el('th', null, h)));
   th.appendChild(hr); t.appendChild(th);
   const tb = el('tbody');
   rows.forEach((b) => {
@@ -960,7 +1165,7 @@ export async function list(host, o) {
     const open = el('button', 'sb-open', b.title); open.type = 'button';
     open.addEventListener('click', () => { if (b.resume) b.resume(); else if (b.dashboard) o.openBoard(b.id); else if (o.open) o.open(b.id); });
     name.appendChild(open);
-    if (b.resume) name.appendChild(el('span', 'bcn-pill bcn-pill--dark', 'Not saved'));
+    if (b.resume) name.appendChild(el('span', 'bcn-pill sb-unsaved', 'Not saved'));
     else if (b.silo) name.appendChild(el('span', 'bcn-pill bcn-pill--accent', 'SILO'));
     else if (b.created_by !== o.userId) name.appendChild(el('span', 'bcn-pill', 'Shared with you'));
     else if (b.shared) name.appendChild(el('span', 'bcn-pill', 'Shared'));
@@ -971,7 +1176,11 @@ export async function list(host, o) {
     const trouble = runTrouble(b), missedAt = trouble && trouble.missed, since = !trouble && (b.last_run_outcome === 'failed' || missedRun(b)) && checkedAt(b);
     tr.appendChild(el('td', 'bcn-mono' + (trouble ? ' sb-bad' : ''), missedAt ? 'Missed ' + missedAt.toLocaleDateString() : since ? since.toLocaleDateString()
       : b.last_run_at ? new Date(b.last_run_at).toLocaleDateString() + (b.last_run_outcome && b.last_run_outcome !== 'ok' ? ' · ' + b.last_run_outcome : '') : '—'));
-    tr.appendChild(el('td', 'bcn-mono', b.updated_at ? new Date(b.updated_at).toLocaleDateString() : '—'));
+    tr.appendChild(el('td', 'bcn-mono', b.updated_at ? new Date(b.updated_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—'));
+    const end = el('td', 'sb-td-act');
+    // A dashboard is deleted where it is edited; someone else's build is theirs.
+    if (b.id && !b.dashboard && b.created_by === o.userId && o.onDeleted) end.appendChild(deleteButton(b, o, () => { tr.remove(); o.onDeleted(b.id); }, ' sb-x'));
+    tr.appendChild(end);
     tb.appendChild(tr);
   });
   t.appendChild(tb); box.appendChild(t);
@@ -987,5 +1196,5 @@ export async function load(o, id) {
 }
 
 if (typeof window !== 'undefined') {
-  window.SiloBuilds = Object.freeze({ missedRun, runTrouble, normalise, fromTiles, fromAnswer, liveDates, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, namedIn, pickNamed, findNamed, core: C });
+  window.SiloBuilds = Object.freeze({ missedRun, runTrouble, normalise, fromTiles, fromAnswer, liveDates, cameFrom, reopened, changeOf, sameBuild, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, namedIn, pickNamed, findNamed, core: C });
 }

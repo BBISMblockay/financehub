@@ -1,5 +1,5 @@
 import { TILES_TOOL, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
-import { BUILD_TOOL, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
+import { BUILD_TOOL, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, beaconSkillUnfilled, readBeaconSkillChoice, scrubInternalNames } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
 import { TRACKER_TOOL, ARTIFACT_KINDS, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
@@ -2493,7 +2493,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       ...(proposedActions.length ? { proposed_actions: proposedActions } : {}),
       ...(trackerDraft ? { canvas_tracker_draft: trackerDraft } : {}),
       ...(canvasTiles ? { canvas_tiles: canvasTiles } : {}),
-      ...(canvasBuild ? { canvas_build: { ...canvasBuild, ...(buildContext ? { revision: buildContext.mode } : {}) } } : {}),
+      ...(canvasBuild ? { canvas_build: { ...canvasBuild, ...revisionOf(buildContext) } } : {}),
       ...(pendingChoice && !proposedActions.length ? { choice: pendingChoice } : {}),
     });
 
