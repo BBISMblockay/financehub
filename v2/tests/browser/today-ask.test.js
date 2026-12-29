@@ -643,7 +643,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       && (await mail.innerText()).includes('review@example.com') && !(await mail.innerText()).includes('summary-only@example.com'));
     const body = mail.locator('.tc-email-body');
     R.has(await body.textContent(), '\n\n- First line\n- Second line', 'email body keeps the exact line breaks');
-    R.eq(await body.evaluate(e => getComputedStyle(e).whiteSpace), 'pre-wrap');
+    // The answer is drawn again just after it lands, so a style is read in the
+    // same step as the element: one already replaced has none.
+    R.eq(await inline.evaluate(() => getComputedStyle(document.querySelector('[data-ask] .tc-email-body')).whiteSpace), 'pre-wrap');
     R.eq(await mail.getByRole('button', { name: /Send from Gmail/ }).count(), 1, 'approval belongs with the exact preview');
     R.eq(await inline.locator('[data-ask] [data-send]').count(), 0, 'no competing send button');
     await shot(inline, 'beacon-gmail-preview');
@@ -663,7 +665,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const fallbackMail = inline.getByRole('region', { name: 'Review email fields' });
     R.ok('alternate payload stays inside a readable email card', await fallbackMail.isVisible());
     R.eq(await fallbackMail.locator('.tc-email-payload .tc-email-body').first().textContent(), 'Plain alternative\n\nSecond paragraph.');
-    R.eq(await fallbackMail.locator('.tc-email-payload .tc-email-body').first().evaluate(e => getComputedStyle(e).textAlign), 'left');
+    R.eq(await inline.evaluate(() => getComputedStyle(document.querySelector('[data-ask] .tc-email-payload .tc-email-body')).textAlign), 'left');
     R.eq(await fallbackMail.locator('.tc-email-payload .tc-email-body').last().textContent(), '<p>Different HTML body</p>');
     R.eq(await fallbackMail.locator('.tc-email-payload .tc-email-body p').count(), 0, 'HTML alternative is literal source');
     R.eq(await fallbackMail.getByRole('button', { name: /Send from Gmail/ }).count(), 1, 'exact send is reviewed in its field card');
