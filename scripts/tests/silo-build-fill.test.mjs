@@ -17,6 +17,8 @@
 //   stampwords the source's own time stamp is taken for the row's words
 //   anyfield   a description that only uses a field's word lets its stamp in
 //   fromtoday  "tomorrow" counts from the run, not from the day it was sent
+//   uncounted  a count of days the model got wrong leaves the cell blank
+//   weekendcounts Saturday and Sunday are business days
 //   rownames   a source field called row stands in for the row's number
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +28,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_FILL_MUTATION || '';
-const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday'];
+const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const dir = await mkdtemp(join(tmpdir(), 'build-fill-'));
 await cp(new URL('../../supabase/functions/', import.meta.url), dir, { recursive: true });
@@ -49,8 +51,10 @@ if (MUT === 'stalefill') await swap(RUN, 'merged.rows = applyFill(merged.rows, g
 if (MUT === 'rownames') await swap(FILL, 'from: about,', 'from: about, ...about,');
 if (MUT === 'purposeless') await swap(FILL, 'const system = why ?', 'const system = false ?');
 if (MUT === 'runforgets') await swap(RUN, 'purpose: build.spec?.words?.purpose?.t, ', '');
-if (MUT === 'anydate') await swap(FILL, "(c.type === 'date' && !dateFromRow(", "(false && !dateFromRow(");
-if (MUT === 'sentday') await swap(FILL, '&& namesDay(words, date, days.length ? days : [today])', '');
+if (MUT === 'anydate') await swap(FILL, "if (c.type === 'date' && may", "if (false && may");
+if (MUT === 'uncounted') await swap(FILL, ': countedDay(words, days[0] || today)', ': undefined');
+if (MUT === 'weekendcounts') await swap(FILL, "![0, 6].includes(at.getUTCDay())) left -= 1", 'true) left -= 1');
+if (MUT === 'sentday') await swap(FILL, 'date && namesDay(words, date, days.length ? days : [today])', 'date');
 if (MUT === 'stampwords') await swap(FILL, 'if (!stamp || asksField(col.fill, name)) tells', 'tells');
 if (MUT === 'anyfield') await swap(FILL, 'asksField(col.fill, name)', "holds(col.fill, name)");
 if (MUT === 'fromtoday') await swap(FILL, 'days.length ? days : [today]', '[today]');
@@ -244,7 +248,16 @@ test('a date goes in only on words of the row that name it', async () => {
     ['We need it tomorrow', 'tomorrow', '2026-12-30', '2026-12-31'], ['Reply within  3 days, please', 'within 3 days', '2027-01-01', '2027-01-02'], ['Within two weeks', 'Within two weeks', '2027-01-12', '2027-01-13'],
     ['Terms are net 30', 'net 30', '2027-01-28', '2027-01-30'], ['In 3 business days', '3 business days', '2027-01-01', '2027-01-03'], ['En 3 días', '3 días', '2027-01-01', '2027-01-02'], ['Within 48 hours', '48 hours', '2026-12-31', '2027-01-01'],
     ['It is 9 days past due', '9 days past due', '2026-12-20', '2027-01-07'], ['By Friday', 'Friday', '2027-01-01', '2027-01-02'], ['This is due today!', 'due today', '2026-12-29', '2026-12-30'], ['Vence hoy.', 'hoy', '2026-12-29', '2026-12-30'], ['今日です', '今日', '2026-12-29', '2026-12-30'], ['By end of month', 'end of month', '2026-12-31', '2027-01-01'],
-  ]) assert.deepEqual([await fill(full, day, words), await fill(full, not, words)], [day, ''], words);
+  ]) {
+    // A count of days is counted here, so a wrong sum by the model is put right.
+    const counted = ['within 3 days', 'Within two weeks', 'net 30', '3 business days', 'Within 48 hours'.slice(7)].includes(words);
+    assert.deepEqual([await fill(full, day, words), await fill(full, not, words)], [day, counted ? day : ''], words);
+  }
+  // The words alone are enough for a count, and for nothing else.
+  const melio = 'If no action is taken in *5* business days, funds will be refunded.';
+  assert.equal(await fill(melio, null, 'in 5 business days', { received: '2026-12-23T09:55:37Z' }), '2026-12-30', 'over a weekend');
+  assert.equal(await fill('Update it within 3 days.', '2026-12-26', 'within 3 days', { received: '2026-12-22T23:33:14Z' }), '2026-12-25');
+  for (const [full, words] of [['Pay by January 4', 'January 4'], ['60 days past due', '60 days past due'], ['Open 3 days, closed 4 days', 'Open 3 days, closed 4 days'], ['Between 5 and 7 hours', '7 hours']]) assert.equal(await fill(full, null, words), '', words);
   assert.equal(await fill('Balance of $4.00 and 1,004', '2027-01-04', 'Balance of $4.00 and 1,004'), '', 'an amount is not a day');
   // The source's own stamp, only for a column that asks for that field.
   const asking = (words, name = 'Received') => ({ columns: cols.map((c) => (c.fill ? { ...c, fill: words } : c.name === 'Received' ? { ...c, name } : c)) });
