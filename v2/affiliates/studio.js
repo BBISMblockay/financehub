@@ -7251,7 +7251,7 @@ const A = {
   'pl-bulk-email': async () => {
     const ids = plPicked(plVisible(plRows())).filter((r) => r.affiliate).map((r) => r.affiliate.id);
     S.affSel = new Set(ids);
-    // aff-email refuses a mix of programs; the ticks stay until it opens.
+    // The ticks stay until it opens.
     const out = await A['aff-email']();
     S.plSel = new Set();
     return out;

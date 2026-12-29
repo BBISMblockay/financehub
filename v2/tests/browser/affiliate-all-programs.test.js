@@ -61,6 +61,8 @@ const MUTATIONS = {
   numsgap: [JS, 'const anyNums = shareCap(list).some((x) => postNumbers(x));', 'const anyNums = true;'],
   whowraps: [HTML, '    .af-srow-act:has(> .af-chips-tog) { flex-wrap: nowrap; }\n', ''],
   phonecol: [HTML, 'repeat(auto-fill, minmax(140px, 1fr)); } }', 'repeat(auto-fill, minmax(168px, 1fr)); } }'],
+  // A slower company-wide read lands on Settings, which is one program's.
+  loadgen: [JS, '  if (gen !== loadGen) return;\n  S.d = d;\n  // A research run', '  S.d = d;\n  // A research run'],
   // Only the newest page of posts is read.
   contentcap: [JS, "(p ? narrow(by(t)).order(order, { ascending: false }).limit(n) : loadEvery(t, order, narrow));", 'narrow(by(t)).order(order, { ascending: false }).limit(n);'],
   // Posts past the first sixty never get their picture.
@@ -273,6 +275,38 @@ const ready = () => { const el = document.getElementById('homeBody'); return !!e
     const st = (await wrote(n, 'affiliate_programs', 'update')).find((q) => q.patch?.store_url);
     R.eq([st?.patch.store_url, st?.f.id], ['https://two.myshopify.com', B], 'and is saved to that program');
     await n.close();
+
+    // ── Two tab changes in a row: the read that lands last is not the newest ──
+    // The badges are drawn from each program's health row.
+    const race = await open({ ...tables, affiliate_program_health_v: [A, B, OLD].map((program_id) => ({ company_entity_id: CO, program_id })) });
+    // Settings counts the one program it shows, so the badge says which read
+    // is on the page. (#pName is no signal: it is drawn before Settings opens.)
+    const waiting = () => race.evaluate(() => document.querySelector('#tabs [data-tab="share"] .af-tab-count')?.textContent || '0');
+    const onlyAlpha = () => race.waitForFunction(() => document.querySelector('#tabs [data-tab="share"] .af-tab-count')?.textContent === '1', null, { timeout: 5000 });
+    R.eq(await waiting(), '3', 'the Share badge counts every program');
+    await race.click('#tabs [data-tab="program"]');
+    await onlyAlpha();
+    await race.evaluate(() => {
+      const held = new Promise((r) => { window.__RELEASE__ = r; });
+      window.__HELD__ = 0;
+      window.__HOLD_READ__ = (q) => { if (q.table !== 'affiliate_content_submissions' || (q.filters || []).some((x) => x.col === 'program_id')) return null; window.__HELD__ += 1; return held; };
+    });
+    await race.click('#tabs [data-tab="people"]');
+    await race.waitForFunction(() => window.__HELD__ > 0, null, { timeout: 5000 });
+    await race.click('#tabs [data-tab="program"]');
+    // Settings has finished when its grey rows are gone, not after a while.
+    await race.waitForFunction(() => { const b = document.getElementById('programBody'); return !document.querySelector('[data-panel="program"]').hidden && b.children.length > 0 && !b.querySelector('.af-skel-wrap'); }, null, { timeout: 10000 });
+    R.eq(await waiting(), '1', 'Settings shows its own program while the People read is still out');
+    // The late press redraws the open tab when its load ends, whether or not
+    // the load was kept, so that redraw is the moment to look.
+    await race.evaluate(() => {
+      window.__REDRAWN__ = false;
+      new MutationObserver(() => { window.__REDRAWN__ = true; }).observe(document.getElementById('programBody'), { childList: true });
+      window.__HOLD_READ__ = null; window.__RELEASE__();
+    });
+    await race.waitForFunction(() => window.__REDRAWN__, null, { timeout: 10000 });
+    R.eq(await waiting(), '1', 'and the slower People read never lands on it');
+    await race.close();
 
     // ── Real program names, on a wide window and a phone ──
     const names = ['Northfield Rookie Creator', 'Northfield Ambassador Program and Friends', 'Northfield All-Star Creator', 'Northfield MVP Creator'];
