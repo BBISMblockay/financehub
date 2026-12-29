@@ -26,11 +26,20 @@
   function unknownFields(letter) {
     return [...new Set(WORDING.flatMap(k=>[...String(letter[k]||'').matchAll(FIELD)].map(m=>m[1])))].filter(n=>!FIELDS.includes(n));
   }
+  // Payroll names can be all capitals. A name already in mixed case is left alone.
+  function nameCase(word) {
+    if(word!==word.toUpperCase())return word;
+    return word.toLowerCase().replace(/(^|[-'’])(mc(?=\p{L}{3}))?(\p{L})/gu,(_,gap,mc,letter)=>gap+(mc?'Mc':'')+letter.toUpperCase());
+  }
   function firstName(name) {
     const parts=String(name).trim().split(','), given=(parts[1]||'').trim() || parts[0];
     const first=given.trim().split(/\s+/)[0];
-    // Payroll names can be all capitals. Initials such as JJ stay as they are.
-    return first.length>2 && first===first.toUpperCase()?first.toLowerCase().replace(/(^|[-'’])(\p{L})/gu,(_,gap,letter)=>gap+letter.toUpperCase()):first;
+    // Initials such as JJ stay as they are.
+    return first.length>2?nameCase(first):first;
+  }
+  function fullName(name) {
+    return String(name).trim().split(/\s+/).map((word,i)=>
+      (i===0 && word.length<=2) || /^(?:I{2,3}|IV|VI{0,3})[.,]?$/.test(word)?word:nameCase(word)).join(' ');
   }
   function eligible(review, p) {
     return review?.can_export === true && typeof p?.name === 'string' && !!p.name.trim() &&
@@ -120,7 +129,7 @@
   }
   function draw(out, data, branding) {
     out.replaceChildren();
-    const values={'First name':firstName(data.name),'Full name':data.name,'Employer':data.employer,'Year':String(data.benefitYear||''),
+    const values={'First name':firstName(data.name),'Full name':fullName(data.name),'Employer':data.employer,'Year':String(data.benefitYear||''),
       'Job title':data.position,'Medical share':data.share===null?null:data.share+'%','401(k) match':data.matchPercent===null?null:data.matchPercent+'%'};
     const fill=text=>text.replace(FIELD,(whole,name)=>values[name] ?? whole).trim();
     // Saved text only ever becomes text nodes and line breaks.
@@ -418,5 +427,5 @@
     if(data)draw(out,data,branding);else out.replaceChildren();
   }
 
-  window.SiloPayLetter={DEFAULT_LETTER,firstName,WORDING,FIELDS,terms,unknownFields,preview,eligible,model,sameDecision,letterFacts,sameLetterFacts,benefitsEditorState,mountBenefitsEditor,retirementEstimate,logoUrl,mount,clear};
+  window.SiloPayLetter={DEFAULT_LETTER,firstName,fullName,WORDING,FIELDS,terms,unknownFields,preview,eligible,model,sameDecision,letterFacts,sameLetterFacts,benefitsEditorState,mountBenefitsEditor,retirementEstimate,logoUrl,mount,clear};
 })();
