@@ -145,6 +145,7 @@
     }
     return offer(p.base,'Keep base · no supported adjustment on file');
   }
+  const canImportBenefits=()=>Boolean(review.can_export && review.can_decide && window.SiloPayBenefits);
   function show() {
     if (!review) return;
     const canEditLetter = Boolean(review.can_export && review.can_decide && review.people.length && window.SiloPayLetterTab);
@@ -155,7 +156,7 @@
     }
     id('show-letter').hidden = !canEditLetter;
     id('export').hidden = !review.can_export;
-    id('import-benefits').hidden = !(review.can_export && review.can_decide && window.SiloPayBenefits);
+    id('import-benefits').hidden = !canImportBenefits() || Boolean(review.benefits_import);
     id('show-person').disabled = !review.people.length;
     id('content').closest('.opr-frame')?.classList.toggle('opr-frame--person',(letterTab || !summary) && review.people.length>0);
     const content = id('content');
@@ -313,6 +314,14 @@
     };
     filter.onchange=dept.onchange=employer.onchange=location.onchange=cover.onchange=updateList;updateList();
     const wrap=node('div',null,'bcn-matrix-scroll opr-table-wrap');wrap.append(table);card.append(wrap);out.append(card);
+    if(review.benefits_import){
+      const file=node('p',enrollmentSource(),'opr-muted opr-enrollment-file');
+      if(canImportBenefits()){
+        const replace=node('button','Replace file','bcn-btn bcn-btn--ghost');
+        replace.type='button';replace.onclick=importBenefits;file.append(replace);
+      }
+      out.append(file);
+    }
   }
   // Imports preserve original supporting text. Parse only known line labels;
   // keep continuation lines and unexpected details as text, not markup.
@@ -370,9 +379,9 @@
     return {broadRetail:true,peerRange:'Not established',
       peerDetail:/assistant store manager/i.test(basis)?'Assistant-level posting only':'See benchmark match for available evidence'};
   }
-  function drawSupport(p, support) {
+  function drawSupport(p, support, total) {
     const details = supportDetails(p), { fields, market, extra } = details;
-    const {broadRetail,peerRange,peerDetail}=marketPresentation(p,details);
+    const {broadRetail}=marketPresentation(p,details);
     support.append(node('h3','Supporting details'));
     const band = node('section',null,'opr-support-section opr-support-market');
     const marketHeading = node('h4',broadRetail?'Broad retail survey percentiles (BLS)':'Market range');
@@ -391,9 +400,9 @@
     scroll.append(table);
     band.append(marketHeading,scroll);
     if(broadRetail)band.append(node('p','Local retail supervisors across store types. Not a specialty store-manager median or pay target.','opr-market-reference'));
-    if(broadRetail && review?.benefits_import)band.append(node('p','Comparable hiring range: '+peerRange+' · '+peerDetail,'opr-market-reference'));
     if(fields.get('125% of P50'))band.append(node('p',(broadRetail?'25% above broad survey P50: ':'25% above median: ')+fields.get('125% of P50')+' (reference only)','opr-market-reference'));
     support.append(band);
+    if(total)support.append(total);
     function facts(title, names, explanations={}, variant='') {
       const filled = names.filter(name => fields.get(name));
       if (!filled.length) return;
@@ -580,15 +589,13 @@
       stat(strip,'Market floor · P25',money(p,p.market_low));stat(strip,'Market median · P50',money(p,p.market_mid));
     }
   }
-  function drawTotalComp(p, support, extra, overall) {
-    const section=node('section',null,'opr-support-section opr-support-total');
-    support.append(section);
+  function enrollmentSource() {
+    return 'Enrollment file '+review.benefits_import.plan_year+' · '+new Date(review.benefits_import.at).toLocaleDateString('en-US',{dateStyle:'medium'});
+  }
+  function drawTotalComp(p, section) {
     return chosen=>{
       const now=totalComp(p,p.base), then=totalComp(p,num(chosen)?chosen:p.base);
-      const partial=then?.missing.length?' · partial':'';
-      extra.textContent=then?dollars(then.benefits/100)+partial:'—';
-      overall.textContent=then?dollars(then.total/100)+partial:'—';
-      section.replaceChildren(node('h3','Total compensation'));
+      section.replaceChildren(node('h4','Benefits and total compensation'));
       if(!now){section.append(node('p','Benefits not on file','opr-muted'));return;}
       const table=node('table',null,'bcn-table opr-total-table'), thead=node('thead'), head=node('tr'), tbody=node('tbody');
       ['Per year','Now','With decision'].forEach((label,i)=>{const h=node('th',label,i?null:'bcn-th-left');h.scope='col';head.append(h);});
@@ -605,7 +612,7 @@
       if(now.match!==null)line('401(k) match · up to',now.match,then.match);
       line(now.missing.length?'Total · partial':'Total',now.total,then.total,'opr-total-row');
       thead.append(head);table.append(thead,tbody);
-      section.append(table,node('p','Enrollment file · '+new Date(review.benefits_import.at).toLocaleDateString('en-US',{dateStyle:'medium'}),'opr-support-source opr-muted'));
+      section.append(table,node('p',enrollmentSource(),'opr-support-source opr-muted'));
     };
   }
   function drawPerson(out) {
@@ -626,12 +633,7 @@
     recTile.append(node('span','Recommended comp','bcn-kpi-label'),
       node('strong',rec.value,'bcn-kpi-value'),node('span',rec.detail,'opr-muted opr-recommendation-detail'));
     strip.append(recTile);
-    const extra=node('span','—','bcn-kpi-value'), overall=node('span','—','bcn-kpi-value');
-    if(review.benefits_import){
-      for(const [label,value] of [['Employer benefits / yr',extra],['Total comp / yr',overall]]){
-        const tile=node('div',null,'bcn-kpi');tile.append(node('span',label,'bcn-kpi-label'),value);strip.append(tile);
-      }
-    } else marketTiles(strip,p);
+    marketTiles(strip,p);
     card.append(strip);
     const grid=node('div',null,'opr-review-grid');
     const decision=node('div',null,'bcn-card-body opr-decision');
@@ -639,7 +641,8 @@
     decision.append(node('h3','Decision'));
     grid.append(decision,support);
     card.append(grid);
-    const showTotal=review.benefits_import?drawTotalComp(p,support,extra,overall):()=>{};
+    const total=review.benefits_import?node('section',null,'opr-support-section opr-support-total'):null;
+    const showTotal=total?drawTotalComp(p,total):()=>{};
     showTotal(p.decision?.new_base);
     if (p.verify_active) decision.append(node('div','Confirm active employment before recording any raise.','opr-warn'));
     if (p.decision) decision.append(node('p','Saved: '+labels[p.decision.choice]+(num(p.decision.new_base)?' · '+money(p,p.decision.new_base):''),'opr-muted'));
@@ -687,7 +690,7 @@
       };
       decision.append(form);
     } else if(p.decision?.note) decision.append(node('p',p.decision.note,'opr-note'));
-    drawSupport(p,support);
+    drawSupport(p,support,total);
     out.append(card);
     appendLastReview(p,decision);
     if(review.can_decide && review.can_export && window.SiloPayLetter?.mountBenefitsEditor){
