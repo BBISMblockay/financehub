@@ -37,6 +37,10 @@ const line=(extra={})=>({benefit:'Medical',status:'enrolled',plan:'File plan nam
 const declined={benefit:'Medical',status:'declined'};
 const only=(benefits,person=P)=>[{person,benefits}];
 
+const LETTER={title:'[Year] letter',opening:'Dear [First name],\n\nHello',benefits:'',medical:'[Medical share]',retirement:'',closing:'Bye',signoff:'Us',
+  medical_share:62.5,match_percent:null,show_other:false,show_total:true};
+const saveLetter=(letter=LETTER,expected=0,cycle=C)=>rpc('save_letter','select public.owner_pay_review_save_letter($1,$2,$3::jsonb) as value',[cycle,expected,JSON.stringify(letter)]);
+
 try {
  await db.exec(`
  create role anon; create role authenticated;
@@ -46,7 +50,7 @@ try {
    select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb $$;
  create function auth.uid() returns uuid language sql stable as $$ select (auth.jwt()->>'sub')::uuid $$;
  create table public.entities(id uuid primary key);
- create table public.profiles(id uuid primary key,is_active boolean,active_company_id uuid, avatar_url text);
+ create table public.profiles(id uuid primary key,is_active boolean,active_company_id uuid, avatar_url text, name text);
  create table public.entity_memberships(user_id uuid,entity_id uuid,role text,primary key(user_id,entity_id));
  create function public.active_company_id() returns uuid language sql stable security definer set search_path='' as $$
    select active_company_id from public.profiles where id=auth.uid() $$;
@@ -68,13 +72,15 @@ try {
  await db.exec(decisionRevision);await db.exec(decisionRevision);
  const benefitsMigration=readFileSync(new URL('../../supabase/migrations/20261229184500_owner_pay_review_benefits.sql',import.meta.url),'utf8');
  await db.exec(benefitsMigration);await db.exec(benefitsMigration);
+ const templateMigration=readFileSync(new URL('../../supabase/migrations/20261229200000_owner_pay_review_letter_template.sql',import.meta.url),'utf8');
+ await db.exec(templateMigration);await db.exec(templateMigration);
  const verifier=readFileSync(new URL('../../supabase/verify_v2_schema.d/private_owner_pay_review.sql',import.meta.url),'utf8');
  assert.equal((await db.query(verifier)).rows[0].status,'OK');
  await db.exec(`
  insert into auth.users values ('${A}'),('${B}'),('${ADMIN}');
  insert into public.entities values ('${CO}'),('${OTHER}');
- insert into public.profiles values ('${A}',true,'${CO}','https://fixture.example/storage/v1/object/public/avatars/${A}/avatar.jpg'),
- ('${B}',true,'${CO}',null),('${ADMIN}',true,'${CO}',null);
+ insert into public.profiles values ('${A}',true,'${CO}','https://fixture.example/storage/v1/object/public/avatars/${A}/avatar.jpg','Sample Owner'),
+ ('${B}',true,'${CO}',null,null),('${ADMIN}',true,'${CO}',null,null);
  insert into public.entity_memberships values ('${A}','${CO}','owner_admin'),('${B}','${CO}','member'),('${ADMIN}','${CO}','owner_admin');
  insert into silo_pay_review.cycles(id,company_entity_id,title,open) values ('${C}','${CO}','Synthetic cycle',true),('${O}','${OTHER}','Other cycle',true);
  insert into silo_pay_review.people(id,cycle_id,rank,employee_name,position,location,basis,base,cpi_base,verify_active,matched_profile_id)
@@ -263,7 +269,35 @@ try {
  await db.exec('reset role');
  assert.equal(await support(P),letterP,'people outside the file are untouched');
  assert.equal(await query("select count(*)::int as value from silo_pay_review.people where id in ('"+R+"','"+S+"') and base in (50000,20)"),2,'pay is never changed');
+ // The saved letter: same gate as the import, one version per save.
+ await as('anon',null);await assert.rejects(()=>saveLetter(),{code:'42501'});
+ await as('authenticated',ADMIN);await assert.rejects(()=>saveLetter(),{code:'42501'});
+ await as('authenticated',B);await assert.rejects(()=>saveLetter(),{code:'42501'}); // decide without export
+ await as('authenticated',A,'aal1');await assert.rejects(()=>saveLetter(),{code:'42501'});
+ await as('authenticated',A);
+ await db.query("select set_config('request.path','/rpc/chat_run_readonly_query',false)");
+ await assert.rejects(()=>query('select public.owner_pay_review_save_letter($1,0,$2::jsonb) as value',[C,JSON.stringify(LETTER)]),{code:'42501'});
+ await assert.rejects(()=>saveLetter(LETTER,0,O),{code:'42501'});
+ await assert.rejects(()=>db.exec('select * from silo_pay_review.letter_versions'),{code:'42501'});
+ await assert.rejects(()=>query('select silo_pay_review.current_letter($1) as value',[C]),{code:'42501'});
+ const {title:_,...untitled}=LETTER;
+ for(const bad of [null,[],{},untitled,{...LETTER,extra:1},{...LETTER,title:' '},{...LETTER,title:'two\nlines'},{...LETTER,title:'x'.repeat(201)},
+   {...LETTER,opening:'\n '},{...LETTER,closing:'x'.repeat(4001)},{...LETTER,closing:'a\u0007b'},{...LETTER,closing:null},{...LETTER,medical_share:101},{...LETTER,medical_share:-1},
+   {...LETTER,match_percent:'4'},{...LETTER,match_percent:1.005},{...LETTER,show_total:'true'},{...LETTER,show_total:null}])
+   await assert.rejects(()=>saveLetter(bad),{code:'22023'},JSON.stringify(bad)?.slice(0,80));
+ assert.equal((await open()).letter,null);
+ const first=await saveLetter();
+ const {version:saved,at,by,...content}=first;
+ assert.deepEqual([saved,by,content],[1,'Sample Owner',LETTER]);assert.ok(at);
+ await assert.rejects(()=>saveLetter(LETTER,0),{code:'40001'});
+ assert.equal((await saveLetter({...LETTER,match_percent:4},1)).version,2);
+ assert.equal((await open()).letter.match_percent,4);assert.equal((await exp()).letter.version,2);
+ await as('authenticated',B);assert.equal((await open()).letter.version,2);
+ await db.exec('reset role');
+ assert.equal(await query('select count(*)::int as value from silo_pay_review.letter_versions'),2,'an earlier letter is kept');
+ console.log('PASS: letter gate, refused content, conflicts and kept versions');
  await db.exec(`update silo_pay_review.cycles set open=false where id='${C}'`);
+ await as('authenticated',A);await assert.rejects(()=>saveLetter(LETTER,2),{code:'42501'});
  await as('authenticated',A);await assert.rejects(()=>importBenefits(only([line()],S),done.import),{code:'42501'});
  console.log('PASS: benefit import gate, refused fields, atomic replace, conflicts, letter fill by price, and hand-made choices kept');
 } finally { await db.close(); }

@@ -3146,11 +3146,7 @@
   }
 
   function beaconStoryHeadline(entry) {
-    var copy = entry.rows[0].headline;
-    if (S.preview && entry.check.check_key === 'cash.below_bills' && typeof copy === 'string') {
-      return copy.replace(/^The bank holds /, 'Connected accounts last reported ');
-    }
-    return copy;
+    return entry.rows[0].headline;
   }
 
   /* -------------------------------------------- what SILO found by itself
