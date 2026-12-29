@@ -459,5 +459,60 @@ const other = await raise('Other company', U_MKT, 'in_review', CO_B);
 await change(U_FIN, other, `workflow_status = 'approved'`, CO_B);
 assert.deepEqual(await heard(other), [], 'one workspace\'s switch does not reach another');
 
+
+ // J. A versioned connected-AI upgrade notice: one personal bell event,
+ // never writes a grant, and never nags a post-release opt-out.
+await asSuper();
+await db.exec(`
+ alter table public.profiles add column is_active boolean not null default true;
+ create table public.entity_memberships (entity_id uuid not null,user_id uuid not null);
+ insert into public.entity_memberships values ('${CO_A}','${U_FIN}'),('${CO_A}','${U_MKT}'),('${CO_A}','${U_EXEC}'),('${CO_B}','${U_MKT}');
+ create table public.silo_api_grants (
+   id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, user_id uuid not null,
+   app_key text not null,slot smallint not null default 0,generation bigint not null default 1,
+   scopes text[] not null default array['data:read','reports:read'],
+   consented_at timestamptz not null default '2026-11-19 17:00+00',
+   last_used_at timestamptz default now()-interval '1 day',
+   expires_at timestamptz not null default now()+interval '90 days',
+   revoked_at timestamptz,writes_paused_at timestamptz
+ );
+ insert into public.silo_api_grants(company_entity_id,user_id,app_key,slot) values
+   ('${CO_A}','${U_FIN}','claude|claude.ai',0),('${CO_A}','${U_FIN}','claude|claude.ai',1),
+   ('${CO_A}','${U_MKT}','claude|claude.ai',0),('${CO_B}','${U_MKT}','claude|claude.ai',0),
+   ('${CO_B}','${U_FIN}','claude|claude.ai',0); -- no membership
+ insert into public.silo_api_grants(company_entity_id,user_id,app_key,slot,generation,consented_at) values
+   ('${CO_A}','${U_MKT}','claude|claude.ai',0,2,'2026-12-23 21:00+00');
+ insert into public.silo_api_grants(company_entity_id,user_id,app_key,slot,scopes) values
+   ('${CO_A}','${U_EXEC}','claude|claude.ai',0,array['reports:read','reports:write']);
+ insert into public.silo_api_grants(company_entity_id,user_id,app_key,slot,writes_paused_at) values
+   ('${CO_A}','${U_EXEC}','paused',1,now());
+ insert into public.silo_api_grants(company_entity_id,user_id,app_key,slot,revoked_at) values
+   ('${CO_A}','${U_EXEC}','revoked',2,now());
+ insert into public.silo_api_grants(company_entity_id,user_id,app_key,slot,last_used_at) values
+   ('${CO_A}','${U_EXEC}','idle',3,now()-interval '31 days');
+ insert into public.silo_api_grants(company_entity_id,user_id,app_key,slot,expires_at) values
+   ('${CO_A}','${U_EXEC}','expired',4,now()-interval '1 second');
+`);
+const toolNotice = await readFile('supabase/migrations/20261229173800_mcp_dashboard_upgrade_notice.sql', 'utf8');
+const beforeGrants = await rows('select * from public.silo_api_grants order by id');
+await db.exec(toolNotice);
+await db.exec(toolNotice);
+const upgradeNotices = await rows("select company_entity_id,target_user_id,department,url from public.silo_notifications where kind='mcp.new_tools' order by company_entity_id");
+const upgradeUrl='/v2/settings-connect-ai.html#mcp-upgrade';
+assert.deepEqual(upgradeNotices,[
+  {company_entity_id:CO_A,target_user_id:U_FIN,department:null,url:upgradeUrl},
+  {company_entity_id:CO_B,target_user_id:U_MKT,department:null,url:upgradeUrl},
+], 'two eligible personal notices; multiple slots and replay are deduplicated, opt-out and nonmembers are excluded');
+assert.deepEqual(await rows('select * from public.silo_api_grants order by id'),beforeGrants,'no grant changed');
+await as(U_FIN,CO_A);
+assert.equal((await rows("select 1 from public.silo_notifications_v where kind='mcp.new_tools' and is_mine")).length,1);
+await as(U_EXEC,CO_A);
+assert.equal((await rows("select 1 from public.silo_notifications_v where kind='mcp.new_tools'")).length,0,'not visible to exec or coworkers');
+await as(U_MKT,CO_A);
+assert.equal((await rows("select 1 from public.silo_notifications_v where kind='mcp.new_tools'")).length,0,'new consent is respected');
+await as(U_MKT,CO_B);
+assert.equal((await rows("select 1 from public.silo_notifications_v where kind='mcp.new_tools' and is_mine")).length,1);
+await asSuper();
+
 console.log('notification-bell-database: all assertions passed');
 await db.close();
