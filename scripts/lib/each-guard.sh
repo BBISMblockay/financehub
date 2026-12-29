@@ -29,8 +29,14 @@ if [ "${1:-}" = "--one" ]; then
     0) why='did not fail the suite -- the guard it removes is untested';;
     3) why='is stale -- its pattern is no longer in the source';;
     4|124|137) why='hung twice -- the suite never finished, so the guard is untested';;
-    *) grep -qiE 'pattern missing|could not find its target|matched nothing|unknown mutation' "$log" \
-         && why='no longer matches the source -- update its pattern, do not leave it dead';;
+    *) # Failing before the guard was ever tried is not the guard at work. The
+       # suites say so in several ways; the last line is a run that broke.
+       if grep -qiE 'pattern (is )?(missing|not found|stale)|could not find its target|unknown mutation|mutation [^ ]+( mutation)? (no longer matches|did not apply|matched nothing)|the [^ ]+ mutation matched nothing' "$log" \
+         || grep -qiE "(^|[^a-z0-9_])$name(:.* no longer (carries|matches)| is stale)" "$log"; then
+         why='no longer matches the source -- update its pattern, do not leave it dead'
+       elif grep -qE 'ERR_MODULE_NOT_FOUND|Cannot find (module|package)|ENOSPC|out of memory|Executable doesn.t exist' "$log"; then
+         why='never ran -- the run itself broke'
+       fi;;
   esac
   if [ -n "$why" ]; then
     echo "::error::mutation $name $why"; tail -20 "$log"

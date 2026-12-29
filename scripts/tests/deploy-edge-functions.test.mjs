@@ -209,7 +209,7 @@ test('deploy routing can opt into hosted ARM without changing release serializat
 test('only superseded read-only checks on an identical ref can be canceled', () => {
   for (const name of ['migration-versions', 'owner-pay-review-tests']) {
     const wf = read('.github/workflows/' + name + '.yml');
-    ok(wf.includes('group: ' + name + '-${{ github.event_name }}-${{ github.ref }}'), 'missing ref isolation');
+    ok(wf.includes('group: ' + name + "-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}"), 'missing ref isolation');
     ok(/cancel-in-progress: true/.test(wf), 'stale test runs still compete for runners');
   }
 });

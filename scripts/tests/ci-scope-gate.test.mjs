@@ -308,7 +308,7 @@ test('run.js --shard partitions the browser suites exactly', () => {
 const scopeHelper = fileURLToPath(new URL('scripts/lib/ci-scope.mjs', root));
 const diffHelper = fileURLToPath(new URL('scripts/lib/ci-pr-merge-paths.sh', root));
 
-function scopeHistory(t, addTopic) {
+function scopeHistory(t, addTopic, addBase = () => {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'silo-ci-scope-'));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -323,6 +323,7 @@ function scopeHistory(t, addTopic) {
   git('config', 'user.email', 'scope@fixture.invalid');
   git('config', 'commit.gpgsign', 'false');
   write('supabase/migrations/old.sql');
+  addBase({ cwd, write });
   const stale = commit('Original PR base');
   git('switch', '-c', 'topic');
   addTopic({ cwd, write });
@@ -338,10 +339,10 @@ function scopeHistory(t, addTopic) {
     env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1/merge',
       GITHUB_SHA: merge, PR_HEAD_SHA: pr, BASE_SHA: stale, ...overrides },
   });
-  const runWorkflowScope = (overrides = {}) => {
+  const runWorkflowScope = (overrides = {}, file = FILES[0]) => {
     const output = join(cwd, 'scope-output.txt');
     writeFileSync(output, '');
-    const workflow = jobs(read(FILES[0])).get('scope');
+    const workflow = jobs(read(file)).get('scope');
     const script = workflow.split('\n        run: |\n')[1].split('\n').map(line => line.slice(10)).join('\n')
       .replaceAll('/tmp/changed.txt', join(cwd, 'scope-changed.txt'))
       .replaceAll('/tmp/shared.txt', join(cwd, 'scope-shared.txt'))
@@ -551,7 +552,7 @@ test('an ordinary page runs only the database jobs that read it, and a suite its
   const cwd = fileURLToPath(root);
   const source = read(FILES[1]);
   assert.deepEqual(logicJobs(['v2/owner-pay-letter.js', 'v2/owner-pay-review.html', 'scripts/tests/owner-pay-letter.test.mjs',
-    'docs/ops/changelog.d/2026-12-29-x.md'], cwd).run, []);
+    'docs/ops/changelog.d/README.md'], cwd).run, []);
   assert.ok(logicJobs(['v2/today-board.js'], cwd).run.includes('suite-board-database'));
   assert.ok(logicJobs(['v2/silo-build-core.mjs'], cwd).run.includes('suite-today-watch-database'));
   // Every suite a gated job runs is a change that job runs for.
@@ -560,6 +561,26 @@ test('an ordinary page runs only the database jobs that read it, and a suite its
     const ran = new Set([...text.replace(/^\s*#.*$/gm, '').matchAll(/scripts\/tests\/[A-Za-z0-9_-]+\.test\.mjs/g)].map((m) => m[0]));
     for (const suite of ran) assert.ok(logicJobs([suite], cwd, source).run.includes(name), `${suite} would skip ${name}`);
   }
+});
+
+test('a deleted or moved file runs every database job, through the real scope and verdict', (t) => {
+  const source = read(FILES[1]);
+  const gone = 'v2/today-canvas.js';
+  const base = ({ write }) => { write(FILES[1], source); write(gone); write('v2/plain-page.html'); };
+  const scoped = (change) => scopeHistory(t, change, base).runWorkflowScope({}, FILES[1]);
+  const skipAll = (outputs) => Object.fromEntries([...jobs(source).keys()].filter((n) => n !== 'passed')
+    .map((n) => [n, { result: /outputs\.run/.test(gatedIf(jobs(source).get(n)) || '') ? 'skipped' : 'success', outputs }]));
+  for (const change of [
+    ({ cwd }) => rmSync(join(cwd, gone)),
+    ({ cwd }) => renameSync(join(cwd, gone), join(cwd, 'v2/today-moved.js')),
+  ]) {
+    const outputs = scoped(change);
+    assert.match(outputs.run, /,suite-board-database,/);
+    assert.ok(problems(skipAll(outputs), source, 'passed').length >= 10, 'skipping them is red');
+  }
+  const outputs = scoped(({ write }) => write('v2/plain-page.html', 'changed'));
+  assert.equal(outputs.run, ',');
+  assert.deepEqual(problems(skipAll(outputs), source, 'passed'), [], 'and an ordinary page may skip them');
 });
 
 test('a name built at run time is read as everything it could be', (t) => {
@@ -675,7 +696,12 @@ test('each-guard fails for an untested, stale, hung or unknown mutation, and for
   for (const [why, body, says] of [
     ['untested', `${base} b) exit 0;; *) exit 1;; esac`, /mutation b did not fail/],
     ['stale', `${base} b) exit 3;; *) exit 1;; esac`, /mutation b is stale/],
-    ['dead pattern', `${base} b) echo "pattern missing in x"; exit 1;; *) exit 1;; esac`, /mutation b no longer matches/],
+    // Every way the swept suites say a mutation found nothing to change.
+    ...['pattern missing in x', 'mutation b: pattern not found in 20261208020000', 'b is stale', 'unknown mutation b',
+      'b: 20261219040000 no longer carries the value check', 'mutation b no longer matches the migration',
+      'the b mutation matched nothing: it would prove nothing', 'mutation b did not apply', 'could not find its target',
+    ].map((said) => [said, `${base} b) echo "${said}"; exit 1;; *) exit 1;; esac`, /mutation b no longer matches/]),
+    ['broken run', `${base} b) echo "Error: Cannot find module x"; exit 1;; *) exit 1;; esac`, /mutation b never ran/],
     ['hung', `${base} b) exit 4;; *) exit 1;; esac`, /mutation b hung twice/],
     ['red without any mutation', 'exit 1', /unmutated suite fails/],
   ]) {

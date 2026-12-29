@@ -150,7 +150,9 @@ export function jobReads(block, root = '.') {
 export function logicJobs(changed, root = '.', source = readFileSync(join(root, JOBS_FILE), 'utf8')) {
   const gated = [...jobBlocks(source)].filter(([, text]) => /^ {4}if: .*needs\.scope\.outputs\.run/m.test(text));
   if (!gated.length) throw new Error('no gated job was found');
-  const wide = changed.filter((p) => !narrow(p));
+  // A file that is gone cannot be found among what a suite reads, and a suite
+  // that still reads it is exactly the one that has to run.
+  const wide = changed.filter((p) => !narrow(p) || !existsSync(join(root, p)));
   const all = gated.map(([name]) => name);
   if (wide.length) return { run: all, why: wide };
   return {
