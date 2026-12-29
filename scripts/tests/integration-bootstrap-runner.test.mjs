@@ -116,10 +116,11 @@ await test('the history check ignores test_connection rows and anything queued a
   await runJob(job());
   const read = db.reads.find((r) => r.table === 'sync_jobs');
   assert.ok(read, 'the runner must actually look for prior sync history');
-  // A connection whose only sync_jobs row is the connection test has never
-  // synced, and a resumed job writes sync_jobs rows of its own -- counting
-  // either would cancel every job on its second attempt.
-  assert.deepEqual(read.filters['not.job_type'], ['test_connection', 'inventory_snapshot', 'live_day_refresh']);
+  // Only a history import that SUCCEEDED counts: a failed one, a stock
+  // snapshot or the catalog sync would cancel the import the store still needs.
+  // And a resumed job writes sync_jobs rows of its own, so later rows are out.
+  assert.deepEqual(read.filters.job_type, ['history_import']);
+  assert.deepEqual(read.filters.status, ['success']);
   assert.equal(read.filters['lt.created_at'], '2026-10-13T06:00:00.000Z');
 });
 

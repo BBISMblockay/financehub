@@ -281,13 +281,17 @@ export function createRunner({
     // `reimport` marks a store that was closed and connected again: it has
     // history AND a gap, so the import is wanted (20261229230000).
     if (job.connection_id && job.reimport !== true) {
-      const { data: prior, error: priorErr } = await db
+      let priorQ = db
         .from('sync_jobs')
         .select('id')
-        .eq('connection_id', job.connection_id)
-        .neq('job_type', 'test_connection')
-        .neq('job_type', 'inventory_snapshot')
-        .neq('job_type', 'live_day_refresh')
+        .eq('connection_id', job.connection_id);
+      // For a Shopify store, imported means a history import that SUCCEEDED:
+      // counting a failed one, or the catalog sync that ran beside it, would
+      // cancel the retry of the import that never landed.
+      priorQ = job.integration === 'shopify'
+        ? priorQ.eq('job_type', 'history_import').eq('status', 'success')
+        : priorQ.neq('job_type', 'test_connection');
+      const { data: prior, error: priorErr } = await priorQ
         .lt('created_at', job.created_at)
         .limit(1);
       if (!priorErr && (prior || []).length) {

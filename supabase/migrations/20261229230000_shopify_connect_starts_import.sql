@@ -30,13 +30,13 @@ begin
     return null;
   end if;
 
-  -- These job types import no sales history, so they are not evidence that the
-  -- store has been imported. Same list as NON_IMPORT_JOB_TYPES in
-  -- v2/integration-enrolment.js and the worker's own check.
+  -- Imported means a history import that SUCCEEDED. A stock snapshot, a
+  -- catalog sync or an import that failed is not one. Same question as
+  -- IMPORT_EVIDENCE in v2/integration-enrolment.js and the worker's own check.
   if not coalesce(p_reopened, false) and exists (
     select 1 from public.sync_jobs s
      where s.connection_id = p_connection
-       and s.job_type not in ('test_connection', 'inventory_snapshot', 'live_day_refresh')
+       and s.job_type = 'history_import' and s.status = 'success'
   ) then
     return null;
   end if;
@@ -44,8 +44,11 @@ begin
   update public.shopify_connections c set sync_enabled = true
    where c.id = p_connection and c.sync_enabled is not true;
 
-  -- An open job is reused. A pending one may have spent its attempts on the
-  -- credentials this connect just replaced, so it starts counting again.
+  -- An open job is reused. A pending one may have spent its tries on the
+  -- credentials this connect just replaced, so its failure budget
+  -- (attempts - deferrals) starts again. attempts itself never goes down: it is
+  -- the worker's ownership check, and reusing a number would let an old worker
+  -- write over the new one's run.
   insert into public.integration_bootstrap_jobs as j
     (company_entity_id, integration, connection_id, requested_by, reimport)
   values (v_c.company_entity_id, 'shopify', p_connection, p_user, coalesce(p_reopened, false))
@@ -53,13 +56,31 @@ begin
     where status in ('pending', 'running')
   do update set
     reimport = j.reimport or excluded.reimport,
-    attempts = case when j.status = 'pending' then 0 else j.attempts end,
-    deferrals = case when j.status = 'pending' then 0 else j.deferrals end,
+    deferrals = case when j.status = 'pending' then j.attempts else j.deferrals end,
     updated_at = now()
   returning j.id into v_job;
   return v_job;
 end;
 $function$;
+
+-- The claim's version. Queueing must never cost the merchant the connection:
+-- a failure here undoes only the queueing (sync goes back off with it), the
+-- store stays connected, and Integrations offers "Start first import".
+create or replace function public.shopify_try_first_import(
+  p_connection uuid, p_user uuid, p_reopened boolean default false)
+returns uuid
+language plpgsql security definer set search_path to 'public'
+as $function$
+begin
+  return public.shopify_start_first_import(p_connection, p_user, p_reopened);
+exception when others then
+  raise warning 'first import not queued for connection %: %', p_connection, sqlerrm;
+  return null;
+end;
+$function$;
+
+revoke all on function public.shopify_try_first_import(uuid, uuid, boolean) from public, anon, authenticated;
+grant execute on function public.shopify_try_first_import(uuid, uuid, boolean) to service_role;
 
 revoke all on function public.shopify_start_first_import(uuid, uuid, boolean) from public, anon, authenticated;
 grant execute on function public.shopify_start_first_import(uuid, uuid, boolean) to service_role;
@@ -120,7 +141,7 @@ begin
     where c.id = v_c.id
     returning c.id into v_id;
     delete from public.shopify_pending_installs p where p.id = v_p.id;
-    perform public.shopify_start_first_import(v_id, p_user, v_c.is_active is not true);
+    perform public.shopify_try_first_import(v_id, p_user, v_c.is_active is not true);
     return query select (case when v_c.is_active is true then 'refreshed' else 'connected' end)::text,
                         v_id, v_p.shop_domain;
     return;
@@ -138,7 +159,7 @@ begin
     true, false, p_user)
   returning id into v_id;
   delete from public.shopify_pending_installs p where p.id = v_p.id;
-  perform public.shopify_start_first_import(v_id, p_user);
+  perform public.shopify_try_first_import(v_id, p_user);
   return query select 'connected'::text, v_id, v_p.shop_domain;
 end;
 $function$;

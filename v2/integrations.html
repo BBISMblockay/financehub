@@ -1281,7 +1281,7 @@
     // the database refuses a second dispatch inside two minutes.
     async function wakeWaitingImports() {
       const waiting = _bootstrapJobs.filter((j) => j.integration === 'shopify'
-        && j.status === 'pending' && !j.attempts);
+        && j.status === 'pending' && (j.attempts || 0) <= (j.deferrals || 0));
       for (const job of waiting) await wakeBootstrap(job, job.integration);
     }
 
@@ -2050,7 +2050,9 @@
       const remedy = window.SiloIntegrationGuides?.allOrdersRemedy?.(row?.auth_method)
         || { guide: 'shopify_dev_app', text: 'Add it to the store\'s app, then Re-test.' };
       const historyNote = granted.length && !granted.includes('read_all_orders')
-        ? `<div class="int-scope-warn" style="margin:10px 16px 0;">Order history is limited to the last 60 days: this store's app does not have <code>read_all_orders</code>, so imports cannot reach further back. ${escHtml(remedy.text)} Do this before importing history. <button type="button" class="ig-open-btn" data-guide="${escHtml(remedy.guide)}">How to fix</button></div>`
+        ? !remedy.text
+        ? '<div style="margin:10px 16px 0;font-size:12px;color:var(--bcn-ink-3);">Order history covers the last 60 days.</div>'
+        : `<div class="int-scope-warn" style="margin:10px 16px 0;">Order history is limited to the last 60 days: this store's app does not have <code>read_all_orders</code>, so imports cannot reach further back. ${escHtml(remedy.text)} Do this before importing history. <button type="button" class="ig-open-btn" data-guide="${escHtml(remedy.guide)}">How to fix</button></div>`
         : '';
       // Marketing consent is customer-level, so it needs read_customers.
       // ADVISORY, not a missing-scope error: a store without it keeps syncing
@@ -2585,11 +2587,15 @@
       const conn = (_summaryState.shopify || []).find((r) => r.id === connectionId);
       const granted = Array.isArray(conn?.scopes_granted) ? conn.scopes_granted : [];
       const capped = historyDays > 60 && granted.length && !granted.includes('read_all_orders');
+      const remedy = window.SiloIntegrationGuides?.allOrdersRemedy?.(conn?.auth_method)
+        || { text: 'Add read_all_orders to the store\'s app, then Re-test.' };
       if (capped && !await confirmStep(
         'This store can only return 60 days',
-        `This store's app does not have read_all_orders, so Shopify will only return the last 60 days of orders — not ${historyDays}.\n\n`
-        + `${(window.SiloIntegrationGuides?.allOrdersRemedy?.(conn?.auth_method)?.text) || 'Add read_all_orders to the store\'s app, then Re-test.'} Do this before importing.\n\n`
-        + 'Import the last 60 days anyway?',
+        remedy.text
+          ? `This store's app does not have read_all_orders, so Shopify will only return the last 60 days of orders — not ${historyDays}.\n\n`
+            + `${remedy.text} Do this before importing.\n\n`
+            + 'Import the last 60 days anyway?'
+          : 'Import the last 60 days?',
         { label: 'Import 60 days' },
       )) return;
       // Accepting the fallback means importing 60 days, so 60 is what gets

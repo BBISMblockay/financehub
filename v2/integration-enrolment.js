@@ -127,21 +127,19 @@
     return job ? job.status === 'pending' || job.status === 'running' : false;
   }
 
-  /** Job types in sync_jobs that are not evidence of an IMPORT.
-   *
-   * A connection test imports nothing; "Sync now" takes a stock snapshot and
-   * a live refresh rereads one day, and neither brings the store's history.
+  /** The sync_jobs row that proves a store was IMPORTED: a history import that
+   * succeeded. A test, a stock snapshot, a catalog sync or an import that
+   * failed is not one (all 26 stores imported before 2026-12-29 have it).
    * scripts/lib/integration-bootstrap-runner.mjs and
-   * shopify_start_first_import() exclude the same types from the same
-   * question.
+   * shopify_start_first_import() ask the same question the same way.
    */
-  const NON_IMPORT_JOB_TYPES = ['test_connection', 'inventory_snapshot', 'live_day_refresh'];
+  const IMPORT_EVIDENCE = { job_type: 'history_import', status: 'success' };
 
   /** Has this connection ever imported anything? true, false, or null when
    * the read failed -- and null must never be treated as "no". */
   async function everImported(db, { connectionId, companyId = null }) {
-    let q = db.from('sync_jobs').select('id').eq('connection_id', connectionId);
-    for (const jobType of NON_IMPORT_JOB_TYPES) q = q.neq('job_type', jobType);
+    let q = db.from('sync_jobs').select('id').eq('connection_id', connectionId)
+      .eq('job_type', IMPORT_EVIDENCE.job_type).eq('status', IMPORT_EVIDENCE.status);
     if (companyId) q = q.eq('company_entity_id', companyId);
     const { data, error } = await q.limit(1);
     return error ? null : (data || []).length > 0;
@@ -295,7 +293,7 @@
 
   window.SiloEnrolment = {
     pinImportState, patchMeta, stampPause, pauseConnection, resumeConnection, enrolConnection, PAUSE_STAMP_ATTEMPTS,
-    jobCountsAsQueued, NON_IMPORT_JOB_TYPES, everImported,
+    jobCountsAsQueued, IMPORT_EVIDENCE, everImported,
     enrolmentState, describeState, withPauseStamp, withoutPauseStamp, needsEvidence,
   };
 })();

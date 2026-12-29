@@ -49,6 +49,8 @@ const MUTATIONS = {
   'no-wake-on-open': [['refreshBootstrapJobs().then(wakeWaitingImports);', 'refreshBootstrapJobs();']],
   'toggle-queues-nothing': [['        await importIfNeverImported(connectionId);', "        setStatus('on');"]],
   'toggle-reimports': [['      if (imported) {', '      if (false) {']],
+  'spent-tries-not-woken': [["(j.attempts || 0) <= (j.deferrals || 0)", '!j.attempts']],
+  'remedy-nobody-can-do': [['        ? !remedy.text\n', '        ? false\n']],
   'toggle-guesses': [['      if (imported === null) {', '      if (false) {']],
 };
 const MUT = process.env.NEW_INSTALL_MUTATION || '';
@@ -169,6 +171,12 @@ const updates = () => (window.__QUERIES__ || [])
     R.has(text, '90d', 'and the history buttons');
     R.has(whole, 'Start first import',
       'and the one button that enrols a store is on screen, which is what nobody could reach before');
+    // SILO's own Shopify app cannot read further back, and nobody reading this
+    // can change that, so the page says the fact and asks for nothing.
+    R.has(whole, 'Order history covers the last 60 days.', 'a store on the public app is told its reach');
+    const row60 = await tested.evaluate(() => document.getElementById('shopify-connections-list').textContent);
+    R.eq(/SILO support|read_all_orders|Do this before/.test(row60), false,
+      'and is not told to move off the app it just installed');
     // A store that already tested is not tested again behind the person.
     const again = await tested.evaluate(async () => {
       await new Promise((r) => setTimeout(r, 3000));
@@ -196,14 +204,15 @@ const updates = () => (window.__QUERIES__ || [])
 
     // ── An import the connect queued is started when the page opens.
     const waitingJob = { id: 'job-waiting', company_entity_id: CO, integration: 'shopify', connection_id: CONN,
-      status: 'pending', stages: {}, progress: {}, attempts: 0, last_error: null, created_at: new Date().toISOString(), finished_at: null };
+      status: 'pending', stages: {}, progress: {}, attempts: 3, deferrals: 3, last_error: null, created_at: new Date().toISOString(), finished_at: null };
     const wakes = () => (window.__EDGE_CALLS__ || [])
       .filter((c) => c.name === 'integration-bootstrap-wake').map((c) => c.body && c.body.job_id);
     const live = { ...justInstalled, sync_enabled: true, last_test_status: 'ok', last_tested_at: new Date().toISOString() };
     const wakeOk = { status: 202, body: { requested: true, integration: 'shopify' } };
     const opened = await suite.open('/v2/integrations.html', {
       shopify_connections: [live],
-      integration_bootstrap_jobs: [waitingJob, { ...waitingJob, id: 'job-other', integration: 'ga4', connection_id: 'x' }],
+      integration_bootstrap_jobs: [waitingJob, { ...waitingJob, id: 'job-other', integration: 'ga4', connection_id: 'x' },
+        { ...waitingJob, id: 'job-cooling', connection_id: 'y', deferrals: 1 }],
     }, { ready, rpc: { is_admin_user: true }, edge: { 'integration-bootstrap-wake': wakeOk } });
     await opened.waitForTimeout(2500);
     R.eq(JSON.stringify(await opened.evaluate(wakes)), '["job-waiting"]',
@@ -227,10 +236,10 @@ const updates = () => (window.__QUERIES__ || [])
       await p.close();
       return out;
     };
-    const job = (job_type) => ({ id: job_type, company_entity_id: CO, connection_id: CONN, job_type });
-    const fresh = await flip([job('inventory_snapshot'), job('test_connection')]);
-    R.eq(fresh.inserts, 1, 'switching Sync on queues the first import of a store that only took a stock snapshot');
-    const had = await flip([job('incremental_sales')]);
+    const job = (job_type, status = 'success') => ({ id: job_type, company_entity_id: CO, connection_id: CONN, job_type, status });
+    const fresh = await flip([job('inventory_snapshot'), job('history_import', 'error')]);
+    R.eq(fresh.inserts, 1, 'switching Sync on queues the first import of a store whose import failed');
+    const had = await flip([job('history_import')]);
     R.eq(had.inserts, 0, 'a store that has been imported is not imported again');
     const unknown = await flip([], { failProbe: true });
     R.eq(unknown.inserts, 0, 'a history read that failed queues nothing');
