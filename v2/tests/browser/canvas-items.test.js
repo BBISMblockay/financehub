@@ -154,6 +154,8 @@ const says = (page, words) => until(page, (w) => document.querySelector('#status
     await until(page, () => document.querySelector('[data-canvas-build] tr[data-row="t1"]'));
     await until(page, () => document.querySelector('.ci-new'), null, 4000).catch(() => {});
     R.eq(JSON.stringify(await page.$$eval('[data-canvas-build] tr[data-row]', (es) => es.filter((e) => e.querySelector('.ci-new')).map((e) => e.dataset.row))), '["t1"]', 'only the row it is about is marked');
+    await page.selectOption('tr[data-row="t2"] select', 'Done'); await page.waitForTimeout(300);
+    R.eq(JSON.stringify(await page.$$eval('.ci-new', (es) => es.map((e) => e.closest('tr').dataset.row))), '["t1"]', 'an answer changed on another row leaves it marked, once');
     R.eq(JSON.stringify((await calls(page, 'rpc:silo_notifications_mark_read')).map((a) => a.p_ids)), JSON.stringify([[N1]]), 'and that notice is read, once');
 
     R.test('2. when it tells its owner', async () => {});

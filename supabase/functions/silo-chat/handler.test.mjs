@@ -205,6 +205,10 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     quickonerate: ['creditMeter = next;', ''],
     quickunpaid: ['const parts = [handedOverCredit, ', 'const parts = ['],
     quickprefix: [': start.quick\n        ? {', ': false\n        ? {'],
+    //   HANDLER_MUTATION=viewseverywhere blocks made from a tracker's rows are offered where they are off
+    viewseverywhere: ['viewsOn(workspaceMeta, buildContext)', 'true'],
+    //   HANDLER_MUTATION=viewsunmade     ...or offered and then not made
+    viewsunmade: [', views: trackerViews }', ' }'],
     //   HANDLER_MUTATION=abouteverywhere an item is taken where it is off
     //   HANDLER_MUTATION=aboutlogged     the log keeps what the item holds
     //   HANDLER_MUTATION=aboutquoted     the log keeps an answer that quotes the item
@@ -3794,6 +3798,18 @@ await test('savings reach a bank ask that names them, and nobody else', async ()
   const lines = (r) => r.system.map((b) => b.text).join('\n\n').split('\n').filter(Boolean).sort();
   eq(lines(steady.req), lines(canvas.req), 'the same instructions');
   assert(steady.req.system[2].text.length < canvas.req.system[2].text.length, 'the per-question block did not shrink');
+});
+
+// Blocks made from a tracker's own rows: entities.meta.tracker_views.
+await test('figures of a tracker\'s rows are offered and made only where the workspace has them on', async () => {
+  const run = async (meta) => {
+    const model = installModel([useTool('compose_silo_build', { title: 'Steps', blocks: [{ type: 'cards', title: 'To do', view: { open: true } }, { type: 'grid', columns: [{ name: 'Step' }], rows: [{ Step: 'Call' }] }] }), say('Here it is.')]);
+    const got = await ask({ ...BASIC, surface: 'beacon', question: 'make a tracker of my steps' }, { workspaceMeta: meta });
+    return { tool: model.sent[0].tools.find((t) => t.name === 'compose_silo_build'), got };
+  };
+  const off = await run({}), on = await run({ tracker_views: 'on' });
+  eq([/cards/.test(JSON.stringify(off.tool)), /cards/.test(JSON.stringify(on.tool))], [false, true], 'offered');
+  eq([off, on].map((r) => (JSON.stringify(r.got).match(/"type":"cards"/g) || []).length > 0), [false, true], 'made');
 });
 
 // What the person picked on the canvas (about-lib.mjs) goes beside the question.

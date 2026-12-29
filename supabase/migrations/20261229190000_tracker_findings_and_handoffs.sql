@@ -264,8 +264,10 @@ begin
   insert into public.launch_tasks (id, company_entity_id, task_title, status, assigned_to_user_id, due_date, is_private, created_by, record_type, record_key, record_label)
   values (p_id, v_co, left(btrim(p_ask), 200), 'open', p_to, p_due, true, auth.uid(), p_type, p_key, left(nullif(btrim(coalesce(p_label, '')), ''), 160))
   on conflict (id) do nothing returning id into v_id;
-  if v_id is null and not exists (select 1 from public.launch_tasks t where t.id = p_id and t.created_by = auth.uid()) then
-    raise exception 'That was not sent. Try again.' using errcode = '40001';
+  if v_id is null and not exists (select 1 from public.launch_tasks t where t.id = p_id and t.created_by = auth.uid()
+      and t.assigned_to_user_id = p_to and t.task_title = left(btrim(p_ask), 200) and t.due_date is not distinct from p_due
+      and t.record_type = p_type and t.record_key = p_key) then
+    raise exception 'This was already sent, as you first wrote it. Change it in My items.' using errcode = '40001';
   end if;
   return p_id;
 end $$;

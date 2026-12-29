@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BUILD_TOOL, BUILD_RULE, RECORD_KEYS, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
+import { BUILD_TOOL, buildToolFor, viewsOn, BUILD_RULE, RECORD_KEYS, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 
 const SALES = 'select sum(net_sales) as net_sales from sales_by_day';
 const log = [{ result_id: 'R1', ok: true }, { result_id: 'R2', ok: false }, { result_id: 'R3', ok: true }];
@@ -246,4 +246,52 @@ test('a grid looks for replies only through a mailbox search that ran here; a ch
   assert.equal(of(undefined, [], renamed, { context })[0].blocks[0].replies.words, 'They said');
   assert.deepEqual([of({ off: true }, [], cols, { context })[0].blocks[0].replies], [undefined]);
   assert.deepEqual([of(undefined, [], cols.filter((c) => c.name !== 'Sent'), { context })].map(([x, n]) => [x.blocks[0].replies, n]), [[undefined, 1]]);
+});
+
+/* Blocks made from the tracker's own rows, where the workspace has them on. */
+const WATCH = (blocks, over = {}) => ({ title: 'Executive watch', blocks: [...blocks, { type: 'grid', source: 'C1', key: 'id', columns: [{ name: 'Subject', field: 'subject' },
+  { name: 'Amount', type: 'money', fill: 'The amount asked for' }, { name: 'Due', type: 'date', fill: 'When' }, { name: 'Kind', type: 'choice', options: ['Reply', 'Bill'], fill: 'Which' }], ...over }] });
+const VIEWED = [{ type: 'kpi', title: 'Amount stated', view: { of: 'sum', column: 'Amount', open: true, once: ['Subject', 'Amount'] } }, { type: 'bars', title: 'By kind', view: { by: 'Kind' } },
+  { type: 'cards', title: 'Needs a reply', view: { where: [{ column: 'Kind', is: ['Reply'] }] }, show: ['Due', 'Amount', 'Nope'] }];
+
+test('off, the tool is as it was: no cards, no view, and none made', () => {
+  assert.equal(viewsOn({}, null), false); assert.equal(viewsOn({ tracker_views: 'on' }, null), true);
+  assert.equal(viewsOn(null, { spec: { blocks: [{ type: 'kpi', view: { of: 'count' } }] } }), true, 'a build that has them can be changed');
+  assert.equal(buildToolFor(false), BUILD_TOOL);
+  assert.ok(!/cards|`view`/.test(JSON.stringify(BUILD_TOOL)), 'offered while off');
+  const item = buildToolFor(true).input_schema.properties.blocks.items.properties;
+  assert.ok(item.type.enum.includes('cards') && item.view && item.show && /`view`/.test(buildToolFor(true).description));
+  const leftOut = [];
+  const b = cleanBuild(WATCH(VIEWED), { appReads: [gmail], leftOut });
+  assert.deepEqual([b.spec.blocks.map((x) => x.type), leftOut.length], [['grid'], 3]);
+  assert.ok(leftOut.every((x) => !/cards/.test(x.why.replace(/^.*Needs a reply/, ''))), 'and it is not named as a choice');
+});
+
+test('on, figures, charts and cards stand on the grid\'s columns wherever the grid comes', () => {
+  const leftOut = [];
+  const b = cleanBuild(WATCH(VIEWED), { appReads: [gmail], leftOut, views: true });
+  assert.deepEqual(b.spec.blocks.map((x) => [x.type, x.id]), [['kpi', 'b1'], ['bars', 'b2'], ['cards', 'b3'], ['grid', 'b4']]);
+  assert.deepEqual(b.spec.blocks[0].view, { of: 'sum', column: 'Amount', open: true, once: ['Subject', 'Amount'] });
+  assert.deepEqual([b.spec.blocks[2].show, b.spec.blocks[0].source, leftOut], [['Due', 'Amount'], undefined, []]);
+  // A SILO statement still makes a figure beside them.
+  assert.equal(cleanBuild(WATCH([{ type: 'kpi', title: 'Sales', source: 'R1' }]), { queryLog: log, queriesRun: run, appReads: [gmail], views: true }).spec.blocks[0].source, 'R1');
+});
+
+test('one that cannot be worked out is left out with the reason', () => {
+  const why = (blocks, input) => { const leftOut = []; cleanBuild(input || WATCH(blocks), { appReads: [gmail], leftOut, views: true }); return leftOut.map((x) => x.why).join(' | '); };
+  assert.match(why([{ type: 'kpi', title: 'Total', view: { of: 'sum', column: 'Subject' } }]), /cannot be added up/);
+  assert.match(why([{ type: 'bars', title: 'By owner', view: { by: 'Owner' } }]), /no column "Owner"/);
+  assert.match(why(null, { title: 'x', blocks: [{ type: 'cards', title: 'All' }, { type: 'notes', text: 'x' }] }), /this build has none/);
+  assert.match(why([1, 2, 3, 4, 5].map((n) => ({ type: 'kpi', title: 'K' + n, view: { of: 'count' } }))), /at most 4 kpi/);
+});
+
+test('a change keeps each block\'s id and rule; a new one never takes the id of one that left', () => {
+  const made = cleanBuild(WATCH(VIEWED), { appReads: [gmail], views: true });
+  const context = cleanBuildContext({ title: made.title, mode: 'revise', spec: made.spec, rows: [] });
+  const again = cleanBuild({ title: 'Executive watch', blocks: [
+    // Renamed by its id; its rule not said again.
+    { type: 'kpi', id: 'b1', title: 'Asked for' }, { type: 'kpi', title: 'Open', view: { of: 'count', open: true } }, { type: 'cards', title: 'Needs a reply' },
+    { type: 'grid', source: 'S1', key: 'id', columns: [{ name: 'Subject', field: 'subject' }, { name: 'Total', from: 'Amount', type: 'money' }, { name: 'Due', type: 'date' }, { name: 'Kind', type: 'choice', options: ['Reply', 'Bill'] }] }] }, { context, views: true });
+  assert.deepEqual(again.spec.blocks.map((x) => [x.type, x.title, x.id]), [['kpi', 'Asked for', 'b1'], ['kpi', 'Open', 'b5'], ['cards', 'Needs a reply', 'b3'], ['grid', 'Executive watch', 'b4']]);
+  assert.deepEqual([again.spec.blocks[0].view.column, again.spec.blocks[2].show], ['Total', ['Due', 'Total']], 'under the column\'s new name');
 });

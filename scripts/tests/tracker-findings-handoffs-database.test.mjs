@@ -26,6 +26,7 @@ export const MUTS = {
   assignblind: ["  if p_to is not null and not public.silo_handoff_can_open(p_to, 'bill', p_id::text) then", '  if false then'],
   notprivate: ["p_due, true, auth.uid(), p_type", "p_due, false, auth.uid(), p_type"],
   blindupdate: ["create policy launch_tasks_active_update on public.launch_tasks for update\n  using (company_entity_id = (select public.active_company_id())\n         and (not is_private or assigned_to_user_id = (select auth.uid()) or created_by = (select auth.uid())))", 'create policy launch_tasks_active_update on public.launch_tasks for update\n  using (company_entity_id = (select public.active_company_id()))'],
+  resentchanged: ['and t.assigned_to_user_id = p_to and t.task_title = left(btrim(p_ask), 200) and ', 'and '],
   stalechange: [' or v_t.assigned_to_user_id is distinct from p_reviewed_to', ''],
   strangerchange: ['\n     and (t.created_by = v_me or t.assigned_to_user_id = v_me) for update', ' for update'],
   oldnotice: ["update public.silo_notifications n set resolved_at = now()", 'update public.silo_notifications n set resolved_at = null'],
@@ -222,6 +223,7 @@ assert.equal((await owner('select 1 from public.launch_tasks')).length, 0, 'noth
 await as(DANA);
 assert.equal(await send(1, SAM), '');
 assert.equal(await send(1, SAM), '', 'the same press twice');
+assert.match(await fails('select public.silo_handoff_send($1, $2, $3, $4, $5, $6, $7)', [T(1), SAM, 'Something else', '2027-01-01', 'bill', BILL, 'x']), /already sent/, 'a changed one is not called sent');
 assert.equal((await owner('select 1 from public.launch_tasks')).length, 1, 'is one task');
 got = await bell(SAM);
 assert.deepEqual(got, [{ kind: 'task.assigned', title: 'Dana Reyes needs you: Confirm the quantity', detail: 'Harbor Mill · INV-1 · due Jan 1', url: '/v2/today.html?canvas=beacon&item=' + T(1) }]);

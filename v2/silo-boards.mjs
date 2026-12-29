@@ -124,10 +124,12 @@ const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const SEMANTIC = { money: 'currency', number: 'number', ratio: 'number' };
 
 /** A build's figure blocks as dashboard tiles. `data` is what was just read
- *  as this person: { [source id]: { rows } | { error } }. */
-export function widgetsOf(build, data) {
+ *  as this person: { [source id]: { rows } | { error } }. `figure(block)` works
+ *  out a block made from the build's own rows, or is null where they are not
+ *  this person's to see: then the block is left out, never drawn as nothing. */
+export function widgetsOf(build, data, figure = () => null) {
   const T = window.SiloTodayTiles;
-  const blocks = build.spec.blocks.filter((b) => ['kpi', 'line', 'bars', 'table'].includes(b.type));
+  const blocks = build.spec.blocks.filter((b) => ['kpi', 'line', 'bars', 'table'].includes(b.type) && !b.view);
   const sqlOf = (b) => build.spec.sources.find((s) => s.id === b.source).sql;
   const rowsOf = (b) => (data[b.source] && data[b.source].rows) || [];
   const widget = (id, title, b, visual, config) => ({
@@ -149,8 +151,11 @@ export function widgetsOf(build, data) {
       if (read.length && read.length < cols.length) config.columns = read;
     }
     if (config.compare_field) config.compare_label = T.against(config.compare_field, config.y_field);
-    return widget('b' + i, b.title, b, T.visualType(b.type), config);
+    return widget(b.id || 'b' + (i + 1), b.title, b, T.visualType(b.type), config);
   });
+  // Made from the build's rows: named by the person, so no total is added for them.
+  const own = build.spec.blocks.flatMap((b) => { const f = b.view && ['kpi', 'line', 'bars', 'table'].includes(b.type) ? figure(b) : null; return f ? [viewWidget(b, f)] : []; });
+  out.push(...own);
   // No figure named: the totals of what is drawn lead, as they did before.
   if (!out.some((w) => w.visual_type === 'kpi')) {
     const readable = (b) => rowsOf(b).length > 0;
@@ -163,38 +168,111 @@ export function widgetsOf(build, data) {
   out.forEach((w, i) => { w.sort_order = i; w.layout = { x: 0, y: i, w: 12, h: 4 }; w.visual_config.arranged = 'lead'; });
   const at = window.SiloDashboardLayouts.arrange(out, new Map(), 'lead');
   out.forEach((w) => { w.layout = at.get(w.id); });
+  // Over the rows they come from, charts stand two abreast so the rows are near.
+  if (own.length) {
+    const big = out.filter((w) => w.visual_type !== 'kpi'), top = Math.max(0, ...out.filter((w) => w.visual_type === 'kpi').map((w) => w.layout.y + w.layout.h));
+    big.forEach((w, i) => { w.layout = { x: (i % 2) * 6, y: top + Math.floor(i / 2) * 4, w: i === big.length - 1 && i % 2 === 0 && i ? 12 : 6, h: 4 }; });
+    if (big.length === 1) big[0].layout.w = 12;
+  }
   return out;
 }
 
+/** A block made from the tracker's own rows, as a tile. Its statement is only a
+ *  name for those rows, held by the page and never sent to be read. */
+export const viewSql = (b) => 'view:' + b.id;
+function viewWidget(b, f) {
+  const semantic = { money: 'currency', percent: 'percent' }[f.format] || 'number';
+  return { id: b.id, title: b.title, report_id: b.id, visual_type: window.SiloTodayTiles.visualType(b.type), view: true, query_sql: viewSql(b), layout: {}, sort_order: 0,
+    visual_config: { y_field: f.value, field_semantics: { [f.value]: semantic }, empty_message: 'No rows',
+      ...(b.type === 'kpi' ? { aggregate: 'first' } : b.type === 'table' ? {} : { x_field: f.label, measures: [f.value], aggregate: 'none', sort: 'none', limit: 0 }) } };
+}
+
 /** Draw a build's figures in `node` with the dashboard's own tiles. Returns
- *  { show(build, data), destroy }. */
+ *  { show(build, data), rows(build), destroy }. A figure made from the build's
+ *  rows is worked out by o.figure(build, block); pressed, o.onPick(id, value). */
 export function tiles(node, o) {
-  let runtime = null, closed = false, trying = null, seq = 0, reading = null;
+  let runtime = null, closed = false, trying = null, seq = 0, reading = null, latest = null, ready = false, picked = null;
+  const views = new Map();   // block id -> { rows, note, label } as drawn
   node.classList.add('v3-board-reader');
-  const onClick = (e) => { const t = runtime && e.target.closest('.dw'); if (t) reading.click(e, t.dataset.widgetId); };
+  const isView = (id) => views.has(id);
+  /** What was pressed on a figure made from rows: the figure, or one line of it. */
+  function pressed(target, id) {
+    if (!isView(id) || !o.onPick || target.closest('[data-act], [data-sort-col], input, a')) return false;
+    if (target.closest('.dw-kpi')) { o.onPick(id, null); return true; }
+    const tr = target.closest('tbody tr');
+    if (!tr || !views.get(id).label) return false;
+    o.onPick(id, lineOf(tr));
+    return true;
+  }
+  const lineOf = (tr) => { const td = tr.querySelector('td'); return td ? (td.dataset.value !== undefined ? td.dataset.value : td.textContent) : null; };
+  const onClick = (e) => { const t = runtime && e.target.closest('.dw'); if (t && !pressed(e.target, t.dataset.widgetId)) reading.click(e, t.dataset.widgetId); };
   node.addEventListener('click', onClick);
+  node.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.dw-kpi[role="button"], tbody tr[role="button"]')) { e.preventDefault(); e.target.click(); } });
+  /** What a figure leaves out, under it, and that it can be pressed. */
+  function dress(id) {
+    const v = views.get(id), t = v && node.querySelector('.dw[data-widget-id="' + CSS.escape(id) + '"]');
+    if (!t) return;
+    t.classList.add('sv-view');
+    const old = t.querySelector('.sv-note'); if (old) old.remove();
+    if (v.note) { const p = document.createElement('p'); p.className = 'sv-note'; p.textContent = v.note; (t.querySelector('.dw-body') || t.lastElementChild).after(p); }
+    for (const n of o.onPick ? t.querySelectorAll('.dw-kpi, tbody tr') : []) { n.tabIndex = 0; n.setAttribute('role', 'button'); }
+    mark(t, id);
+  }
+  function mark(t, id) {
+    const on = !!picked && picked.id === id;
+    t.classList.toggle('is-picked', on);
+    const k = t.querySelector('.dw-kpi[role="button"]'); if (k) k.setAttribute('aria-pressed', String(on));
+    for (const r of t.querySelectorAll('tbody tr')) r.classList.toggle('is-picked', on && lineOf(r) === picked.value);
+  }
+  const ownFigure = (build) => (b) => (o.figure ? o.figure(build, b) : null);
   node.addEventListener('input', (e) => reading && reading.input(e));
   return {
     async show(build, data) {
       const mine = ++seq;
+      latest = build; ready = false;
       await parts();
       if (closed || mine !== seq) return;
       reading ||= window.SiloDashboardPage.tileReading(() => runtime, o.setStatus);
       // Just read for this build, so drawn once from there. A tile the person
       // reads again asks the database.
       const fresh = new Map(build.spec.sources.filter((s) => data[s.id] && data[s.id].rows).map((s) => [s.sql, data[s.id].rows]));
-      const held = (sql) => { const rows = fresh.get(sql); fresh.delete(sql); return rows || null; };
+      views.clear();
+      const figure = (b) => { const f = ownFigure(build)(b); if (f) views.set(b.id, f); return f; };
+      // Rows on this page are always here to draw from, so they are never asked for.
+      const held = (sql) => { const v = sql.startsWith('view:') && views.get(sql.slice(5)); if (v) return v.rows; const rows = fresh.get(sql); fresh.delete(sql); return rows || null; };
       if (runtime) runtime.destroy();
       const L = window.SiloCanvasLook, look = o.look && L ? L.create({ ...o.look, answer: true }) : null;
       const grid = document.createElement('div');
       grid.className = 'grid-stack v3-tiles';
       node.replaceChildren(grid);
-      runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, onTable: o.onTable, onPoint: o.onPoint, look });
+      runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, look, onDrawn: dress,
+        // A line made from the tracker is no record of its own.
+        onTable: o.onTable && ((w, ...rest) => (w.view ? undefined : o.onTable(w, ...rest))),
+        onPoint: (o.onPoint || o.onPick) && ((w, p) => { if (w.view) { if (o.onPick) o.onPick(w.id, p.value); } else if (o.onPoint) o.onPoint(w, p); }) });
       if (trying) runtime.setOverlay(trying);   // dates being tried outlive a refresh
-      const drawn = widgetsOf(build, data);
-      const rowsOf = (w) => { const s = build.spec.sources.find((x) => x.sql === w.query_sql); return (s && data[s.id] && data[s.id].rows) || []; };
-      await runtime.setWidgets(look ? L.compose(drawn, rowsOf) : drawn);
+      const drawn = widgetsOf(build, data, figure);
+      const rowsOf = (w) => { if (w.view) return views.get(w.id).rows; const s = build.spec.sources.find((x) => x.sql === w.query_sql); return (s && data[s.id] && data[s.id].rows) || []; };
+      // A figure of the rows is pressed on its own, so none is folded into a chart.
+      await runtime.setWidgets(look && !views.size ? L.compose(drawn, rowsOf) : drawn);
+      if (closed || mine !== seq) return;
+      ready = true;
+      // Changed while it was being drawn.
+      this.rows(latest);
     },
+    /** The build's rows changed: what is made from them is worked out again,
+     *  and only what came out different is drawn again. */
+    rows(build) {
+      latest = build;
+      if (!ready || !runtime) return;
+      for (const b of build.spec.blocks) {
+        const was = views.get(b.id), now = was && ownFigure(build)(b);
+        if (!now || JSON.stringify([was.rows, was.note]) === JSON.stringify([now.rows, now.note])) continue;
+        views.set(b.id, now);
+        void runtime.refreshWidget(b.id);
+      }
+    },
+    /** Which figure the rows below are filtered by: { id, value } or null. */
+    pick(p) { picked = p; for (const id of views.keys()) { const t = node.querySelector('.dw[data-widget-id="' + CSS.escape(id) + '"]'); if (t) mark(t, id); } },
     tile(id) {
       const w = runtime && runtime.getWidgets().find((x) => x.id === id), rows = (w && runtime.rowsFor(id)) || [];
       return w ? { widget: w, rows, semantics: runtime.semanticsFor(w, rows) } : null;
