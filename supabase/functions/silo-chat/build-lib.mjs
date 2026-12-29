@@ -10,7 +10,7 @@
 // holds.
 // Bundles _shared/silo-build-core.mjs: a merge that changes only the shared
 // file deploys nothing, so a change there touches this folder too (last:
-// 2026-12-29, builds that look for replies).
+// 2026-12-29, signatures left out of replies).
 import { REPLY_TOOL } from '../_shared/silo-reply-match.mjs';
 import {
   BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, ROWS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, cleanReplies, cleanWords, LINES, LINE_MAX, detailText, newRow, rowsFromSource, findRows, appResultRows, pick,

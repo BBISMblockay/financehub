@@ -247,7 +247,7 @@ const says = (page, words) => until(page, (w) => document.querySelector('#status
     R.test('5. how a schedule stands', async () => {});
     const runs = await suite.open(CANVAS, TABLES({ tracker_notices: 'on', silo_findings: 'on' }), opts());
     await landed(runs);
-    R.eq(await runs.evaluate(() => document.querySelector('.sf-home').innerText.split('Mill replies').length), 2, 'one line about a stop, not two');
+    R.eq(await runs.evaluate(() => /did not run|2 new/.test(document.querySelector('.sf-home').innerText)), false, 'one line about a run, not two');
     const words = await runs.evaluate((b) => { const M = window.SiloItems, t = window.SiloBuilds.runTrouble; return b.map((x) => M.runWords(x, t(x))); }, TABLES().silo_builds);
     R.has(words[0].line, '2 rows added · next tomorrow'); R.eq(words[0].word, 'Completed');
     R.eq(words[1].word, 'Stuck'); R.has(words[1].line, 'Did not finish '); R.has(words[1].why, 'Gmail needs signing in again. Last good run: '); R.has(words[1].why, '1 row added.');

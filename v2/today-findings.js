@@ -689,10 +689,11 @@
         || (sel && root.querySelector(sel + '[data-open]')) || root.querySelector('h2');
       if (again) again.focus({ preventScroll: true });
     }
+    /** Their own work, straight under what needs them. */
+    function pickUp() { return window.SiloPickup && window.SiloPickup.section(list(data.resume)); }
     /** Everything that is not asking for a decision now. */
     function quietWork(noticed) {
       return [
-        fold('resume', 'Pick up where you left off', list(data.resume).map(function (x) { return quiet('dot', x.title, x.note, button('Open', 'bcn-btn--ghost', x.open)); })),
         fold('follow', 'SILO is following up', data.list.filter(function (f) { return f.status === 'waiting'; }).map(function (f) {
           var a = f.acted || {}, c = list(f.read_back && f.read_back.changed);
           return quiet('dot', f.headline, [text(a.receipt), f.waiting_on && f.waiting_on !== 'you' ? 'Waiting on ' + f.waiting_on : '',
@@ -753,6 +754,7 @@
         var s = el('section'); s.append(el('h3', null, g.title)); g.rows.forEach(function (r) { s.append(r); }); return s;
       }).concat(notes.map(function (x) { return el('p', 'sf-quiet', x); })));
       if (inside) others.el.querySelector('header button').focus();
+      var mine = pickUp(); if (mine) out.push(mine);
       root.replaceChildren.apply(root, out);
     }
     /** A check the page runs itself, or a run that did not finish. */
@@ -801,6 +803,7 @@
       if (list(st.unread).length) n.append(el('p', 'sf-problem', 'Could not be checked: ' + list(st.unread).slice(0, 4).join(', ') + (st.unread.length > 4 ? ' and ' + (st.unread.length - 4) + ' more' : '')));
       if (data.failed) n.append(el('p', 'sf-problem', 'What SILO found could not be read just now.'));
       out.push(n);
+      var mine = pickUp(); if (mine) out.push(mine);
       var ends = when(st.expires_at);
       if (!st.live || (ends && ends - Date.now() < 2 * DAY)) {
         var k = el('section', 'sf-sec'), c = el('div', 'sf-card');

@@ -486,3 +486,29 @@ test('the old Connected apps URL still lands somewhere, carrying no logic', () =
   assert.match(STUB, /location\.replace\('\/v2\/settings-connect-ai\.html'/);
   assert.doesNotMatch(STUB, /createClient|silo_api_/, 'a stub redirect, not a second copy');
 });
+
+
+// A release-aware prompt is not a permission grant. A new consent with the
+// scope unticked is respected, and another tenant's grant is never surfaced.
+test('dashboard upgrade targets only the current user’s eligible active grant', () => {
+  const now = new Date('2026-12-29T12:00:00Z');
+  const grant = { id:'g', user_id:'u', company_entity_id:'co', app_key:'claude|claude.ai',
+    slot:0, generation:4, client_id:'c', consented_at:'2026-11-19T12:00:00Z',
+    last_used_at:'2026-12-28T12:00:00Z', expires_at:'2027-02-17T12:00:00Z',
+    scopes:['data:read','reports:read'], revoked_at:null, writes_paused_at:null };
+  const targets = (rows) => here(K.dashboardUpgradeGrants(rows,'co','u',now)).map(g => g.id);
+  assert.deepEqual(targets([grant]), ['g']);
+  assert.deepEqual(targets([{...grant, company_entity_id:'else'}]), []);
+  assert.deepEqual(targets([{...grant, user_id:'other'}]), []);
+  assert.deepEqual(targets([{...grant, scopes:['data:read','reports:write']}]), []);
+  assert.deepEqual(targets([{...grant, writes_paused_at:now.toISOString()}]), []);
+  assert.deepEqual(targets([{...grant, revoked_at:now.toISOString()}]), []);
+  assert.deepEqual(targets([{...grant, expires_at:now.toISOString()}]), []);
+  assert.deepEqual(targets([{...grant, last_used_at:'2026-11-01T12:00:00Z'}]), []);
+  const recent = {...grant,id:'new',generation:5,consented_at:'2026-12-23T12:00:00Z'};
+  assert.deepEqual(targets([grant,recent]), [], 'recent opt-out supersedes the old app slot');
+  assert.deepEqual(targets([grant,{...recent,slot:1}]), ['g'], 'a separate app slot does not suppress this one');
+  assert.match(APPS,/id="mcp-upgrade"[^>]*hidden/);
+  assert.match(APPS,/dashboardUpgradeGrants\(_upgradeGrants, _co\?\.id, _user\?\.id/);
+  assert.match(APPS,/Save dashboards in SILO/);
+});
