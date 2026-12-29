@@ -4494,6 +4494,7 @@
       question: asked, history: revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS), beacon: S.preview, artifactContext: revision && revision.context,
       buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; },
       skipSignIn: skipSignIn === true,
+      onStart: function (id) { a.requestId = id; },
       onProgress: S.preview ? function (list) {
         a.live = list;
         var host = S.ask === a && a.phase === 'reading' && S.root.querySelector('[data-live-sources]');
@@ -5277,6 +5278,11 @@
         S.ask = null;
         if (a.revisingEditor) { S.privateBuild = a.revisingEditor; go('private-build', null); }
         else go('story', null);
+        // Not sent yet: there is nothing running to end.
+        if (!a.requestId) return status('Stopped.', 'info', 3000);
+        void ASK().stop({ db: S.db, companyId: S.company && S.company.id, requestId: a.requestId }).then(function (ok) {
+          status(ok ? 'Stopped. Anything already started will still finish.' : 'Could not stop SILO. It may still finish this one.', ok ? 'info' : 'warn', 6000);
+        });
       }));
       box.appendChild(row);
       if (a.revisingEditor?.editorRoot) {
