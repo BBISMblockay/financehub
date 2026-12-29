@@ -124,6 +124,8 @@ const USER = 'test-user', MARCUS = '00000000-0000-0000-0000-0000000000bb';
 const CO = { id: '11111111-1111-1111-1111-111111111111', title: 'Acme', entity_key: 'acme' };
 const PO = 'cccccccc-0000-4000-8000-000000000001', BILL = 'bbbbbbbb-0000-4000-8000-000000000001', JE = 'dddddddd-0000-4000-8000-000000000001';
 const day = (n) => { const d = new Date(Date.now() + n * 864e5); return d.toISOString().slice(0, 10); };
+// A fixture's own date, as the page writes it.
+const monthDay = (date) => new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const ago = (h) => new Date(Date.now() - h * 36e5).toISOString();
 const PNG = 'https://cdn.example.com/tote.png';
 
@@ -274,7 +276,7 @@ const txt = (p, sel) => p.locator(sel).first().evaluate((n) => n.tagName === 'DE
     await p.locator(item('f-tote')).waitFor();
     eq(await order(p), ['tote', 'books', 'ads'], 'their department first, then what is biggest');
     const lead = await txt(p, '.sf-lead');
-    R.ok('the first one leads with what to do, what is at stake, then the fact and its days', /^Purchasing\s+New\s+Ask Harbor Mill to ship part of PO-1042 early\s+\$12,672\s+sales at risk, estimate\s+Canvas Tote sells out Jan 6, 12 days before PO-1042 lands\.\s+198 left, 9 days\s+12 days with none to sell\s+Today\s+Jan 6\s+PO-1042, Jan 18/.test(lead), lead);
+    R.ok('the first one leads with what to do, what is at stake, then the fact and its days', new RegExp(/^Purchasing\s+New\s+Ask Harbor Mill to ship part of PO-1042 early\s+\$12,672\s+sales at risk, estimate\s+Canvas Tote sells out Jan 6, 12 days before PO-1042 lands\.\s+198 left, 9 days\s+12 days with none to sell\s+Today\s+/.source + `${monthDay(TOTE.source.picture.out_on)}\\s+PO-1042, ${monthDay(TOTE.source.picture.lands_on)}`).test(lead), lead);
     eq(await p.locator('.sf-lead .sf-acts > *').allInnerTexts(), ['Review email', 'Details', 'More'], 'one press, its details, and more');
     eq(await p.locator('.sf .bcn-btn--primary').count(), 1, 'one primary press on the page');
     const row = await txt(p, item('f-ads') + ' .sf-row');

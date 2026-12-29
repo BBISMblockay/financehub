@@ -27,6 +27,8 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-read');
 
 const MUTATIONS = {
+  // A story read on the canvas is not counted as one.
+  nolabel: ['/today-ask.js', " : o.canvas ? { asked_from: 'canvas' } : {}) })", ' : {}) })'],
   // The lead waits for a press like every other story.
   noauto: ['/today-canvas.js', "    if (st.state === 'idle' && list[0] === entry && !S.autoRead) { S.autoRead = true; startRead(entry, k); }\n", ''],
   // Every story is read on its own, not just the lead.
@@ -164,6 +166,15 @@ const shot = async (page, name) => { if (process.env.TODAY_READ_SHOTS) {
     R.has(q, 'BAG-1', 'its top rows go with it');
     R.eq(asked[0].body.company_entity_id, CO.id, 'for this workspace');
     R.ok('asked as the reader, async, like any Ask', asked[0].body.async === true);
+    R.ok('Today is not the canvas: nothing says it was asked there', !('asked_from' in asked[0].body) && !('surface' in asked[0].body));
+    const onCanvas = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: ENGINE });
+    await onCanvas.click('text=SILO has a cost for 60%');
+    await until(onCanvas, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat'));
+    const fromCanvas = await engine(onCanvas);
+    R.eq(fromCanvas.length, 1, 'the same one read on the canvas');
+    R.eq(fromCanvas[0].body.asked_from, 'canvas', 'counted as a canvas question');
+    R.ok('and answered by the same prompt as before', !('surface' in fromCanvas[0].body));
+    await onCanvas.close();
     R.eq((await calls(page, 'silo_today_read_finish'))[0].p_request, asked[0].body.request_id, 'finished from the engine\'s answer to THAT request');
 
     R.test('the read is drawn in the focus: what it read, the cause, the one move', async () => {});

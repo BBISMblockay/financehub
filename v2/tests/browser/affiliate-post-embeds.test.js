@@ -98,7 +98,9 @@ const ready = () => { const el = document.getElementById('homeBody'); return !!e
     R.has(await p.textContent('#shareBody'), 'Instagram story', 'a story says what it is instead of a blank Instagram tile');
 
     // The 320px card is scaled to the tile it is in, whatever that size is.
-    const cover = () => p.$$eval('#shareBody .af-ctile-media--embed', (n) => n.map((b) => {
+    // Found and measured in one step: $$eval does it in two, and a redraw in
+    // between carries the frames off to the new tiles.
+    const cover = () => p.evaluate(() => [...document.querySelectorAll('#shareBody .af-ctile-media--embed')].map((b) => {
       const f = b.querySelector('iframe').getBoundingClientRect(); const r = b.getBoundingClientRect();
       return Math.abs(f.width - b.clientWidth) <= 1 && f.top <= r.top + 2 && f.bottom >= r.bottom - 1;
     }));

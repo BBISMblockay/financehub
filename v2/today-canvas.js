@@ -1508,9 +1508,10 @@
   function back() {
     // An answer asked over a board goes back to that board.
     var board = S.mode === 'ask' && S.ask && S.ask.board && S.board && S.ask.board === S.board.id;
-    var b = el('button', 'tc-back', '← ' + (board ? S.board.name : 'Today'));
+    var setup = !board && S.mode === 'ask' && S.ask && S.ask.setup && !!S.setup && S.setup.unfinished();
+    var b = el('button', 'tc-back', '← ' + (board ? S.board.name : setup ? 'Setup' : 'Today'));
     b.type = 'button';
-    b.addEventListener('click', function () { go(board ? 'board' : 'story', null); });
+    b.addEventListener('click', function () { if (setup) S.setup.open(); else go(board ? 'board' : 'story', null); });
     return b;
   }
   function ctx(tone, words) {
@@ -2203,7 +2204,7 @@
     var res;
     try {
       res = await ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
-        question: q, history: [], cancelled: function () { return false; } });
+        question: q, history: [], canvas: S.preview, cancelled: function () { return false; } });
     } catch (e) { res = null; }
     var fin = await S.db.rpc('silo_today_read_finish', { p_id: c.id, p_request: res && res.requestId ? res.requestId : '00000000-0000-0000-0000-000000000000' });
     if (fin.error) { st.state = 'failed'; st.error = (res && res.error) || fin.error.message; render(); return; }
@@ -3363,9 +3364,14 @@
     return S.findingsUi.pane;
   }
 
+  /** Setup still to finish leads the home, whichever home it is. */
+  function withSetup(pane) {
+    if (S.setup && pane.firstChild !== S.setup.row) pane.prepend(S.setup.row);
+    return pane;
+  }
   function focusBeaconLanding(list, pending, broke, total) {
-    if (findingsOn()) { controlCenter(); return findingsPane(list, pending); }
-    var pane = el('section', 'tc-beacon-landing');
+    if (findingsOn()) { controlCenter(); return withSetup(findingsPane(list, pending)); }
+    var pane = withSetup(el('section', 'tc-beacon-landing'));
     pane.setAttribute('aria-labelledby', 'tc-beacon-attention');
     var title = el('h2', null, 'Needs your attention');
     title.id = 'tc-beacon-attention';
@@ -3425,7 +3431,7 @@
     var boardOn = S.mode === 'board' && !!S.board;
     S.root.classList.toggle('tc-board-on', boardOn);
     // Today's own watching line belongs to Today, not under work being done.
-    S.root.classList.toggle('tc-at-work', !!S.preview && /^(ask|private-build|silo-build|native-work|review)$/.test(S.mode));
+    S.root.classList.toggle('tc-at-work', !!S.preview && /^(ask|setup|private-build|silo-build|native-work|review)$/.test(S.mode));
     if (S.preview && S.addressed !== (boardOn ? S.board : null)) { S.addressed = boardOn ? S.board : null; boardAddress(boardOn && S.board.id, boardOn && S.board.params); }
     var list = live();
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
@@ -3491,6 +3497,7 @@
     var id, node;
     if (landing) { id = 'beacon-home'; node = focusBeaconLanding(list, pending, broke, all.length); }
     else if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
+    else if (S.mode === 'setup' && S.setup) { id = 'setup'; node = S.setup.host; }
     else if (S.mode === 'ask' && S.ask) { id = 'ask:' + S.ask.at + ':' + S.ask.phase; node = focusAsk(S.ask); }
     else if (S.mode === 'kept') { id = 'kept:' + S.keptSel; node = focusKept(S.keptSel); }
     else if (S.mode === 'private-build' && S.privateBuild) { id = 'build:' + S.privateBuild.key; node = focusPrivateBuild(); }
@@ -3972,6 +3979,23 @@
     var all = (S.unsavedBuilds || []).concat(S.siloBuild && (S.unsavedBuilds || []).indexOf(S.siloBuild) < 0 ? [S.siloBuild] : []);
     return S.unsavedBuilds = all.filter(function (s) { return s.buildCtl && s.buildCtl.dirty; });
   }
+  /* ------------------------------------------------- guided setup */
+  // A new company's owner is taken to it unless they are already doing
+  // something: a press, an open answer or a half-typed question comes first.
+  function guidedSetup(user, bootMove) {
+    var input = function () { return S.root.querySelector('.tc-cmd input'); };
+    return window.SiloCanvasSetup.create({
+      db: S.db, cfg: window.__SILO_CONFIG__ || {}, uid: S.userId, email: user.email || '', status: status, back: back,
+      company: { id: S.company.id, title: S.company.title || S.company.entity_key || '' },
+      open: function (arrived) { if (S.mode !== 'setup') go('setup', null, arrived); },
+      showing: function () { return S.mode === 'setup'; },
+      home: function () { go('story', null, true); },
+      latest: isLatest,
+      busy: function () { return S.moves !== bootMove || S.mode !== 'story' || !!S.cur || !!input()?.value; },
+      focusAsk: function () { input()?.focus(); },
+      openBoard: function (id) { openBoard(id); },
+    });
+  }
   function openSiloBuild(model) {
     unsavedBuilds();
     S.siloBuild = { key: model.id || (window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : String(Date.now())), build: model };
@@ -4306,6 +4330,7 @@
     // the board. Anything it does not know exactly goes to SILO as before.
     var over = S.mode === 'board' && S.board ? S.board.work : S.mode === 'silo-build' && S.siloBuild ? S.siloBuild.work : null;
     if (over && over.command(q)) return;
+    if (S.setup && S.setup.command(q)) return;
     // "What can you do" on an open record lists that record's reviewable
     // actions in place. Anywhere else SILO answers it (it carries the person's
     // skills list) and the full list by area opens from that answer.
@@ -4378,6 +4403,7 @@
       saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
     a.sent = asked;
     a.board = S.mode === 'board' && S.board ? S.board.id : S.mode === 'ask' && S.ask ? S.ask.board : null;
+    a.setup = S.mode === 'setup' || (S.mode === 'ask' && !!S.ask && S.ask.setup === true);
     a.buildRevision = revision && revision.build ? revision.build : null;
     if (a.buildRevision) revision = null;
     a.artifactRevision = revision || null;
@@ -4415,6 +4441,7 @@
   function onScreen() {
     var name = function (k) { var r = S.areas.filter(function (x) { return x.area_key === k; })[0]; return r ? (r.label || k) : k; };
     if (S.mode === 'board' && S.board) return window.SiloBoards.describe(S.board.ctl.context());
+    if (S.mode === 'setup' && S.setup) return S.setup.describe();
     var out = [];
     // The open story goes first: the whole block is capped, and what the
     // person is looking at must never be the part that is cut.
@@ -6309,6 +6336,7 @@
     S.nativeWork = null;
     S.found = S.control = S.moreUi = S.asked = S.mapUi = S.libraryUi = null;
     S.findingsUi = null;
+    S.setup = null;
     closeStoryRecord();
     void S.paymentWork?.root?.beaconDispose?.();
     S.paymentWork = null;
@@ -6321,9 +6349,10 @@
     S.preview = opts.beaconPreview === true
       && typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
     S.firstName = S.preview ? String(opts.profileName || '').trim().split(/\s+/)[0].slice(0, 32) : '';
+    var user = null;
     try {
       var u = await S.db.auth.getUser();
-      var user = u && u.data && u.data.user;
+      user = u && u.data && u.data.user;
       S.userId = user ? user.id : null;
       var m = user && user.user_metadata || {};
       if (S.preview && !S.firstName) S.firstName = String(m.given_name || m.full_name || m.name || '').trim().split(/\s+/)[0].slice(0, 32);
@@ -6348,6 +6377,10 @@
       var carried = new URLSearchParams();
       asked.forEach(function (v, k) { if (k.indexOf('f.') === 0) carried.set(k, v); });
       openBoard(asked.get('board'), carried);
+    }
+    if (S.preview && S.userId && window.SiloCanvasSetup) {
+      S.setup = guidedSetup(user, bootMove);
+      void S.setup.start();
     }
     try {
       await loadAll();

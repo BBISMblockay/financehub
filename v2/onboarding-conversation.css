@@ -1,0 +1,58 @@
+/* The guided setup conversation's own layout, shared by /v2/onboarding.html and
+   the canvas. The bubbles are silo-conversation.css. Tokens only. */
+/* The conversation on the left, the real control for the step it is on
+   on the right. The chat itself is silo-conversation.css (Ask SILO's
+   bubbles).
+   Tokens only -- no new CSS variables, 4px corners, Beacon spacing. */
+.onb-wrap { flex: 1; min-height: 0; display: grid;
+            grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
+            gap: 14px; align-items: stretch; padding: 12px 18px 18px; }
+/* Stacked, the chat stops being the thing that scrolls and the page is,
+   which is the right behaviour on a phone. */
+@media (max-width: 1040px) {
+  .onb-wrap { grid-template-columns: 1fr; align-items: start; flex: 0 0 auto; min-height: 0; }
+  .onb-wrap .ac-card { flex: 0 0 auto; }
+  .onb-wrap .ac-log { max-height: none; }
+}
+/* The controls sit IN the conversation, under the message that asks for
+   them, aligned with the bubble above (26px avatar + 10px gap). They are
+   not a bubble: a form inside a speech bubble reads as something SILO
+   said, rather than something you do. */
+.onb-inline { margin: -4px 0 0 36px; max-width: 560px; }
+.onb-inline:empty { display: none; }
+@media (max-width: 1040px) { .onb-inline { margin-left: 0; max-width: none; } }
+
+.onb-side { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; }
+.onb-side > .bcn-card { flex: 0 0 auto; }
+
+/* One row per step: a mark, then the label with its evidence underneath.
+   The evidence is a whole sentence often enough that a right-aligned
+   column tore it into three ragged lines and let it run under the label
+   beside it. Stacked, it stays one readable line and truncates. */
+.onb-sum { display: grid; gap: 10px; }
+.onb-sum-row { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; align-items: start; }
+.onb-sum-mark { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--bcn-ink-3); line-height: 1.5; }
+.onb-sum-mark--done { color: var(--bcn-pos); }
+.onb-sum-label { font-size: 13px; font-weight: 600; color: var(--bcn-ink); line-height: 1.4; }
+.onb-sum-text { font-family: 'IBM Plex Mono', monospace; font-size: 11px; color: var(--bcn-ink-3);
+                line-height: 1.5; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2;
+                -webkit-box-orient: vertical; overflow: hidden; }
+
+.onb-field { display: grid; gap: 5px; margin-bottom: 10px; }
+.onb-field > span { font-size: 12px; font-weight: 600; color: var(--bcn-ink-2); }
+.onb-hint { font-size: 12px; line-height: 1.5; color: var(--bcn-ink-3); }
+.onb-facts { display: grid; gap: 6px; margin-bottom: 12px; }
+.onb-fact { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.onb-fact span:last-child { font-family: 'IBM Plex Mono', monospace; font-size: 12px;
+                            color: var(--bcn-ink-2); text-align: right; }
+.onb-store { border: 1px solid var(--bcn-border); border-radius: 4px; padding: 10px 12px;
+             margin-bottom: 8px; }
+.onb-store-name { font-family: 'IBM Plex Mono', monospace; font-size: 12px; color: var(--bcn-ink);
+                  margin-bottom: 6px; word-break: break-all; }
+.onb-store-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.onb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.onb-link { font-family: 'IBM Plex Mono', monospace; font-size: 12px; word-break: break-all; }
+.onb-wrap[hidden], .onb-wrap [hidden] { display: none; }
+.onb-wrap .ac-log:focus { outline: none; }
+.onb-side .bcn-card-header { justify-content: space-between; }
+.onb-wrap .ac-msg { scroll-margin-top: 12px; }

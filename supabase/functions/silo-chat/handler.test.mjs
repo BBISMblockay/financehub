@@ -2697,6 +2697,22 @@ await test('a delivered answer is charged once, with measured usage, and says so
   eq(json.ai_credit, { status: 'charged', charged_micros: 1234 }, 'per-answer charge in the response');
 });
 
+await test('a question is counted on the line of the place it was asked, once, whatever it needed', async () => {
+  for (const [name, extra, line] of [
+    ['Ask SILO', {}, 'ask_silo'],
+    ['the canvas', { surface: 'beacon' }, 'silo_canvas'],
+    ['a story read on the canvas', { asked_from: 'canvas' }, 'silo_canvas'],
+    ['Affiliate Studio', { workflow: 'affiliate_studio' }, 'affiliate_research'],
+    ['a made-up place', { asked_from: 'free', feature: 'on_deck' }, 'ask_silo'],
+  ]) {
+    const credit = creditDb();
+    installModel([toolRound(1), say('Sales were $10.')]);
+    await askMetered({ ...BASIC, ...extra }, credit, { rpcResults: [{ total: 10 }] });
+    eq(creditCalls(credit, 'ai_credit_open').map((c) => c.args.p_feature), [line], name);
+    eq(creditCalls(credit, 'ai_credit_settle').length, 1, name + ' settled once');
+  }
+});
+
 await test('no credit refuses with 402 and never calls the model', async () => {
   const credit = creditDb({ open: { ok: false, mode: 'enforce', reason: 'insufficient_credit' } });
   const model = installModel([]);
