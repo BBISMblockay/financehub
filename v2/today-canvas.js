@@ -3368,7 +3368,25 @@
       if (!there) opening.back();
       else if (opening.q.length) submitCanvasQuestion(opening.said());
     };
-    void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).catch(function () { return null; }).then(function (m) {
+    // The copy already on screen can be typed in while it is read again: that
+    // is saved first and read after, so what comes up is what was typed.
+    var typedIn = async function () {
+      var c = S.siloBuild && S.siloBuild.buildCtl, at = document.activeElement;
+      if (!c || !c.root.isConnected || c.build.id !== id) return false;
+      if (at && c.root.contains(at) && at.blur) at.blur();
+      if (!c.saving) return false;
+      await c.settle();
+      return true;
+    };
+    var fetched = async function () {
+      for (var tries = 0; ; tries++) {
+        var m = await window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id);
+        if (!latest() || !m || tries > 4 || !await typedIn()) return m;
+      }
+    };
+    void fetched().catch(function () { return null; }).then(function (m) {
+      var kept = m && latest() && unsavedBuilds().filter(function (s) { return s.buildCtl.build.id === id; })[0];
+      if (kept) { resumeBuild(kept); typed(true); return; }
       if (!latest() || !m) { if (latest()) status('That build could not be opened.', 'error'); typed(false); return; }
       openSiloBuild(m);
       // It is drawn a moment after it is opened, and takes a line only then.

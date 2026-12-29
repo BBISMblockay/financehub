@@ -48,6 +48,8 @@ const MUTATIONS = {
   replyurl: ['/silo-builds.mjs', "if (by && canEdit && grid.replies && grid.replies.link === c.name) {", "if (0) {"],
   // The email SILO linked can be opened and never changed.
   replyfixed: ['/silo-builds.mjs', "cell.replaceWith(field); field.focus();", ""],
+  // Opened again while typed in: the row as it was before comes up.
+  reopenold: ['/today-canvas.js', "|| !await typedIn()) return m;", "|| 1) return m;"],
   // A renamed column is no longer the one replies go in.
   replyrename: ['/silo-builds.mjs', "keepReplies(g, was.name, col.name)", "keepReplies(g)"],
   // A mailbox that could not be searched reads as checked.
@@ -1389,6 +1391,29 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
       R.eq(await field.inputValue(), mine);
     }
     await tk.close();
+
+    R.test('typing in the build on screen while it is opened again: what was typed is what comes up', async () => {});
+    for (const fails of [false, true]) {
+      tk = await openLate(LATE({ spec: { ...LATE().spec, blocks: [{ ...LATE().spec.blocks[0], columns: [...LATE().spec.blocks[0].columns, { name: 'Note', type: 'text' }] }] } }), ANSWERED);
+      await tk.getByRole('button', { name: 'Workflows', exact: true }).click(); await tk.getByRole('button', { name: 'Boards', exact: true }).click();
+      await tk.getByRole('button', { name: 'Late orders', exact: true }).first().waitFor();
+      await tk.evaluate(() => {
+        document.querySelector('[data-silo-build]').setAttribute('data-was-open', '');
+        // The reopening read is answered with the row as it was when asked, late.
+const load = window.SiloBuilds.load; let held = false;
+        window.SiloBuilds = { ...window.SiloBuilds, load: async (...x) => { const was = await load(...x); if (!held) { held = true; await new Promise((ok) => { window.__LET__ = ok; }); } return was; } };
+      });
+      if (fails) await offline(tk);
+      await tk.getByRole('button', { name: 'Late orders', exact: true }).first().click();
+      const note = tk.locator('[data-row="PO-7"] [aria-label="Note"]');
+      await until(tk, () => !!window.__LET__);
+      await note.fill('call Mia');
+      await tk.evaluate(() => window.__LET__());
+      if (!fails) await until(tk, () => !document.querySelector('[data-was-open]') && !!document.querySelector('[data-build-run]:not(:disabled)'));
+      else await tk.waitForTimeout(1500);
+      R.eq([await note.inputValue(), (await stored(tk)).rows[0].Note || ''], ['call Mia', fails ? '' : 'call Mia'], fails ? 'one that could not be saved stays on screen' : undefined);
+      await tk.close();
+    }
 
     R.test('an order sent again loses the answer to the earlier email as soon as it is read, for whoever opens it', async () => {});
     const HAD = { 'Vendor said': 'PO-7 arrives Jan 2', 'New date': '2027-01-02' };
