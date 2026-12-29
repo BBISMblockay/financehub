@@ -111,6 +111,9 @@ test('a signature with nothing marking it is left out when it is the sender\'s o
   await go({ columns: cols, rows: due(1, { From: 'Jo Reed <jo@shop.co>', _full: 'Send the list by Friday.\nJo Reed\n555 010 9999 (cell)\njo@shop.co' }) }, w);
   const said = JSON.stringify(w.asked[0].messages);
   assert.ok(said.includes('Send the list by Friday.') && !said.includes('555 010 9999'));
+  const link = world();
+  await go({ columns: cols, rows: due(1, { From: 'jo@shop.co', _full: 'Confirm it here.\nhttps://vendor.example/confirm/1042\n\njo@shop.co' }) }, link);
+  assert.ok(JSON.stringify(link.asked[0].messages).includes('confirm/1042'), 'a link the message asks about reaches SILO');
 });
 
 test('a source\'s own fields called row and text never stand in for the row\'s number or its words', async () => {

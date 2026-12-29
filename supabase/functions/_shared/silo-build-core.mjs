@@ -369,33 +369,45 @@ export function readableText(raw) {
 
 const SIGN_OFF = /^(?:best|thanks|thank you|many thanks|thanks again|regards|(?:kind|best|warm) regards|sincerely|cheers|sent from my .{1,40}|get outlook for .{1,20})[,.!]*$/i;
 const ADDRESS = /[^\s<>()\[\]:;,"']+@[^\s<>()\[\]:;,"']+\.[a-z]{2,}/i;
-/** The addresses a row's own source gave as a value: "a@b.co" or "Name <a@b.co>",
- *  never one found inside longer text, which may be anyone's. */
-export function rowAddresses(row, columns) {
-  const out = (columns || []).filter((c) => c.field && typeof row?.[c.name] === 'string').map((c) => row[c.name].trim())
-    .map((v) => /^(?:"?[^<>"@]{0,80}"?\s*<([^\s<>]+)>|([^\s<>]+))$/.exec(v)).map((m) => m && (m[1] || m[2])).filter((a) => a && ADDRESS.exec(a)?.[0] === a);
-  return [...new Set(out.map((a) => a.toLowerCase()))];
+const isAddress = (v) => ADDRESS.exec(v)?.[0] === v;
+/** Who sent a row, as { address, name }: a source column whose own path says it
+ *  is the sender's (whatever the person calls the column) and whose whole value
+ *  is "a@b.co" or "Name <a@b.co>". null when the source does not say. */
+export function rowSender(row, columns) {
+  for (const c of columns || []) {
+    if (!c.field || typeof row?.[c.name] !== 'string' || !c.field.split('.').slice(-2).some((p) => /^(?:from|sender|author)(?:_?(?:e?mail|address))?$/i.test(p))) continue;
+    const m = /^(?:"?([^<>"@]{0,80}?)"?\s*<([^\s<>]+)>|([^\s<>]+))$/.exec(row[c.name].trim()), address = m && (m[2] || m[3]);
+    if (address && isAddress(address)) return { address: address.toLowerCase(), name: (m[1] || '').trim() };
+  }
+  return null;
 }
 
 const PHONE = /^(?:[a-z]{1,10}[.:]?\s*)?\+?\(?\d[\d\s().-]{6,}\d(?:\s*(?:x|ext\.?)\s*\d+)?(?:\s*\(?[a-z]{1,10}\)?)?$/i;
 const LINK = /^(?:https?:\/\/|www\.)\S+$/i;
-/** Where an unmarked signature starts: the message's last lines, when they are
- *  only contact details and hold an address of the row itself, with the name
- *  above them. Someone else's details are part of what the message says. */
-function contactStart(lines, end, addresses) {
+const letters = (v) => String(v).toLowerCase().replace(/[^\p{L}]+/gu, '');
+/** Where an unmarked signature starts, or -1. It is the message's last
+ *  paragraph's last lines, only contact details, with the sender's address
+ *  among them. Under the sender's own whole name all of them fold; with no such
+ *  name, only from the address down. Kept words cost a line, lost ones a task. */
+function contactStart(lines, end, sender) {
   const at = (i) => (lines[i] || '').trim();
-  const bare = (l) => l.replace(/^(?:e-?mail|e|m)[.:]\s*/i, '').replace(/^<|>$/g, '').replace(/\s*<mailto:[^>]*>$/i, '');
-  const contact = (l) => ADDRESS.exec(bare(l))?.[0] === bare(l) || PHONE.test(l) || LINK.test(l);
-  let i = end - 1, own = false;
-  while (i >= 0 && !at(i)) i--;
-  let start = -1;
-  for (; i >= 0 && (contact(at(i)) || !at(i)); i--) if (at(i)) { start = i; own = own || addresses.includes(bare(at(i)).toLowerCase()); }
-  if (!own) return -1;
-  // The sender's name, or one title under it: words all capitalised, and the
-  // name one the address carries, so a short request above is never folded.
-  const titled = (l) => l.length <= 60 && l.split(/\s+/).length <= 5 && l.split(/\s+/).every((w) => /^(?:\p{Lu}[\p{L}.'’-]*,?|of|and|the|for|&|[|·-])$/u.test(w)) && !/,$/.test(l);
-  const named = (l) => titled(l) && l.toLowerCase().split(/[^\p{L}]+/u).some((w) => w.length > 1 && addresses.some((a) => a.split('@')[0].includes(w)));
-  if (named(at(start - 1))) start -= 1; else if (titled(at(start - 1)) && named(at(start - 2))) start -= 2;
+  const bare = (l) => l.replace(/\s*<mailto:[^>]*>$/i, '').replace(/^(?:e-?mail|e|m)[.:]\s*/i, '').replace(/^<|>$/g, '');
+  let last = end - 1, own = -1;
+  while (last >= 0 && !at(last)) last--;
+  let top = last + 1;
+  for (let i = last; i >= 0; i--) {
+    const l = at(i), address = bare(l);
+    if (isAddress(address)) { if (address.toLowerCase() !== sender.address) return -1; own = i; }
+    else if (!PHONE.test(l) && !LINK.test(l)) break;
+    top = i;
+  }
+  if (own < 0) return -1;
+  // The name the source gives, or the one the address spells: jo.reed, jreed.
+  const local = letters(sender.address.split('@')[0]);
+  const named = (l) => !!letters(l) && l.length <= 60 && !/[.:;?!\d]$/.test(l) && ((sender.name && letters(l) === letters(sender.name)) ||
+    letters(l) === local || (l.split(/\s+/).length > 1 && letters(l)[0] + letters(l.split(/\s+/).pop()) === local));
+  const title = (l) => l.length <= 60 && l.split(/\s+/).length <= 5 && l.split(/\s+/).every((w) => /^(?:\p{Lu}[\p{L}.'’-]*,?|of|and|the|for|&|[|·-])$/u.test(w));
+  const start = named(at(top - 1)) ? top - 1 : title(at(top - 1)) && named(at(top - 2)) ? top - 2 : own;
   // Details a line leads into ("Send it to:") are what the message says.
   let above = start - 1;
   while (above >= 0 && !at(above)) above--;
@@ -403,9 +415,9 @@ function contactStart(lines, end, addresses) {
 }
 
 /** A message in three parts: what it says, its signature, and earlier replies.
- *  `addresses` are the row's own, for a signature with nothing marking it.
+ *  `sender` is the row's (rowSender), for a signature with nothing marking it.
  *  Nothing is dropped: with no words above a fold, the whole stays as it is. */
-export function splitMessage(raw, addresses = []) {
+export function splitMessage(raw, sender = null) {
   const lines = String(raw || '').split('\n');
   let end = lines.length;
   for (let i = 0; i < lines.length; i++) {
@@ -418,7 +430,7 @@ export function splitMessage(raw, addresses = []) {
   const said = lines.slice(0, end).map((l, i) => (l.trim() ? i : -1)).filter((i) => i >= 0);
   for (const i of said) if (/^--\s*$/.test(lines[i]) && i > said[0]) { sign = i; break; }
   if (sign === end) for (const i of said.slice(-10)) if (SIGN_OFF.test(lines[i].trim()) && i > said[0]) { sign = i; break; }
-  if (sign === end && addresses.length) { const i = contactStart(lines, end, addresses); if (i > 0) sign = i; }
+  if (sign === end && sender) { const i = contactStart(lines, end, sender); if (i > 0) sign = i; }
   const part = (a, b) => lines.slice(a, b).join('\n').trim();
   return { body: part(0, sign), signature: part(sign, end), earlier: part(end, lines.length) };
 }

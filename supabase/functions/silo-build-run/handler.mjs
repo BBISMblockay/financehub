@@ -18,6 +18,9 @@
 //     cells. That never holds the rows back: without it they are stored as
 //     they came and wait for the next run.
 // Nothing here writes a business record or sends anything.
+// Bundles _shared/silo-build-core.mjs and silo-build-fill.mjs: a merge that changes only the shared
+// file deploys nothing, so a change there touches this folder too (last:
+// 2026-12-29, signatures with nothing marking them).
 import { mergeRows, rowsFromSource, appResultRows, requireRowArray, needsFill, applyFill } from '../_shared/silo-build-core.mjs';
 import { fillRows, fillWords } from '../_shared/silo-build-fill.mjs';
 import { readVisibleConnection, Refusal } from '../silo-action-run/handler.mjs';

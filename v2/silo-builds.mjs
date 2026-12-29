@@ -762,7 +762,7 @@ function drawSide(row, grid, ctl) {
   if (dl.children.length) box.appendChild(dl);
   const read = ctl.reading(row);
   if (row._full) {
-    const m = C.splitMessage(row._full, C.rowAddresses(row, grid.columns));
+    const m = C.splitMessage(row._full, C.rowSender(row, grid.columns));
     const body = el('div', 'sb-side-text', m.body); body.setAttribute('data-row-full', ''); box.appendChild(body);
     for (const [k, label] of [['signature', 'Signature'], ['earlier', 'Earlier replies']]) if (m[k]) {
       const d = el('details'); d.setAttribute('data-row-' + k, ''); d.append(el('summary', null, label), el('div', 'sb-side-text', m[k])); box.appendChild(d);

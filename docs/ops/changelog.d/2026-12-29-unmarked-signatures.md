@@ -1,5 +1,9 @@
 ## 2026-12-29: Signatures with nothing marking them
 
-A signature with no "--" or "Thanks" above it is now folded in a tracker's row and left out of what SILO reads to fill a column. It has to be the last lines of the message, only contact details, and hold an address the row's own source gives as a value (its From column). The name above goes with it when the address carries that name.
+A signature with no "--" or "Thanks" above it is now folded in a tracker's row and left out of what SILO reads to fill a column. It has to be the message's last lines, only contact details, holding the address of the row's sender. The sender is a source column whose own path says so (`from`, `sender`, `author`), whatever the column is called.
 
-Someone else's contact details, details after a line ending in ":" and an address inside a sentence stay in the message. A message whose row has no address column folds as before. `splitMessage` and `rowAddresses` in `silo-build-core.mjs`.
+- Under the sender's whole name (the one the source gives, or the one the address spells) all of the lines fold. With no such name only the address line and what follows it do.
+- Someone else's address among the lines, or a line above ending in ":", leaves the message whole. A link or a number a request points at stays.
+- A row whose source names no sender folds as before.
+
+`rowSender` and `splitMessage` in `silo-build-core.mjs`.
