@@ -137,7 +137,7 @@ const MUTATIONS = {
   // A build's rows are words only.
   buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look,', 'setStatus: say, onPoint: o.onPoint, look: o.look,'],
   // The rows of a list SILO made are words only.
-  listplain: ['/silo-builds.mjs', 'if (table) void onRows(', 'if (false) void onRows('],
+  listplain: ['/silo-builds.mjs', "if (g && g.source && node) void onRows({ id: 'grid', title: g.title || '' }, gridRows(g), node, null);", ''],
   // The list is not read again after a change.
   liststale: ['/silo-builds.mjs', '{ ...f, refresh: () => void run() }', 'f'],
   // The id that says which record a row is stays behind.

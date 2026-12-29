@@ -421,7 +421,8 @@ export function whatChanged(base, made, names = new Map(), edited = {}, undone =
   const plus = b.filter((x) => !a.some((y) => like(x, y))), minus = a.filter((x) => !b.some((y) => like(x, y)));
   for (const x of b) {
     const y = a.find((n) => n.type === x.type && n.id && n.id === x.id);
-    if (!y) continue;
+    // What this page does not know it does not read, only carries.
+    if (!y || newer(x)) continue;
     if (label(y) !== label(x)) said.push(label(y) + ' is now ' + label(x));
     // A column's new name in a rule is not a change to what it counts.
     const rule = (n) => JSON.stringify(sorted({ view: n.view || null, show: n.show || null }));
@@ -1085,8 +1086,8 @@ export function mount(host, build, o) {
     st.refilter = setTimeout(() => {
       if (!root.isConnected) return;
       const at = document.activeElement;
-      if (root.matches(':active') || (at && root.contains(at) && at.closest('tr[data-row]'))) { refilter(); return; }
-      draw();
+      if (root.matches(':active') || (at && root.contains(at) && at.matches('input, select, textarea') && at.closest('[data-build-grid]'))) { refilter(); return; }
+      drawRows();
     }, 200);
   }
   /** Whether the rows are here for this reader: someone else's are not shared. */
@@ -1095,7 +1096,7 @@ export function mount(host, build, o) {
   const ctl = {
     pick(id, value = null) {
       st.pick = id === null || (st.pick && st.pick.id === id && st.pick.value === value) ? null : { id, value };
-      draw();
+      drawRows();
     },
     setCell(key, name, v) {
       const g = grid(), row = (st.build.rows || []).find((x) => String(x._key) === String(key)); if (!row || row[name] === v) return;
@@ -1686,7 +1687,26 @@ export function mount(host, build, o) {
     return true;
   }
 
+  /** The rows and cards alone, for a changed filter: what is being typed
+   *  anywhere else in the build is not touched. */
+  function drawRows() {
+    clearTimeout(st.refilter);
+    const was = root.querySelector('[data-build-grid]'); if (!was) { draw(); return; }
+    const filter = filterNow(), at = document.createDocumentFragment();
+    if (figures) figures.tiles.pick(st.pick);
+    drawGrid(at, st.build, ctl, mine(), st.readError, st.editing, st.open, filter);
+    was.replaceWith(at);
+    freshCards(); wireGrid();
+  }
+  /** What the page hangs on the table once it is drawn. */
+  function wireGrid() {
+    const g = grid(), node = root.querySelector('[data-build-grid]');
+    if (o.onGrid && g) o.onGrid({ id: 'grid', title: g.title || st.build.title, byPlace: pairedByPlace(st.build) }, st.build.rows || [], g.columns, node);
+    if (g && g.source && node) void onRows({ id: 'grid', title: g.title || '' }, gridRows(g), node, null);
+  }
+
   function draw() {
+    clearTimeout(st.refilter);
     root.textContent = '';
     headEl = el('header', 'sb-head');
     root.appendChild(headEl);
@@ -1719,9 +1739,7 @@ export function mount(host, build, o) {
       else if (b.type === 'notes') drawNotes(body, b, bi, ctl, canEdit);
       else if (b.type === 'what_if') drawWhatIf(body, b, bi, ctl);
     });
-    const g = grid(), table = g && g.source && body.querySelector('[data-build-grid]');
-    if (o.onGrid && g) o.onGrid({ id: 'grid', title: g.title || st.build.title, byPlace: pairedByPlace(st.build) }, st.build.rows || [], g.columns, body.querySelector('[data-build-grid]'));
-    if (table) void onRows({ id: 'grid', title: g.title || '' }, gridRows(g), table, null);
+    wireGrid();
     const next = st.build.spec.next || [];
     const form = el('form', 'sb-revise');
     form.setAttribute('data-build-revise', '');

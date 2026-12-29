@@ -48,6 +48,10 @@ const MUTATIONS = {
   // A row moved out of what is picked stays in the table, picked or typed.
   leftbehind: ['/silo-builds.mjs', 'typedNow(pick && (moved || ', 'typedNow(pick && ('],
   leftbehindtyped: ['/silo-builds.mjs', 'if (moved && !pick) refilter();', ''],
+  // Filtering the rows again wipes what is being typed elsewhere.
+  wipesdraft: ['/silo-builds.mjs', 'refilter(); return; }\n      drawRows();', 'refilter(); return; }\n      draw();'],
+  // A change by SILO reads into a block this page does not know.
+  opensnewer: ['/silo-builds.mjs', 'if (!y || newer(x)) continue;', 'if (!y) continue;'],
   // A column renamed takes out a block this page does not know.
   losesnewer: ['/silo-builds.mjs', 'if (!b.view || newer(b)) return [b];', 'if (!b.view) return [b];'],
   // A keyboard cannot press a figure.
@@ -175,7 +179,13 @@ async function page0(suite) {
     await page.evaluate(() => document.activeElement.blur());
     await until(page, () => document.querySelectorAll('[data-build-grid] tbody tr[data-row]').length === 1).catch(() => {});
     R.eq([await subjects(page), (await text(page, '[data-build-grid] .sb-grid-head')).includes('1 of 7 rows')], [['m1'], true], 'once they leave');
+    await page.click('[data-build-filter]'); await page.click('.dw[data-widget-id="b4"] .dw-kpi');
+    await page.fill('[data-row="m1"] [aria-label="Due"]', day(40)); await page.click('[data-build-revise] input'); await page.keyboard.type('add an owner');
+    await until(page, () => document.querySelectorAll('[data-build-grid] tbody tr[data-row]').length === 0).catch(() => {});
+    R.eq([await subjects(page), await page.inputValue('[data-build-revise] input'), await page.evaluate(() => !!document.activeElement.closest('[data-build-revise]'))], [[], 'add an owner', true], 'and what is typed elsewhere meanwhile stays');
     await page.click('[data-build-filter]');
+    R.eq(await page.inputValue('[data-build-revise] input'), 'add an owner', 'also when the filter is let go');
+    await page.fill('[data-row="m1"] [aria-label="Due"]', day(2)); await page.keyboard.press('Tab');
     await page.fill('[data-row="m4"] [aria-label="Due"]', day(5)); await page.keyboard.press('Tab');
     await page.locator('.dw[data-widget-id="b5"]').evaluate((n) => n.scrollIntoView({ block: 'center' })); await page.waitForTimeout(300);
     const bar = await page.evaluate(() => { const node = document.querySelector('.dw[data-widget-id="b5"] canvas').closest('[_echarts_instance_]'), chart = window.echarts.getInstanceByDom(node), op = chart.getOption(), flat = op.yAxis[0].type === 'category', n = (flat ? op.yAxis : op.xAxis)[0].data.indexOf('Info'), p = chart.convertToPixel('grid', flat ? [0.5, n] : [n, 0.5]), r = node.getBoundingClientRect(); return { x: r.x + p[0], y: r.y + p[1] }; });
@@ -227,6 +237,10 @@ async function page0(suite) {
     await n.fill('.sb-col-menu input.bcn-field >> nth=0', 'Total');
     await n.locator('.sb-col-menu button', { hasText: /^(Apply|Done|Save)$/ }).first().click();
     R.eq(await n.locator('[data-build-newer]').count(), 1, 'through a column renamed');
+    const through = await n.evaluate(([base]) => { const B = window.SiloBuilds, was = B.normalise(base), g = was.spec.blocks.find((b) => b.type === 'grid');
+      const made = { title: was.title, spec: { ...was.spec, blocks: [{ ...g, columns: g.columns.map((c) => (c.name === 'Amount' ? { ...c, name: 'Total', from: 'Amount' } : c)) }] }, rows: [] };
+      const out = B.applyRevision(was, made, 'revise'); return JSON.stringify(out.spec.blocks.find((b) => b.id === 'b9')); }, [BUILD([VIEWS[0], { type: 'brief', id: 'b9', title: 'Brief', view: { where: { kind: 'expression', expr: 'Total > 0' } } }])]);
+    R.eq(through, JSON.stringify({ type: 'brief', id: 'b9', title: 'Brief', view: { where: { kind: 'expression', expr: 'Total > 0' } } }), 'and one renamed by SILO, whatever is in it');
     await n.click('[data-build-save]');
     await until(n, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'), null, 12000).catch(() => {});
     const saved = await n.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'silo_builds' && q._op === 'update').map((q) => JSON.stringify(q)).pop() || '');
