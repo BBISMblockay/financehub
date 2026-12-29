@@ -66,6 +66,8 @@ const MUTATIONS = {
   shownascurrent: ['/ask-about.mjs', 'as_shown: true', 'as_shown: false'],
   // The turn after one about a build no longer says it was private.
   forgetsprivate: ['/today-canvas.js', 'if (a.private) reply.private = true;', ''],
+  // A figure of the tracker's rows goes as if it could not be read.
+  figureslost: ['/ask-about.mjs', "      if (x.view && ['kpi'", "      if (false && ['kpi'"],
   // A price is added up.
   addsrates: ['/ask-about.mjs', 'T.additive(c) && ', ''],
 };
@@ -247,6 +249,25 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     R.eq(whole.what + ' ' + whole.blocks[0].rows.length + ' ' + whole.blocks[0].total_rows, 'whole 2 2', '4. nothing picked: the whole build');
     R.ok('without every email in full', !/approve invoice/.test(JSON.stringify(whole)));
     await b.close();
+
+    R.test('a build from before its blocks had ids; and figures made from its rows, which go once', async () => {});
+    const old = TRACKER(); old.spec.sources.push({ id: 'R1', kind: 'sql', sql: LATE.query_sql }); old.spec.blocks.unshift({ type: 'bars', title: 'Units by vendor', source: 'R1', label: 'vendor', value: 'units' },
+      { type: 'kpi', title: 'New units', view: { of: 'sum', column: 'Units', where: [{ column: 'Status', is: ['New'] }] } }, { type: 'cards', title: 'New ones', view: { where: [{ column: 'Status', is: ['New'] }] }, show: ['Units'] });
+    const fig = await suite.open(CANVAS, { ...TABLES(), silo_builds: [old] }, opts());
+    await ask(fig, 'open vendor emails tracker'); await until(fig, () => !!document.querySelector('[data-build-figures] canvas') && document.querySelectorAll('[data-build-figures] .dw').length === 2); await fig.waitForTimeout(400);
+    const spot = await fig.evaluate(() => { const c = document.querySelector('[data-build-figures] canvas'), node = c.closest('[_echarts_instance_]'), chart = window.echarts.getInstanceByDom(node), flat = chart.getOption().yAxis[0].type === 'category', p = chart.convertToPixel('grid', flat ? [2, 1] : [1, 2]), r = node.getBoundingClientRect(); return { x: r.x + p[0], y: r.y + p[1] }; });
+    await fig.mouse.click(spot.x, spot.y); await until(fig, () => !document.querySelector('[data-about-chip]').hidden);
+    await ask(fig, 'why so many?'); await answered(fig, 1);
+    const pressed = (await calls(fig))[0].canvas_about;
+    R.eq([pressed.what, pressed.field, pressed.rows.length, /LATE/.test(pressed.sql)], ['point', 'vendor', 1, true], 'a chart of a SILO figure is asked about as before');
+    await fig.click('[aria-label="Ask without this"]');
+    await fig.click('[data-build-figures] .dw-kpi[role="button"]');
+    R.eq([await chip(fig), await fig.locator('[data-build-filter]').count()], ['', 1], 'a figure of the rows narrows them instead');
+    await ask(fig, 'what stands out?'); await answered(fig, 2);
+    const all = (await calls(fig))[1].canvas_about.blocks, by = (t) => all.find((x) => x.title === t) || {};
+    R.eq([by('New units').rows, by('New units').unread, by('New ones').rows.length, by('New ones').total_rows], [[{ Units: 32 }], false, 0, 2], 'the figure goes as worked out');
+    R.eq((JSON.stringify(all).match(/Samples due/g) || []).length, 1, 'and each row once');
+    await fig.close();
 
     R.test('names: which row is which', async () => {});
     const m = await suite.open(CANVAS, TABLES(), opts());

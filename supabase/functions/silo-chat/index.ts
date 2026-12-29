@@ -1,6 +1,6 @@
 import { TILES_TOOL, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
 import { cleanAbout, aboutMessage, aboutWords, aboutLog, holdsPrivate, withheldAudit } from './about-lib.mjs';
-import { BUILD_TOOL, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
+import { BUILD_TOOL, buildToolFor, viewsOn, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, beaconSkillUnfilled, readBeaconSkillChoice, scrubInternalNames } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
 import { TRACKER_TOOL, ARTIFACT_KINDS, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
@@ -2433,7 +2433,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // routed here by mistake cannot answer a question about the business with
     // a guess: it has to say it did not look.
     const trackerReads = new Set(['run_sql', 'run_silo_report', 'describe_relations']);
-    const tools = trackerRequest ? [...baseTools.filter(t => trackerReads.has(t.name)), BUILD_TOOL,
+    // Blocks made from a tracker's own rows, where the workspace has them on.
+    const trackerViews = viewsOn(workspaceMeta, buildContext);
+    const buildTool = buildToolFor(trackerViews);
+    const tools = trackerRequest ? [...baseTools.filter(t => trackerReads.has(t.name)), buildTool,
         ...(buildMayReadApps ? CONNECTION_TOOLS.filter(t => t.name === 'call_connected_tool') : [])]
       : actionMode && connectionsSection ? [...CONNECTION_TOOLS]
       : connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;
@@ -2456,7 +2459,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // buttons -- bank runs 5-8 asked "which one?" in prose with nothing to press.
     const choiceTool = CONNECTION_TOOLS.find((t) => t.name === 'offer_choice');
     if (nativeSkillOffer && choiceTool && !requestTools.some((t) => t.name === 'offer_choice')) requestTools.push(choiceTool);
-    if (tilesOffered && !actionMode) requestTools.push(BUILD_TOOL);
+    if (tilesOffered && !actionMode) requestTools.push(buildTool);
     if (briefApps && connectionsSection) requestTools.push(DESCRIBE_CONNECTED_TOOL);
     let attemptedNativeProposal = false;
     let nativeSkillEligibleForTurn = true;
@@ -3555,7 +3558,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }
         if (use.name === BUILD_TOOL.name && (trackerRequest || tilesOffered)) {
           const leftOut: Array<{ title: string; type: string; why: string }> = [];
-          let cleaned = cleanBuild(use.input, { queryLog, queriesRun, appReads, context: buildContext, skills: buildSkills, leftOut: leftOut as never[] });
+          let cleaned = cleanBuild(use.input, { queryLog, queriesRun, appReads, context: buildContext, skills: buildSkills, leftOut: leftOut as never[], views: trackerViews });
           // The route decided the kind (tech pack, plan, what-if…), not the model;
           // a what-if build without its calculation is no what-if at all.
           if (cleaned && trackerRequest && ARTIFACT_KINDS.includes(artifactKind as string)) cleaned = { ...cleaned, spec: { ...cleaned.spec, kind: artifactKind as string } };
