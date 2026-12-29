@@ -336,6 +336,17 @@ async function loadConnections() {
   return (data || []).filter(connectionReadyForSync);
 }
 
+// The list can be an hour old when a store's turn comes. One removed, paused or
+// reconnected since is synced as it is now: its old tokens stop working the
+// moment it is connected again. Null = nothing to sync any more; a read that
+// failed falls back to the row the run listed.
+async function currentConnection(listed) {
+  const { data, error } = await supabase
+    .from('shopify_connections').select('*').eq('id', listed.id).maybeSingle();
+  if (error) return listed;
+  return data?.is_active && data.sync_enabled && connectionReadyForSync(data) ? data : null;
+}
+
 async function syncInventory(connection, results) {
   const jobId = await startJob(connection, 'inventory_snapshot');
   try {
@@ -859,8 +870,14 @@ async function main() {
     }
   }
 
-  for (const connection of connections) {
-    console.log(`[shopify-sync] → ${connection.shop_domain}`);
+  for (const listed of connections) {
+    console.log(`[shopify-sync] → ${listed.shop_domain}`);
+    const connection = await currentConnection(listed);
+    if (!connection) {
+      console.log(`[skip] ${listed.shop_domain}: no longer connected with sync on`);
+      allResults.push({ shop_domain: listed.shop_domain, skipped: 'no_longer_connected' });
+      continue;
+    }
     // Never sync a store whose order facts another company already holds:
     // those tables are keyed without the company, so the upsert would MOVE
     // that company's orders into this one (lib/shopify-tenant-guard.mjs).

@@ -18,7 +18,7 @@ const brokenStore = (company, name) => ({
   auth_method: 'oauth', oauth_app: 'public', refresh_token: 'r', token_expires_at: '2026-01-01T00:00:00Z',
 });
 
-async function runSync({ stores, demo = [DEMO], failSettings = false, env = {} }) {
+async function runSync({ stores, demo = [DEMO], failSettings = false, env = {}, now = (store) => store }) {
   const seen = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -32,7 +32,11 @@ async function runSync({ stores, demo = [DEMO], failSettings = false, env = {} }
       if (failSettings) return json(400, { code: '42501', message: 'permission denied' });
       return json(200, demo.map((company_entity_id) => ({ company_entity_id, is_demo: true })));
     }
-    return json(200, table === 'shopify_connections' ? stores : []);
+    if (table !== 'shopify_connections') return json(200, []);
+    // One store asked for by id is read as it is by then, not as it was listed.
+    const id = url.searchParams.get('id')?.replace(/^eq\./, '');
+    const isTurn = id && !url.searchParams.has('order');
+    return json(200, isTurn ? stores.filter((s) => s.id === id).map(now).filter(Boolean) : stores);
   });
   await new Promise((ok) => { server.listen(0, '127.0.0.1', ok); });
   try {
@@ -91,4 +95,18 @@ test('a run asked for by hand, or aimed at one store or company, reports a demo 
     const { code, out } = await runSync({ stores: [brokenStore(DEMO, 'review')], env });
     assert.equal(code, 1, `${JSON.stringify(env)}\n${out}`);
   }
+});
+
+test('a store removed or paused since the run listed it is passed over, not reported as failing', async () => {
+  for (const now of [() => null, (s) => ({ ...s, sync_enabled: false }), (s) => ({ ...s, is_active: false })]) {
+    const { code, out } = await runSync({ stores: [brokenStore(REAL, 'shop')], now });
+    assert.equal(code, 0, out);
+    assert.match(out, /\[skip\] shop\.myshopify\.com: no longer connected with sync on/);
+  }
+});
+
+test('a store reconnected since the run listed it is synced as it is now', async () => {
+  // Reconnected through the other app: which app's keys it asks for says which row was used.
+  const { out } = await runSync({ stores: [brokenStore(REAL, 'shop')], now: (s) => ({ ...s, oauth_app: 'legacy' }) });
+  assert.match(out, /the legacy app's credentials are not configured/);
 });

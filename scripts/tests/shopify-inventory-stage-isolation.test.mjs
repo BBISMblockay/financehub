@@ -12,7 +12,7 @@ const orchestrator = new Function('d', `
     stageEnabled, startJob, runIncrementalSales, finishJob, record,
     runInventorySnapshot, console, supabase, loadConnections,
     orderFactsHeldElsewhere, runCommissions, runOutcomeReport, process,
-    runPayoutsSync, readDemoCompanies = async () => ({ companies: new Set(), error: null }) } = d;
+    runPayoutsSync, currentConnection = async (c) => c, readDemoCompanies = async () => ({ companies: new Set(), error: null }) } = d;
   const BATCH_ID = 'test', DAYS_BACK = 1, SYNC_MODE = 'test', PLAN = {stages: []},
     OUTCOMES = [], SKIP_SUMMARY_REFRESH = true, CHAINED_LOOKBACK_DAYS = 7, ONLY_COMPANY_ID = '', ONLY_CONNECTION_ID = '';
   let STEP_ERROR = false, DEMO_COMPANIES = new Set();

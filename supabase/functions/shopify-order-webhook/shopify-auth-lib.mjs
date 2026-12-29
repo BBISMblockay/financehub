@@ -425,7 +425,7 @@ export async function ensureShopifyAccessToken(admin, connection, { fetchImpl = 
         `This store's token needs refreshing, but the ${which} app's credentials are not configured on the server `
         + `(${which === 'public' ? 'SHOPIFY_PUBLIC_CLIENT_ID / SHOPIFY_PUBLIC_CLIENT_SECRET' : 'SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET'}).`);
     }
-    const minted = await refreshOAuthToken({
+    const refresh = () => refreshOAuthToken({
       shop: connection.shop_domain,
       clientId: creds.clientId,
       clientSecret: creds.clientSecret,
@@ -433,6 +433,24 @@ export async function ensureShopifyAccessToken(admin, connection, { fetchImpl = 
       fetchImpl,
       now,
     });
+    let minted;
+    try {
+      minted = await refresh();
+    } catch (refusal) {
+      // A sync reads every store when it starts and can reach this one an hour
+      // later. Opening SILO from the store's admin meanwhile issues a new pair,
+      // and Shopify retires ours at once. The row holds the live one.
+      if (!(refusal instanceof ShopifyTokenError)) throw refusal;
+      const { data: current } = await admin
+        .from('shopify_connections')
+        .select('access_token, token_expires_at, refresh_token, refresh_token_expires_at')
+        .eq('id', connection.id)
+        .maybeSingle();
+      if (!current?.refresh_token || current.refresh_token === connection.refresh_token) throw refusal;
+      Object.assign(connection, current);
+      if (!tokenNeedsRefresh(connection, now)) return connection.access_token;
+      minted = await refresh();
+    }
     const patch = {
       access_token: minted.accessToken,
       token_expires_at: minted.expiresAt,
