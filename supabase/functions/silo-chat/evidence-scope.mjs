@@ -42,6 +42,8 @@
 // Kept out of index.ts so it can be executed by a test, same reason as
 // seo-lib.mjs. index.ts holds the wiring; this holds the rules.
 
+import { columnTotals } from './figures-lib.mjs';
+
 /** Column names that SCOPE a metric: knowing the value changes what the
  *  number means. Fixed list on purpose -- it is matched against the catalog's
  *  own auto-generated column lists, so a relation only ever reports the ones
@@ -697,7 +699,8 @@ export function renderQueryResult(sql, rows, catalogIndex, meta = {}) {
   const rels = relationsInStatement(sql);
   if (!rels.length) return JSON.stringify(rows);
   const scope = describeEvidenceScope(sql, catalogIndex, { ...meta, rowCount });
-  return JSON.stringify({ evidence_scope: scope, rows });
+  const totals = columnTotals(sql, rows);
+  return JSON.stringify({ evidence_scope: scope, ...(totals ? { column_totals: totals } : {}), rows });
 }
 
 // ── THE ANSWER, CHECKED AGAINST THE ENVELOPES IT WAS WRITTEN FROM ───────────

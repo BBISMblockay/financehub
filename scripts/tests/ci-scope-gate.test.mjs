@@ -718,6 +718,8 @@ test('each-guard fails for an untested, stale, hung or unknown mutation, and for
   const good = run(`${base} *) exit 1;; esac`);
   assert.equal(good.status, 0, good.stdout + good.stderr);
   assert.match(good.stdout, /All 3 guards hold/);
+  const page = run(`: v2/tests/browser/x; ${base} a) printf '  FAIL the chip has been closed\\n\\n  x: stopped at the first failure\\n'; exit 1;; *) echo "page.waitForFunction: Timeout 8000ms exceeded."; exit 1;; esac`);
+  assert.equal(page.status, 0, `an assertion, or a page that never got there, is a catch\n${page.stdout}`);
   for (const [why, body, says] of [
     ['untested', `${base} b) exit 0;; *) exit 1;; esac`, /mutation b did not fail/],
     ['stale', `${base} b) exit 3;; *) exit 1;; esac`, /mutation b is stale/],
@@ -733,6 +735,11 @@ test('each-guard fails for an untested, stale, hung or unknown mutation, and for
     ['a file that crashed under node --test', `${base} b) node --test crash.test.mjs;; *) node --test red.test.mjs;; esac`, /mutation b ended abnormally \(exit 1\)/],
     ...["browserType.launch: Failed to launch", 'page.goto: Target page, context or browser has been closed', 'Error: something else']
       .map((said) => [`a browser suite: ${said}`, `: v2/tests/browser/x; ${base} b) echo "${said}"; exit 1;; *) echo "  x: stopped at the first failure"; exit 1;; esac`,
+        /mutation b ended without a failed assertion/]),
+    // The same when the suite caught the error and reported it as a failed check.
+    ...['Error: page.waitForFunction: Target page, context or browser has been closed', 'page.goto: net::ERR_CONNECTION_REFUSED at x', 'page.evaluate: Target crashed']
+      .map((said) => [`a browser suite that reports: ${said}`,
+        `: v2/tests/browser/x; ${base} b) printf '  FAIL opens\\n  ${said}\\n\\n  x: stopped at the first failure\\n'; exit 1;; *) echo "  x: stopped at the first failure"; exit 1;; esac`,
         /mutation b ended without a failed assertion/]),
     ['hung', `${base} b) exit 4;; *) exit 1;; esac`, /mutation b hung twice/],
     ['red without any mutation', 'exit 1', /unmutated suite fails/],

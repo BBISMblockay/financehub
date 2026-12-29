@@ -24,9 +24,10 @@ if [ "${1:-}" = "--one" ]; then
   browser=''; case "$suite" in *v2/tests/browser/*) browser=1;; esac
   unproven() {
     [ -n "$browser" ] && [ "$code" = 1 ] || return 1
-    grep -q ': stopped at the first failure$' "$log" && return 1
-    grep -qE 'browserType\.|browser\.new(Context|Page)|has been closed|(Page|Target) crashed|EADDRINUSE|EMFILE|EAGAIN' "$log" && return 0
-    ! grep -qE 'Timeout [0-9]+ ?ms exceeded|AssertionError|(page|frame|locator|elementHandle|keyboard|mouse)\.[A-Za-z$]+: ' "$log"
+    # First, and whatever else the log says: a suite that catches its own errors
+    # reports a dead browser as a failed assertion.
+    grep -qE 'browserType\.|browser\.new(Context|Page)|(page, context or browser|[Tt]arget|[Bb]rowser) (has been )?closed|(Page|Target) crashed|page\.[a-zA-Z]+: net::ERR_|EADDRINUSE|EMFILE|EAGAIN' "$log" && return 0
+    ! grep -qE ': stopped at the first failure$|AssertionError|(waitFor|click|fill|locator)[A-Za-z.()]*: Timeout [0-9]+ ?ms exceeded|page\.(\$?eval|evaluate)[A-Za-z]*: ' "$log"
   }
   for attempt in 1 2; do
     env "$env_name=$name" V2_TEST_STOP_AT_FIRST_FAILURE=1 timeout -k 10 "$limit" bash -c "$suite" >"$log" 2>&1

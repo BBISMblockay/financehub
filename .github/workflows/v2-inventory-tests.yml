@@ -574,14 +574,14 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.board == 'true') }}
     runs-on: ubuntu-latest
     # One job of all of these passed 60 minutes on 2026-12-29 and was cancelled
-    # on main before its last guards ran. Three parts of under 30 minutes; the
-    # heaviest sweeps run three at a time. Every suite step names its part, and
+    # on main before its last guards ran. Four parts, each sweep four guards at
+    # a time. Every suite step names its part, and
     # ci-scope-gate.test.mjs fails on one that names none or an unknown one.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        part: [canvas, builds, findings]
+        part: [canvas, builds, guards, findings]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -691,14 +691,23 @@ jobs:
       - name: A build is one thing you can save, schedule, change and share
         if: matrix.part == 'builds'
         run: node v2/tests/browser/silo-builds.test.js
-      - name: The build guards, removed, must break it
+      # A hundred guards on the longest suite here: every other one, on two runners.
+      - name: The build guards, removed, must break it (odd ones)
         if: matrix.part == 'builds'
         run: |
           set -u
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/silo-builds.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the builds suite"; exit 1; fi
-          bash scripts/lib/each-guard.sh SILO_BUILDS_MUTATION 4 300 'node v2/tests/browser/silo-builds.test.js' -- $names
+          bash scripts/lib/each-guard.sh SILO_BUILDS_MUTATION 4 300 'node v2/tests/browser/silo-builds.test.js' -- $(printf '%s\n' $names | awk 'NR % 2 == 1')
+      - name: The build guards, removed, must break it (even ones)
+        if: matrix.part == 'guards'
+        run: |
+          set -u
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/silo-builds.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the builds suite"; exit 1; fi
+          bash scripts/lib/each-guard.sh SILO_BUILDS_MUTATION 4 300 'node v2/tests/browser/silo-builds.test.js' -- $(printf '%s\n' $names | awk 'NR % 2 == 0')
       - name: Figures, charts and cards are made from a tracker's own rows
         if: matrix.part == 'builds'
         run: node v2/tests/browser/silo-build-views.test.js
