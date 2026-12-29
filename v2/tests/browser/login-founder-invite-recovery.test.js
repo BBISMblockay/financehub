@@ -212,6 +212,41 @@ const CONFIG = `window.__SILO_CONFIG__ = {
       await after.close();
       await page.close();
     }
+
+    // 8. A "Forgot password?" link asks for the new password. It used to be an
+    //    ordinary sign-in: into the app, the old password still the password.
+    {
+      const LINK = '#access_token=a&refresh_token=b&type=recovery';
+      world.email = 'erik@misefootwear.com';
+      world.memberships = [{ role: 'owner_admin', entity: { id: 'c1', title: 'Mise', entity_key: 'mise', meta: {} } }];
+      const page = await open('/pages/login.html?next=' + encodeURIComponent('/v2/reports.html') + LINK);
+      R.ok('a reset link goes to the page that asks for a password', where(page).startsWith('/pages/set-password.html'), where(page));
+      R.ok('...which asks for one', await page.locator('#passwordForm').isVisible().catch(() => false));
+      R.eq(await page.textContent('h1').catch(() => ''), 'Choose a new password', '...in words about a reset, not an invite');
+      R.ok('...and does not call it an invite', !/invite/i.test(await page.textContent('.card').catch(() => 'invite')));
+      R.ok('...with the link gone from the address', !page.url().includes('access_token'), page.url());
+      await page.fill('#password', 'A-long-enough-passphrase-1!').catch(() => {});
+      await page.fill('#confirmPassword', 'A-long-enough-passphrase-1!').catch(() => {});
+      await page.click('#saveBtn', { timeout: 2000 }).catch(() => {});
+      const saved = await page.evaluate(() => window.__AUTH_CALLS__.filter((c) => c.name === 'updateUser').map((c) => c.args.password));
+      R.eq(saved, ['A-long-enough-passphrase-1!'], '...and saves it');
+      await page.waitForURL('**/v2/reports.html', { timeout: 4000 }).catch(() => {});
+      R.ok('...then goes on to the page they were heading for', where(page) === '/v2/reports.html', where(page));
+      await page.close();
+
+      const away = await open('/pages/set-password.html?next=' + encodeURIComponent('https://evil.example/') + LINK);
+      await away.fill('#password', 'A-long-enough-passphrase-1!').catch(() => {});
+      await away.fill('#confirmPassword', 'A-long-enough-passphrase-1!').catch(() => {});
+      await away.click('#saveBtn', { timeout: 2000 }).catch(() => {});
+      await away.waitForURL((u) => u.pathname.startsWith('/v2/'), { timeout: 4000 }).catch(() => {});
+      R.ok('...and never off this site', new URL(away.url()).origin === new URL(suite.base).origin && where(away).startsWith('/v2/'), away.url());
+      await away.close();
+
+      const magic = await open('/pages/login.html#access_token=a&refresh_token=b&type=magiclink');
+      await magic.waitForURL((u) => u.pathname.startsWith('/v2/'), { timeout: 3000 }).catch(() => {});
+      R.ok('any other email link still signs in', where(magic).startsWith('/v2/'), where(magic));
+      await magic.close();
+    }
   } finally {
     await suite.close();
   }

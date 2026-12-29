@@ -431,6 +431,16 @@
       function getInviteToken() { try { return sessionStorage.getItem(INVITE_KEY) || null; } catch { return null; } }
       function clearInviteToken() { try { sessionStorage.removeItem(INVITE_KEY); } catch {} }
 
+      // A password reset link comes back here with a session in the hash. Left
+      // to the Supabase client below, that is an ordinary sign-in: the person
+      // was let in and never asked for the new password they came to set. Hand
+      // the link to the page that asks, before the client can use it.
+      const linkHash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      if (linkHash.get("type") === "recovery" && linkHash.get("access_token")) {
+        window.location.replace("/pages/set-password.html" + window.location.search + window.location.hash);
+        return;
+      }
+
       // An emailed link that cannot be used (expired, already used, or opened
       // by a mail scanner first) does not fail on Supabase's side alone: it
       // redirects back HERE with the reason in the URL -- in the hash for the
