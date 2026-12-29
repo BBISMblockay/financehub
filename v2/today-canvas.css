@@ -1203,6 +1203,11 @@ table.bcn-table.tc-tile-table th.tc-n, table.bcn-table.tc-tile-table td.tc-n { t
 .bcn-card.sb-ask { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; }
 .sb-ask > span { flex: 1 1 auto; }
 .sb-once { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: flex-end; }
+.sb-more { position: relative; }
+.sb-more-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 6; display: flex; flex-direction: column; gap: 2px; min-width: 150px; padding: 6px; }
+.sb-more-menu[hidden] { display: none; }
+.sb-more-menu .bcn-btn { justify-content: flex-start; width: 100%; }
+.sb-more-menu .sb-once { justify-content: flex-start; max-width: 220px; }
 .sb-panel { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; }
 .sb-panel .bcn-field { width: auto; }
 .sb-versions table.bcn-table { width: 100%; }
@@ -1233,6 +1238,40 @@ table.bcn-table.sb-table td { padding: 2px 6px; vertical-align: middle; }
 .sb-next { display: flex; flex-wrap: wrap; gap: 6px; }
 .sb-open { appearance: none; border: 0; background: none; padding: 0; font: 600 13px var(--bcn-font); color: var(--bcn-ink); cursor: pointer; text-align: left; margin-right: 6px; }
 .sb-open:hover { color: var(--bcn-accent); }
+/* What a change did, with its own Save and Discard. */
+.sb-change { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 9px 12px; background: var(--bcn-sunken); border: 1px solid var(--bcn-border); border-radius: 8px; font-size: 13px; color: var(--bcn-ink-2); }
+.sb-change b { color: var(--bcn-ink); }
+.sb-change-ends { display: inline-flex; gap: 6px; margin-left: auto; }
+.tc-preview-beacon .tc-ask-board .tc-beacon-answer.tc-build-said { font-size: 13px; padding: 0; color: var(--bcn-ink-2); }
+/* A heading orders; its dots change the column. */
+.sb-col-more { appearance: none; border: 0; background: none; padding: 2px 4px; margin-left: 2px; color: var(--bcn-ink-3); cursor: pointer; opacity: .45; }
+table.bcn-table.sb-table th:hover .sb-col-more, .sb-col-more:focus-visible, .sb-col-more.is-on { opacity: 1; color: var(--bcn-accent); }
+.sb-fill-ask { min-width: 260px; }
+table.bcn-table.sb-table tr.sb-over td, tr.sb-over .sb-cell { color: var(--bcn-ink-3); }
+/* What SILO wrote, until a person changes it. */
+.sb-by-silo { display: flex; align-items: center; gap: 4px; }
+.sb-by-silo > .sb-cell { flex: 1; min-width: 0; }
+.sb-silo[hidden] { display: none; }
+.sb-silo { font: 700 10px var(--bcn-font); color: var(--bcn-accent); }
+table.bcn-table.sb-table textarea.sb-filled { width: 100%; min-width: 0; height: auto; min-height: 0; resize: none; field-sizing: content; line-height: 1.35; font-family: var(--bcn-font); }
+/* One row in full, beside the grid. */
+.sb-row-open { appearance: none; border: 0; background: none; padding: 4px 0; font: inherit; font-weight: 600; color: var(--bcn-ink); text-align: left; cursor: pointer; }
+.sb-row-open:hover, .sb-row-open[aria-expanded="true"] { color: var(--bcn-accent); }
+table.bcn-table.sb-table tr.is-open td { background: var(--bcn-sunken); }
+.sb-grid-two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 34%); }
+.sb-side { border-left: 1px solid var(--bcn-border); padding: 12px 14px; max-height: 560px; overflow-y: auto; font-size: 13px; }
+.sb-side-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.sb-side-head h3 { margin: 0 0 8px; font: 600 15px/1.35 var(--bcn-font); color: var(--bcn-ink); overflow-wrap: anywhere; }
+.sb-side dl { margin: 0 0 10px; color: var(--bcn-ink-2); }
+.sb-side dl div { display: flex; gap: 8px; }
+.sb-side dt { color: var(--bcn-ink-3); }
+.sb-side dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.sb-side-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; color: var(--bcn-ink); }
+.sb-side details { margin-top: 10px; color: var(--bcn-ink-3); }
+.sb-side details .sb-side-text { font-size: 13px; color: var(--bcn-ink-2); padding-top: 6px; }
+.sb-side summary { cursor: pointer; }
+.sb-side .sb-error { margin: 0 0 8px; }
+@media (max-width: 900px) { .sb-grid-two { grid-template-columns: minmax(0, 1fr); } .sb-side { border-left: 0; border-top: 1px solid var(--bcn-border); max-height: none; } }
 .sb-link { color: var(--bcn-accent); }
 .sb-find { max-width: 320px; margin-bottom: 8px; }
 

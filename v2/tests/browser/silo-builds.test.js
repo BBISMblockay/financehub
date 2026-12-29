@@ -71,13 +71,11 @@ const MUTATIONS = {
   // The build a chat's answer was saved as is not looked for.
   savedasnew: ['/silo-builds.mjs', "    if (saved) return { saved };", ""],
   // An old change is laid over a build saved again since.
-  oldchange: ['/silo-builds.mjs', "base.version === made.build_version ? { base } : { moved: base }", "{ base }"],
+  oldchange: ['/silo-builds.mjs', "return (v.data || []).length < 50 && (v.data || []).every(same) ? { base } : { moved: base };", "return { base };"],
   // A copy is taken for the build its answer was saved as.
   copyasks: ['/silo-builds.mjs', "        delete copy.spec.asks; delete", "        delete"],
   // A second build of the same name is saved without a word.
   samename: ['/silo-builds.mjs', "        if (there) {", "        if (0) {"],
-  // An edit not saved yet looks like any other.
-  quietedit: ['/silo-builds.mjs', "    if (flag) flag.hidden = false;", ""],
   // A failed save is said once and gone.
   fleeting: ['/silo-builds.mjs', "m) => { st.problem = m; say(", "m) => { say("],
   // A change made in an answer is gone when the page moves on.
@@ -85,7 +83,7 @@ const MUTATIONS = {
   // A change typed to SILO over an open build becomes a new build.
   bartonew: ['/today-canvas.js', "      && openBuild.buildCtl.asked(", "      && 0 && openBuild.buildCtl.asked("],
   // The page can be closed on unsaved work without a word.
-  closesaway: ['/today-canvas.js', "unsavedBuilds().length) { ev.preventDefault();", "0) { ev.preventDefault();"],
+  closesaway: ['/today-canvas.js', "if (S.preview && (unsavedBuilds().length || ", "if (S.preview && (0 || "],
   // A change that did nothing is told as made.
   nochange: ['/today-canvas.js', "!a.fromChat && B.sameBuild(", "0 && B.sameBuild("],
   // Delete goes without asking.
@@ -100,7 +98,7 @@ const MUTATIONS = {
   // Restoring a version re-reads the sources over its rows.
   restoreread: ['/silo-builds.mjs', "touch(); void readFigures();", "touch(); void run();"],
   // Refresh marks a change only when rows were added, so an edited row is never offered for Save.
-  dirtyonadd: ['/silo-builds.mjs', "    if (st.build.id && JSON.stringify(st.build.rows || []) !== before) st.dirty = true;", "    if (out.added && st.build.id) st.dirty = true;"],
+  dirtyonadd: ['/silo-builds.mjs', "    if (st.build.id && JSON.stringify(st.build.rows || []) !== before) { st.dirty = true; st.seq++; }", "    if (out.added && st.build.id) { st.dirty = true; st.seq++; }"],
   // The list reads only the table, so a shared build (now owner-only there) never shows.
   sharedlist: ['/silo-builds.mjs', "    o.db.rpc('silo_builds_shared', {}),", "    Promise.resolve({ data: [] }),"],
   // A source's web address or ISO time is drawn raw.
@@ -144,7 +142,39 @@ const MUTATIONS = {
   blankcol: ['/silo-builds.mjs', "  const actCol = rows.length > 0 && (actions.length > 0 || (canEdit && rows.some((r) => r._manual)));", "  const actCol = actions.length > 0 || canEdit;"],
   // A scheduled slot that passed without a run reads like any other build.
   missedhidden: ['/silo-builds.mjs', "  return Number.isFinite(at.getTime()) && now - at.getTime() > MISSED_AFTER_MS ? at : null;", "  return null;"],
-  editlosespress: ['/silo-builds.mjs', "    if (sv) { sv.textContent = st.saving ? 'Saving…' : 'Save'; sv.disabled = st.saving; } else paintHead();", "    paintHead();"],
+  // Typing on a saved build waits for a Save nobody is told to press.
+  nokeep: ['/silo-builds.mjs', "    if (itself() && st.dirty) st.timer = setTimeout(", "    if (false) st.timer = setTimeout("],
+  // A change SILO made is saved before the person pressed Save.
+  keepsdraft: ['/silo-builds.mjs', "  const itself = () => !st.wait && !!st.build.id", "  const itself = () => !!st.build.id"],
+  // What a scheduled run saved meanwhile is written over.
+  overrun: ['/silo-builds.mjs', "        st.build = laidOver(st.saved, st.build, there); st.saved", "        st.build = { ...st.build, version: there.version }; st.saved"],
+  // What was typed while a run saved is dropped.
+  lostcell: ['/silo-builds.mjs', "        st.build = laidOver(st.saved, st.build, there); st.saved", "        st.build = there; st.saved"],
+  // What SILO wrote late goes over what a person saved in another tab.
+  fillwins: ['/silo-builds.mjs', "      if (sameAsk && (row[n] ?? '') === '') {", "      if (sameAsk) {"],
+  // A row asked again in another tab stops waiting.
+  dropsask: ['/silo-builds.mjs', "    if (sameAsk && !same(m._due, w._due) && same(r._due, w._due)) for", "    if (sameAsk && !same(m._due, w._due)) for"],
+  // The answer to a discarded change lands in the saved build.
+  latefill: ['/silo-builds.mjs', "letGo(); st.build = back;", "st.build = back;"],
+  // A version brought back is filled with an answer about the rows it replaced.
+  laterestore: ['/silo-builds.mjs', "        letGo(); Object.assign(st.build, { title: old.title,", "        Object.assign(st.build, { title: old.title,"],
+  // A row found here brings along what SILO wrote for another instruction.
+  newrowkeeps: ['/silo-builds.mjs', "    if (r._manual || sameAsk) return r;", "    return r;"],
+  // A row found by a read the build no longer makes is added to it.
+  oldsource: ['/silo-builds.mjs', "&& (r._manual || sameRead)).map(", ").map("],
+  // An answer to an instruction since rewritten is kept.
+  oldask: ['/silo-builds.mjs', "      if (asked !== fillAsk(st.build)) { letGo(); return fillNew(); }\n", ""],
+  // Rows already here are filled without being asked.
+  fillsold: ['/silo-builds.mjs', "    if (st.draft || !st.build.id) await fillNew();\n  }", "    st.build.rows = C.askFill(st.build.rows || [], (grid() || { columns: [] }).columns, ((grid() || { columns: [] }).columns).filter((c) => c.fill).map((c) => c.name)).rows; await fillNew();\n  }"],
+  // A change that takes typed words out does not say so.
+  nochangeline: ['/silo-builds.mjs', "      if (d.lost) say1(d.lost,", "      if (false) say1(d.lost,"],
+  // What a person typed still reads as SILO's.
+  marksperson: ['/silo-builds.mjs', "if (by) by.hidden = !C.siloWrote({ ...r, [c.name]: v }, c.name); ", ""],
+  // The saved order is not drawn.
+  unsorted: ['/silo-builds.mjs', "  order.slice(0, 500).forEach((ri) => {", "  rows.map((_, i) => i).slice(0, 500).forEach((ri) => {"],
+  // The big headline is back over the build.
+  bigwords: ['/today-canvas.js', "      if (said) main.appendChild(answer);", "      answer.textContent = a.res.answer; main.appendChild(answer);"],
+  editlosespress: ['/silo-builds.mjs', "    if (sv) { sv.textContent = saveWords(); sv.disabled = saveWords() !== 'Save'; } else paintHead();", "    paintHead();"],
 };
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
 const transform = (rel, source) => {
@@ -200,6 +230,18 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
 const writes = (page, table, op) => page.evaluate(([t, o]) => (window.__QUERIES__ || []).filter((q) => q.table === t && q._op === o), [table, op]);
 const edges = (page, name) => page.evaluate((n) => (window.__EDGE_CALLS__ || []).filter((c) => c.name === n).map((c) => c.body), name);
 const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page.fill('.tc-cmd input', q); await page.keyboard.press('Enter'); };
+/** What sits behind More. */
+const more = async (page, sel) => { if (!await page.locator('.sb-more-menu:visible').count()) await page.click('[data-build-more]'); await page.click(sel); };
+const isSaved = (page) => until(page, () => /✓ Saved/.test((document.querySelector('[data-build-save]') || {}).textContent || ''));
+/** The builds table as it behaves: one row a time, only over the version read. */
+const keeps = (page) => page.evaluate(() => { window.__FIXTURE_UPDATE_ONE__ = (t, patch, filters) => {
+  if (t !== 'silo_builds') return undefined;
+  const at = (c) => (filters.find((f) => f.col === c) || {}).val, rows = window.__FIXTURE_TABLES__.silo_builds;
+  const i = rows.findIndex((b) => b.id === at('id') && (at('version') === undefined || b.version === at('version')));
+  if (i < 0) return null;
+  rows[i] = Object.assign({}, rows[i], JSON.parse(JSON.stringify(patch)), { version: rows[i].version + 1 });
+  return rows[i]; }; });
+const offline = (page) => page.evaluate(() => { window.__FIXTURE_UPDATE_ONE__ = () => { throw new Error('network'); }; });
 const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs.map((tr) => [tr.getAttribute('data-row'),
   ...[...tr.querySelectorAll('td')].slice(0, 4).map((td) => { const i = td.querySelector('input,select'); return i ? (i.type === 'checkbox' ? String(i.checked) : i.value) : td.textContent.trim(); })]));
 
@@ -268,12 +310,14 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq(ins.rows.find((r) => r._key === 't1').Owner, 'Jenny');
     R.ok('the forged block is not stored', !JSON.stringify(ins.spec).includes('R7'));
     await page.evaluate(() => { window.__FIXTURE_UPDATE_ONE__ = (t, patch) => t === 'silo_builds' ? Object.assign({ id: 'fixture-inserted-id', version: 2, shared: !!patch.shared, created_by: 'test-user' }, patch) : undefined; });
+    R.test('on a build already saved, what is typed saves itself', async () => {});
     await page.selectOption('[data-build-grid] tr[data-row="t2"] select[aria-label="Status"]', 'Open');
-    await page.click('[data-build-save]');
     await until(page, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'));
     const up = (await writes(page, 'silo_builds', 'update'))[0];
     R.ok('an update of that build', up.filters.some((f) => f.col === 'id' && f.val === 'fixture-inserted-id'));
     R.eq(Object.keys(up.patch).sort().join(','), 'rows,schedule,spec,title');
+    await isSaved(page);
+    R.eq(await page.locator('[data-build-unsaved]:visible').count(), 0, 'and it never reads as not saved');
 
     R.test('a lost race shows the latest build, never writes over it', async () => {});
     await page.evaluate(() => {
@@ -283,10 +327,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
       const last = window.__QUERIES__.filter((q) => q.table === 'silo_builds' && q._op === 'update').at(-1).patch;
       window.__FIXTURE_TABLES__.silo_builds = [{ ...JSON.parse(JSON.stringify(last)), id: 'fixture-inserted-id', version: 2, created_by: 'test-user' }];
     });
-    await page.evaluate(() => {
-      const b = document.querySelector('[data-build-grid] tr[data-row="t2"] select[aria-label="Status"]');
-      b.value = 'Done'; b.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await page.click('[data-build-schedule]'); await page.click('[data-schedule-set]');
     await page.click('[data-build-save]');
     await until(page, () => /changed since you opened it/.test((document.getElementById('status') || {}).textContent || ''));
     R.ok('it says so', true);
@@ -334,14 +375,14 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await fork.getByRole('button', { name: 'Boards', exact: true }).click();
     await fork.getByRole('button', { name: 'Cash board', exact: true }).click();
     await until(fork, () => !!document.querySelector('[data-silo-build="b-1"]'));
-    await fork.click('[data-build-versions]');
+    await more(fork, '[data-build-versions]');
     await until(fork, () => !!document.querySelector('[data-version-restore="3"]'));
     await fork.click('[data-version-restore="3"]');
     R.eq(await text(fork, '[data-build-title]'), 'Cash (old)', 'Versions restores an earlier one');
     R.eq(await text(fork, '[data-build-save]'), 'Save', 'and it waits for Save');
     await until(fork, () => /\$125,000/.test((document.querySelector('[data-silo-build] [data-reader-kind="kpi"]') || {}).textContent || ''));
     R.eq(JSON.stringify(await fork.$$eval('[data-build-grid] tbody tr', (trs) => trs.map((tr) => tr.getAttribute('data-row')))), JSON.stringify(['90000']), 'with that version\'s rows, not a fresh read over them');
-    await fork.click('[data-build-share]');
+    await more(fork, '[data-build-share]');
     await until(fork, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update' && q.patch.shared === true));
     R.ok('Share is its own update of the one flag', true);
     await fork.fill('[data-build-revise] input', 'split cash by bank');
@@ -365,8 +406,8 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const HELD = { title: 'Mail', company_entity_id: CO.id, created_by: USER, shared: false, updated_at: '2026-12-21T10:00:00Z', schedule: BRETT.schedule,
       spec: { kind: 'tracker', sources: [GMAIL], blocks: [BRETT.spec.blocks[2]] }, rows: [{ ...BRETT.rows[0], Notes: 'typed' }] };
     const DUE = { title: 'Mail', spec: { ...HELD.spec, blocks: [{ ...BRETT.spec.blocks[2], columns: [...BRETT.spec.blocks[2].columns, { name: 'Due', type: 'date' }] }] }, revision: 'revise', build_id: 'b-9', build_version: 4 };
-    const fromChat = async (builds, answer) => {
-      const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), ...CHAT(answer), silo_builds: builds }, { cachedCompany: CO, ready: READY, rpc: RPC });
+    const fromChat = async (builds, answer, versions = []) => {
+      const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), ...CHAT(answer), silo_builds: builds, silo_build_versions: versions }, { cachedCompany: CO, ready: READY, rpc: RPC });
       await p.click('[data-chats-toggle]');
       await p.click('[data-chat="c-1"]');
       await until(p, () => !!document.querySelector('[data-ask="done"] [data-build-grid]'));
@@ -378,7 +419,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const SAVED = { ...HELD, id: 'b-9', version: 7, spec: { ...HELD.spec, asks: ['r-0', 'r-1'] } };
     let back = await fromChat([SAVED], { ...DUE, revision: undefined, build_id: undefined, build_version: undefined });
     R.eq(await shown(back), { id: 'b-9', save: '✓ Saved', due: false, note: 'typed' }, 'as it is now, with nothing to save');
-    await back.click('[data-build-copy]');
+    await more(back, '[data-build-copy]');
     await until(back, () => !!document.querySelector('[data-silo-build="new"] [data-build-save]'));
     await back.click('[data-silo-build="new"] [data-build-save]');
     await until(back, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'insert'));
@@ -401,6 +442,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
       await until(back, () => !!document.querySelector('[data-build-row="b-9"]')); };
     await boards(); await back.click('[data-build-row="b-9"] .sb-open');
     await until(back, () => !!document.querySelector('.tc-private-build [data-silo-build="b-9"]'));
+    await offline(back);
     await back.fill('[aria-label="Notes"]', 'older edit'); await back.dispatchEvent('[aria-label="Notes"]', 'change');
     await back.click('[data-chats-toggle]'); await back.click('[data-chat="c-1"]');
     await until(back, () => !!document.querySelector('[data-ask="done"] th[data-col="Due"]'));
@@ -416,6 +458,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     back = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), ...CHAT({ ...DUE, removed_rows: ['t1'] }), silo_builds: [{ ...HELD, id: 'b-9', version: 4 }] }, { cachedCompany: CO, ready: READY, rpc: RPC });
     await boards(); await back.click('[data-build-row="b-9"] .sb-open');
     await until(back, () => !!document.querySelector('.tc-private-build [data-silo-build="b-9"]'));
+    await offline(back);
     await back.fill('[aria-label="Notes"]', 'typed since'); await back.dispatchEvent('[aria-label="Notes"]', 'change');
     await back.click('[data-chats-toggle]'); await back.click('[data-chat="c-1"]');
     await until(back, () => /changes not saved yet/.test(document.body.innerText) || !!document.querySelector('[data-ask="done"] [data-silo-build]'));
@@ -428,6 +471,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     back = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), ...CHAT({ title: 'Mail', spec: { ...STEPS.spec, blocks: [{ ...STEPS.spec.blocks[0], columns: [...STEPS.spec.blocks[0].columns, { name: 'Due', type: 'date' }] }] }, rows: STEPS.rows, revision: 'revise', build_id: 'b-9', build_version: 4 }), silo_builds: [STEPS] }, { cachedCompany: CO, ready: READY, rpc: RPC });
     await boards(); await back.click('[data-build-row="b-9"] .sb-open');
     await until(back, () => !!document.querySelector('.tc-private-build [data-silo-build="b-9"]'));
+    await offline(back);
     await back.fill('[aria-label="Notes"]', 'confirmed Friday'); await back.dispatchEvent('[aria-label="Notes"]', 'change');
     await back.click('[data-chats-toggle]'); await back.click('[data-chat="c-1"]');
     await until(back, () => /has changes not saved yet/.test(document.getElementById('status').textContent));
@@ -448,8 +492,12 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq((await writes(back, 'silo_builds', 'update'))[0].patch.rows.map((r) => [r._key, r.Notes, r.Due]), [['B', '', '2026-12-30'], ['A', 'typed', '']]);
     await back.close();
 
-    R.test('an old change is never laid over a build saved again since', async () => {});
-    back = await fromChat([{ ...HELD, id: 'b-9', version: 5 }], DUE);
+    R.test('an old change still goes on top of a build only typed in since, never one changed since', async () => {});
+    const V4 = { build_id: 'b-9', version: 4, title: 'Mail', spec: HELD.spec, rows: HELD.rows };
+    back = await fromChat([{ ...HELD, id: 'b-9', version: 6 }], DUE, [V4]);
+    R.eq(await shown(back), { id: 'b-9', save: 'Save', due: true, note: 'typed' });
+    await back.close();
+    back = await fromChat([{ ...HELD, id: 'b-9', version: 5 }], DUE, [{ ...V4, spec: { ...HELD.spec, blocks: [] } }]);
     R.eq(await shown(back), { id: 'b-9', save: '✓ Saved', due: false, note: 'typed' });
 
     // ── 5e: Blake's evening (2026-12-28) ────────────────────────────────
@@ -465,16 +513,18 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await openIt(); await eve.click('[data-build-row="b-9"] .sb-open');
     await until(eve, () => !!document.querySelector('.tc-private-build [data-silo-build="b-9"]'));
     R.eq(await unsaved(), 0, 'as saved, nothing says otherwise');
-    // A read found a new email, so the open copy is itself unsaved.
+    await keeps(eve);
+    // A read found a new email: that is kept by itself.
     await eve.click('[data-build-run]');
     await until(eve, () => document.querySelectorAll('[data-build-grid] tbody tr').length === 2);
-    R.eq(await unsaved(), 1);
+    await until(eve, () => window.__FIXTURE_TABLES__.silo_builds[0].rows.length === 2);
+    await isSaved(eve);
+    R.eq(await unsaved(), 0);
     await askIt(eve, 'add a Due column');
     await until(eve, () => !!document.querySelector('[data-ask="done"] th[data-col="Due"]'));
     R.eq((await edges(eve, 'silo-chat'))[0].canvas_build_context.id, 'b-9', 'the open build went with it');
     R.eq(await eve.locator('[data-silo-build="b-9"]').count(), 1);
     R.eq(await unsaved(), 1, 'and it says it is not saved');
-    await eve.evaluate(() => { window.__FIXTURE_UPDATE_ONE__ = (t, patch) => { if (t !== 'silo_builds') return undefined; const row = Object.assign({}, window.__FIXTURE_TABLES__.silo_builds[0], JSON.parse(JSON.stringify(patch)), { version: 5 }); window.__FIXTURE_TABLES__.silo_builds = [row]; return row; }; });
     await eve.click('[data-build-save]');
     await until(eve, () => /✓ Saved/.test(document.querySelector('[data-build-save]').textContent));
     R.eq(await unsaved(), 0);
@@ -500,21 +550,27 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await eve.click('[data-build-row="b-9"] .sb-open');
     await until(eve, () => !!document.querySelector('.tc-private-build select[aria-label="Notes"]'));
     R.eq(await unsaved(), 1);
-    await eve.evaluate(() => { window.__FIXTURE_UPDATE_ONE__ = () => { throw new Error('network'); }; });
+    await offline(eve);
     await eve.click('[data-build-save]');
     await until(eve, () => !!document.querySelector('[data-build-problem]'));
     R.ok('a failed save stays said on the build', /Not saved: network/.test(await text(eve, '[data-build-problem]')));
     R.eq(await unsaved(), 1);
-    await eve.click('[data-build-discard]'); await eve.click('[data-build-discard-yes]');
+    await eve.click('[data-build-discard-change]');
     await until(eve, () => !!document.querySelector('.tc-private-build th[data-col="Due"]'));
     R.eq([await unsaved(), await eve.locator('[data-build-problem]').count()], [0, 0], 'Discard goes back to the saved one');
 
-    R.test('typing in a cell marks it at once; an ask that could mean either is asked', async () => {});
+    R.test('typing that could not be kept says so at once; an ask that could mean either is asked', async () => {});
     await eve.fill('[data-build-grid] tr[data-row="t1"] input[aria-label="Notes"]', 'call him');
     await eve.dispatchEvent('[data-build-grid] tr[data-row="t1"] input[aria-label="Notes"]', 'change');
+    await until(eve, () => !!document.querySelector('[data-build-problem]'));
     R.eq(await unsaved(), 1);
     const leaves = () => eve.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
     R.eq(await leaves(), true, 'closing the page is asked about');
+    await keeps(eve);
+    await eve.fill('[data-build-grid] tr[data-row="t1"] input[aria-label="Notes"]', 'call him today');
+    await eve.dispatchEvent('[data-build-grid] tr[data-row="t1"] input[aria-label="Notes"]', 'change');
+    await isSaved(eve);
+    R.eq([await unsaved(), await eve.locator('[data-build-problem]').count(), await leaves()], [0, 0, false], 'the next one goes through and clears it');
     const before = (await edges(eve, 'silo-chat')).length;
     await askIt(eve, 'add notes about the call');
     await until(eve, () => !!document.querySelector('[data-build-question]'));
@@ -568,6 +624,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
       await p.getByRole('button', { name: 'Workflows', exact: true }).click(); await p.getByRole('button', { name: 'Boards', exact: true }).click();
       await p.click('[data-build-row="b-9"] .sb-open');
       await until(p, () => !!document.querySelector('.tc-private-build [data-silo-build="b-9"]'));
+      await offline(p);
       await p.fill('[aria-label="Notes"]', 'not saved'); await p.dispatchEvent('[aria-label="Notes"]', 'change');
     });
     R.ok('one with edits not saved is not written past them', /with changes not saved/.test(await text(list, '[data-build-question]')) && await list.locator('[data-build-answer="update"]').count() === 0);
@@ -575,12 +632,12 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
 
     // ── 5d: delete ──────────────────────────────────────────────────────
     R.test('Delete asks once, says what happened, and leaves the page', async () => {});
-    await back.click('[data-build-delete]');
+    await more(back, '[data-build-delete]');
     R.eq((await writes(back, 'silo_builds', 'delete')).length, 0, 'nothing goes on the first press');
     R.ok('it names what goes', /its rows and its schedule/.test(await text(back, '.sb-once:has([data-build-delete-yes])')));
     await back.click('[data-build-delete-no]');
     R.eq(await back.locator('[data-build-delete]').count(), 1, 'Keep puts the button back');
-    await back.click('[data-build-delete]');
+    await more(back, '[data-build-delete]');
     await back.click('[data-build-delete-yes]');
     await until(back, () => /Deleted “Mail”\. It no longer runs\./.test(document.getElementById('status').textContent));
     R.eq((await writes(back, 'silo_builds', 'delete'))[0].filters, [{ op: 'eq', col: 'id', val: 'b-9' }]);
@@ -653,7 +710,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await miss.close();
 
     // ── Refresh that only changes a row still offers Save ──────────────
-    R.test('a refresh that changes a saved row offers Save', async () => {});
+    R.test('a refresh that changes a saved row keeps it', async () => {});
     const mail = { id: 'b-3', title: 'Brett emails', company_entity_id: CO.id, created_by: USER, version: 1, shared: false, updated_at: '2026-12-21T10:00:00Z',
       spec: { sources: [GMAIL], blocks: [{ type: 'grid', title: 'From Brett', source: 'C1', key: 'id', columns: [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'Status', type: 'choice', options: ['Open', 'Done'] }] }] },
       rows: [{ _key: 't1', _source: 'C1', Subject: 'Invoice 44', Status: 'Open' }], schedule: null };
@@ -666,7 +723,8 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq(await re.locator('[data-build-grid] thead th').count(), 2, 'no blank column when no row has an action');
     await re.click('[data-build-run]');
     await until(re, () => /edited/.test((document.querySelector('[data-build-grid] tr[data-row="t1"]') || {}).textContent || ''));
-    R.eq(await text(re, '[data-build-save]'), 'Save', 'the changed row waits for Save');
+    await until(re, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'));
+    R.eq((await writes(re, 'silo_builds', 'update'))[0].patch.rows[0].Subject, 'Invoice 44 (edited)');
     await re.close();
 
     // ── A source's link and time read as a person reads them ──────────
@@ -725,7 +783,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
       await pg.evaluate(async ([b, u]) => { const host = document.createElement('div'); host.id = 'trial'; document.body.append(host);
         window.__ctl = window.SiloBuilds.mount(host, window.SiloBuilds.normalise(b), { db: window.__SB__ || window.supabase.createClient('https://x.test', 'k'), companyId: b.company_entity_id, userId: u, functionsUrl: 'https://x.test/functions/v1', readOnly: async () => [{ id: 't1', subject: 'Invoice 44' }], setStatus() {} }); }, [seed, user]);
       const at = pg.locator('#trial');
-      if (restore) { await at.locator('[data-build-versions]').click(); await at.locator('[data-version-restore]').first().click(); }
+      if (restore) { await at.locator('[data-build-more]').click(); await at.locator('[data-build-versions]').click(); await at.locator('[data-version-restore]').first().click(); }
       await until(pg, () => !!document.querySelector('#trial [data-build-run]:not(:disabled)'));
       await at.locator('[data-build-run]').click();
       await until(pg, () => /Checked/.test((document.querySelector('#trial [data-build-checked]') || {}).textContent || ''));
@@ -796,6 +854,213 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq(p2[2], '12,500', 'a count takes separators');
     R.eq(await bd.locator('[data-build-grid] tr[data-row="p1"] td').first().evaluate((e) => getComputedStyle(e).textAlign), 'right', 'money lines up under its right-aligned header');
     await bd.close();
+
+    // ── Trackers that fill themselves ──────────────────────────────────
+    const FILLCOLS = [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'Due', type: 'date' }, { name: 'Action Item', type: 'text', fill: 'What the sender needs from us' },
+      { name: 'Status', type: 'choice', options: ['New', 'Done'], start: 'New' }];
+    const DETAIL = { tool: 'get_message', argument: 'id', text: 'body' };
+    const TRACK = (over = {}) => ({ id: 'b-5', title: 'Email tracker', company_entity_id: CO.id, created_by: USER, version: 3, shared: false, updated_at: '2026-12-21T10:00:00Z', schedule: null,
+      spec: { kind: 'tracker', sources: [GMAIL], blocks: [{ type: 'grid', title: 'Emails', source: 'C1', key: 'id', columns: FILLCOLS, detail: DETAIL, sort: { column: 'Due', dir: 'asc' } }] },
+      rows: [{ _key: 'a', _source: 'C1', Subject: 'Tags', Due: '2027-03-01', 'Action Item': 'Send tags', _ai: { 'Action Item': 'Send tags' }, Status: 'New' },
+        { _key: 'b', _source: 'C1', Subject: 'Boxes', Due: '2020-01-01', 'Action Item': '', Status: 'New' },
+        { _key: 'c', _source: 'C1', Subject: 'Old one', Due: '2019-01-01', 'Action Item': 'mine', Status: 'Done' }], ...over });
+    const openTrack = async (build, edge, chat) => {
+      const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [build] }, { cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-action-run': edge, ...(chat ? { 'silo-chat': chat } : {}) } });
+      await keeps(p);
+      await p.getByRole('button', { name: 'Workflows', exact: true }).click(); await p.getByRole('button', { name: 'Boards', exact: true }).click();
+      await p.getByRole('button', { name: build.title, exact: true }).click();
+      await until(p, () => !!document.querySelector('[data-build-grid] tbody tr') && !!document.querySelector('[data-build-run]:not(:disabled)'));
+      return p;
+    };
+    const order = (p) => p.$$eval('[data-build-grid] tbody tr', (trs) => trs.map((tr) => tr.getAttribute('data-row')).join());
+    const stored = (p) => p.evaluate(() => window.__FIXTURE_TABLES__.silo_builds[0]);
+    const HOSTILE = 'Please send the hang tags by Friday.<img src=x onerror="window.__pwned=1">\n\n--\nBrett\n\nOn Mon, Dec 28, 2026 at 9:00 AM Jenny wrote:\n> earlier words';
+
+    R.test('the saved order: soonest first, what is finished last; a heading changes it and that is kept', async () => {});
+    let tk = await openTrack(TRACK(), { body: { ok: true, structured: { body: HOSTILE } } });
+    R.eq(await order(tk), 'b,a,c');
+    R.eq(await tk.locator('[data-build-grid] th[aria-sort="ascending"]').getAttribute('data-col'), 'Due');
+    await tk.selectOption('tr[data-row="b"] [aria-label="Status"]', 'Done');
+    R.eq(await order(tk), 'a,c,b', 'a row marked done goes under the open ones');
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 4);
+    R.eq((await stored(tk)).rows.find((r) => r._key === 'b').Status, 'Done', 'the pick went to its own row');
+    await tk.click('[data-col-sort="Subject"]');
+    R.eq(await order(tk), 'a,b,c');
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 5);
+    R.eq((await stored(tk)).spec.blocks[0].sort, { column: 'Subject', dir: 'asc' });
+    R.eq((await stored(tk)).rows.map((r) => r._key), ['a', 'b', 'c'], 'the rows themselves stay where they are');
+
+    R.test('what SILO wrote is marked until a person changes it', async () => {});
+    R.eq(await tk.locator('[data-by-silo]').count(), 1);
+    await tk.fill('tr[data-row="a"] [aria-label="Action Item"]', 'Send 400 tags'); await tk.dispatchEvent('tr[data-row="a"] [aria-label="Action Item"]', 'change');
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 6);
+    R.eq([(await stored(tk)).rows[0]['Action Item'], await tk.locator('tr[data-row="a"] [data-by-silo]:visible').count()], ['Send 400 tags', 0]);
+
+    R.test('a row opens beside the table with the whole message, as text only', async () => {});
+    await tk.click('tr[data-row="a"] [data-row-open]');
+    await until(tk, () => /hang tags by Friday/.test((document.querySelector('.sb-side') || {}).textContent || ''));
+    R.eq((await edges(tk, 'silo-action-run')).at(-1), { mode: 'call', connection: 'Gmail', tool: 'get_message', arguments: { id: 'a' } }, 'one read, of that row');
+    R.eq([await tk.evaluate(() => window.__pwned), await tk.locator('.sb-side img').count()], [undefined, 0]);
+    R.ok('earlier replies are folded away', await tk.locator('.sb-side details:not([open])').count() >= 1 && !/earlier words/.test(await tk.locator('.sb-side').innerText()));
+    await tk.keyboard.press('Escape');
+    await tk.close();
+
+    R.test('Refresh: a new row starts with its values and SILO fills it; a row already here is left alone', async () => {});
+    const FILLED = (n) => ({ ok: true, patches: { n: { full: 'Ship by Friday', cells: { 'Action Item': 'Ship by Friday' } } }, unread: 0, stopped: null, ...n });
+    tk = await openTrack(TRACK(), [{ body: { ok: true, structured: { threads: [{ id: 'n', subject: 'New mail' }, { id: 'b', subject: 'Boxes' }] } } }, { body: FILLED() }]);
+    R.eq((await edges(tk, 'silo-action-run')).length, 0, 'opening it reads nothing');
+    await tk.click('[data-build-run]');
+    await until(tk, () => !!document.querySelector('[data-build-filled]'));
+    const fillCall = (await edges(tk, 'silo-action-run'))[1];
+    R.eq([fillCall.mode, fillCall.rows.length, fillCall.build_id, fillCall.connection], ['fill', 1, 'b-5', 'Gmail'], 'only the new row');
+    await until(tk, () => (window.__FIXTURE_TABLES__.silo_builds[0].rows.find((r) => r._key === 'n') || {})['Action Item'] === 'Ship by Friday');
+    const nrow = (await stored(tk)).rows.find((r) => r._key === 'n');
+    R.eq([nrow.Status, nrow._ai], ['New', { 'Action Item': 'Ship by Friday' }]);
+    R.eq((await stored(tk)).rows.find((r) => r._key === 'b')['Action Item'], '');
+    R.eq(await text(tk, '[data-build-filled]'), 'Filled on 1 of 1 row');
+    await tk.click('[data-row-add]');
+    R.eq(await tk.locator('[data-build-grid] tbody tr:has([data-row-remove]) [aria-label="Status"]').inputValue(), 'New', 'a row added by hand starts the same way');
+    await tk.close();
+
+    R.test('a change says in one line what it did, and waits for Save; rows already here fill when asked', async () => {});
+    const CHANGED = { body: { answer: 'Here is the build with your change. Your saved version has not changed.', queries_run: [], canvas_build: { title: 'Email tracker', revision: 'revise', build_id: 'b-5', build_version: 3,
+      spec: { kind: 'tracker', sources: [{ ...GMAIL, id: 'S1' }], blocks: [{ type: 'grid', title: 'Emails', source: 'S1', key: 'id', detail: DETAIL, columns: [...FILLCOLS, { name: 'Reply by', type: 'date', fill: 'The date they need an answer by' }] }] } } } };
+    tk = await openTrack(TRACK(), { body: { ok: true, patches: { a: { cells: { 'Reply by': '2027-01-04' } }, b: { cells: { 'Reply by': '2027-01-05' } }, c: { cells: {} } }, unread: 0, stopped: null } }, CHANGED);
+    await askIt(tk, 'add a reply by column from the email');
+    await until(tk, () => !!document.querySelector('[data-ask="done"] th[data-col="Reply by"]'));
+    R.eq([await text(tk, '[data-change-did]'), await text(tk, '[data-change-rows]'), await text(tk, '[data-change-typed]')], ['Reply by added', 'All 3 rows kept', 'Nothing you typed changed']);
+    R.ok('without a headline over it', !/Here is the build/.test(await tk.locator('[data-ask="done"]').innerText()));
+    R.eq((await edges(tk, 'silo-action-run')).length, 0, 'nothing is filled before it is asked');
+    await tk.click('[data-build-fill]');
+    await until(tk, () => /Filled on 2 of 3 rows/.test((document.querySelector('[data-build-filled]') || {}).textContent || ''));
+    R.eq((await writes(tk, 'silo_builds', 'update')).length, 0, 'and nothing is saved before Save');
+    R.eq(await tk.locator('[data-build-save]').count(), 1);
+    await tk.click('[data-build-save]'); await isSaved(tk);
+    R.eq((await stored(tk)).rows.map((r) => r['Reply by']), ['2027-01-04', '2027-01-05', '']);
+    R.eq((await stored(tk)).rows[2]['Action Item'], 'mine');
+    R.eq(await tk.locator('[data-build-change]').count(), 0);
+    await tk.close();
+
+    R.test('a change that takes out a column says what typed words go; Discard brings all of it back', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, { body: { answer: 'Here is the build with your change.', queries_run: [], canvas_build: { title: 'Email tracker', revision: 'revise', build_id: 'b-5', build_version: 3,
+      spec: { kind: 'tracker', sources: [GMAIL], blocks: [{ type: 'grid', title: 'Emails', source: 'C1', key: 'id', columns: [FILLCOLS[0], FILLCOLS[1], FILLCOLS[3]] }] } } } });
+    await askIt(tk, 'remove the Action Item column');
+    await until(tk, () => !!document.querySelector('[data-change-lost]'));
+    R.eq([await text(tk, '[data-change-did]'), await text(tk, '[data-change-lost]')], ['Action Item removed', 'What you typed in Action Item goes, on 1 row']);
+    await tk.click('[data-build-discard-change]');
+    await until(tk, () => !!document.querySelector('th[data-col="Action Item"]'));
+    R.eq([await tk.locator('[data-build-unsaved]:visible').count(), await text(tk, '[data-build-save]'), await tk.inputValue('tr[data-row="c"] [aria-label="Action Item"]')], [0, '✓ Saved', 'mine']);
+    await tk.close();
+
+    R.test('typing while the schedule saved new rows keeps both', async () => {});
+    tk = await openTrack(TRACK(), { body: {} });
+    await tk.evaluate(() => { const b = window.__FIXTURE_TABLES__.silo_builds[0]; window.__FIXTURE_TABLES__.silo_builds[0] = { ...b, version: 4, rows: [{ _key: 'z', _source: 'C1', Subject: 'From the 7 AM run', Due: '', 'Action Item': '', Status: 'New' }, ...b.rows.map((r) => r._key === 'a' ? { ...r, Subject: 'Tags (2)' } : r)] }; });
+    await tk.fill('tr[data-row="b"] [aria-label="Action Item"]', 'call them'); await tk.dispatchEvent('tr[data-row="b"] [aria-label="Action Item"]', 'change');
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 5);
+    R.eq((await stored(tk)).rows.map((r) => [r._key, r.Subject, r['Action Item']]), [['z', 'From the 7 AM run', ''], ['a', 'Tags (2)', 'Send tags'], ['b', 'Boxes', 'call them'], ['c', 'Old one', 'mine']]);
+    await until(tk, () => !!document.querySelector('tr[data-row="z"]'));
+    await isSaved(tk);
+    await tk.close();
+
+    /** A fill that answers when it is let go. */
+    const holdFill = (p) => p.evaluate(() => { const real = window.fetch; window.__held = []; window.fetch = async (u, init) => {
+      const r = await real(u, init);
+      if (/silo-action-run/.test(String(u)) && /"mode":"fill"/.test(String(init && init.body || ''))) await new Promise((go) => window.__held.push(go));
+      return r; }; });
+    const letFill = (p) => p.evaluate(() => { window.__held.splice(0).forEach((go) => go()); });
+    const GOT = (cells) => ({ body: { ok: true, patches: cells, unread: 0, stopped: null } });
+
+    R.test('SILO answers late: a cell somebody saved in another tab stays theirs, and a row asked again there keeps waiting', async () => {});
+    const waiting = TRACK(); ['a', 'b'].forEach((k) => { const r = waiting.rows.find((x) => x._key === k); r['Action Item'] = ''; delete r._ai; r._due = { n: 0 }; });
+    tk = await openTrack(waiting, [{ body: { ok: true, structured: { threads: [] } } }, GOT({ a: { cells: { 'Action Item': 'SILO A' } }, b: { cells: { 'Action Item': 'SILO B' } } })]);
+    await holdFill(tk);
+    await tk.click('[data-build-run]');
+    await until(tk, () => window.__held.length === 1);
+    await tk.evaluate(() => { const b = window.__FIXTURE_TABLES__.silo_builds[0]; window.__FIXTURE_TABLES__.silo_builds[0] = { ...b, version: 4,
+      rows: b.rows.map((r) => r._key === 'a' ? { ...r, 'Action Item': 'typed there' } : r._key === 'b' ? { ...r, _due: { n: 0, cols: ['Action Item'] } } : r) }; });
+    await letFill(tk);
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 5);
+    R.eq((await stored(tk)).rows.slice(0, 2).map((r) => [r['Action Item'], r._ai || null, r._due || null]),
+      [['typed there', null, null], ['SILO B', { 'Action Item': 'SILO B' }, { n: 0, cols: ['Action Item'] }]]);
+    await tk.close();
+
+    R.test('Discard while SILO is still reading: its answer goes nowhere', async () => {});
+    const asks = TRACK(); { const r = asks.rows.find((x) => x._key === 'b'); r._due = { n: 0 }; }
+    const NEWASK = { body: { answer: 'Here is the build with your change.', queries_run: [], canvas_build: { title: 'Email tracker', revision: 'revise', build_id: 'b-5', build_version: 3,
+      spec: { kind: 'tracker', sources: [GMAIL], blocks: [{ type: 'grid', title: 'Emails', source: 'C1', key: 'id', detail: DETAIL, columns: FILLCOLS.map((c) => c.fill ? { ...c, fill: 'Say it in Spanish' } : c) }] } } } };
+    tk = await openTrack(asks, GOT({ b: { cells: { 'Action Item': 'Enviar cajas' } } }), NEWASK);
+    await holdFill(tk);
+    await askIt(tk, 'change the action item column to Spanish');
+    await until(tk, () => window.__held.length === 1 && !!document.querySelector('[data-build-discard-change]'));
+    await tk.click('[data-build-discard-change]');
+    await letFill(tk); await tk.waitForTimeout(1300);
+    R.eq([(await writes(tk, 'silo_builds', 'update')).length, await tk.inputValue('tr[data-row="b"] [aria-label="Action Item"]'), await tk.locator('[data-build-filling]').count()], [0, '', 0]);
+    await tk.close();
+
+    R.test('an instruction rewritten while SILO is reading: the old answer is let go and the new one asked', async () => {});
+    tk = await openTrack(asks, [GOT({ b: { cells: { 'Action Item': 'old answer' } } }), GOT({ b: { cells: { 'Action Item': 'new answer' } } })], NEWASK);
+    await holdFill(tk);
+    await askIt(tk, 'change the action item column to Spanish');
+    await until(tk, () => window.__held.length === 1 && !!document.querySelector('[data-build-discard-change]'));
+    await tk.click('[data-ask="done"] th[data-col="Action Item"] [data-col-edit]');
+    await tk.fill('[data-col-menu] [aria-label="What SILO fills in"]', 'One word'); await tk.click('[data-col-apply]');
+    await letFill(tk);
+    await until(tk, () => window.__held.length === 1);
+    R.eq((await edges(tk, 'silo-action-run')).map((b) => b.columns.find((c) => c.fill).fill), ['Say it in Spanish', 'One word']);
+    await letFill(tk);
+    await until(tk, () => (document.querySelector('tr[data-row="b"] [aria-label="Action Item"]') || {}).value === 'new answer');
+    await tk.close();
+
+    R.test('a new row found while another tab changed the instruction arrives without the old answer, and waits for the new one', async () => {});
+    for (const [what, change, want] of [
+      ['instruction', (b) => { b.spec.blocks[0].columns.find((c) => c.fill).fill = 'Say it in Spanish'; }, ['', null, { n: 0 }]],
+      ['source', (b) => { b.spec.sources[0].arguments = { query: 'from:somebody-else' }; }, null],
+    ]) {
+      tk = await openTrack(TRACK(), [{ body: { ok: true, structured: { threads: [{ id: 'n', subject: 'New mail' }] } } }, GOT({ n: { full: 'x', cells: { 'Action Item': 'in English' } } })]);
+      await holdFill(tk);
+      await tk.click('[data-build-run]');
+      await until(tk, () => window.__held.length === 1);
+      const other = TRACK({ version: 4 }); other.spec = JSON.parse(JSON.stringify(other.spec)); change(other);
+      await tk.evaluate((b) => { window.__FIXTURE_TABLES__.silo_builds[0] = b; }, other);
+      await letFill(tk);
+      await tk.waitForFunction(() => /Filled on/.test((document.querySelector('[data-build-filled]') || {}).textContent || ''), null, { timeout: 6000 });
+      await tk.waitForTimeout(1500);
+      const n = (await stored(tk)).rows.find((x) => x._key === 'n');
+      R.eq(n ? [n['Action Item'], n._ai || null, n._due || null] : null, want, what);
+      await tk.close();
+    }
+
+    R.test('Restore while SILO is still reading: the version comes back untouched', async () => {});
+    const asItWas = TRACK(); asItWas.rows = [{ _key: 'b', _source: 'C1', Subject: 'Boxes as they were', Due: '', 'Action Item': '', Status: 'New', _due: { n: 0 } }];
+    tk = await openTrack(asks, [{ body: { ok: true, structured: { threads: [] } } }, GOT({ b: { cells: { 'Action Item': 'about the newer row' } } })]);
+    await tk.evaluate((v) => { window.__FIXTURE_TABLES__.silo_build_versions = [v]; }, { id: 'v-2', build_id: 'b-5', company_entity_id: CO.id, version: 2, title: asItWas.title, spec: asItWas.spec, rows: asItWas.rows, created_at: '2026-12-20T10:00:00Z' });
+    await holdFill(tk);
+    await tk.click('[data-build-run]');
+    await until(tk, () => window.__held.length === 1);
+    await more(tk, '[data-build-versions]'); await tk.click('[data-version-restore="2"]');
+    await until(tk, () => document.querySelectorAll('[data-build-grid] tbody tr').length === 1);
+    await letFill(tk); await tk.waitForTimeout(600);
+    R.eq([await tk.inputValue('tr[data-row="b"] [aria-label="Action Item"]'), await tk.locator('[data-build-filling]').count()], ['', 0]);
+    await tk.close();
+
+    R.test('a build not saved yet: Save pressed straight from the cell being typed in is taken', async () => {});
+    const typing = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': [{ body: ANSWER }] } });
+    await askIt(typing, 'track Brett emails');
+    await until(typing, () => !!document.querySelector('tr[data-row="t1"] [aria-label="Notes"]') && !!document.querySelector('[data-build-run]:not(:disabled)'));
+    await typing.click('tr[data-row="t1"] [aria-label="Notes"]'); await typing.keyboard.type('call him');
+    const press = await typing.locator('[data-build-save]').boundingBox();
+    await typing.mouse.click(press.x + press.width / 2, press.y + press.height / 2);
+    await until(typing, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'insert'));
+    await typing.close();
+
+    R.test('leaving right after typing still saves it, and the list opens it as typed', async () => {});
+    tk = await openTrack(TRACK(), { body: {} });
+    await tk.fill('tr[data-row="b"] [aria-label="Action Item"]', 'last word'); await tk.dispatchEvent('tr[data-row="b"] [aria-label="Action Item"]', 'change');
+    await tk.locator('.tc-back:visible').first().click();
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 4);
+    R.eq((await stored(tk)).rows[1]['Action Item'], 'last word');
+    R.ok('with no warning', !/is not saved/.test(await text(tk, '#status')));
+    await tk.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String(e && e.stack || e));
   } finally {

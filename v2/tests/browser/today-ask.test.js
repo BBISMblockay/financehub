@@ -845,7 +845,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await reopened.getByRole('textbox',{name:'Item',exact:true}).inputValue(),'Confirm sample date');
     R.eq(await reopen.locator('dialog[open]').count(),0,'reopened on canvas');
     await reopened.getByRole('combobox',{name:'Status',exact:true}).selectOption('Done');
-    await reopened.locator('[data-build-save]').click();
+    // Nothing is pressed: a saved build keeps what is changed in it.
     await until(reopen, () => window.__QUERIES__.some(q => q.table==='silo_builds' && q._op==='update'));
     const upd = await reopen.evaluate(() => window.__QUERIES__.find(q => q.table==='silo_builds' && q._op==='update'));
     R.eq(upd.patch.rows[0].Status, 'Done', 'the edit is saved on the same build');

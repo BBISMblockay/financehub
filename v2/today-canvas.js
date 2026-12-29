@@ -3623,6 +3623,7 @@
     var left = S.mode !== mode && (S.mode === 'silo-build' ? S.siloBuild : S.mode === 'ask' ? S.ask : null);
     // A change asked for carries what is not saved with it.
     var carried = mode === 'ask' && S.ask && S.ask.buildRevision;
+    if (left && left.buildCtl && left.buildCtl.saving) void left.buildCtl.settle();
     if (left && !carried && left.buildCtl && left.buildCtl.unsaved && unsavedBuilds().indexOf(left) >= 0) status('“' + clip(buildOf(left).title, 60) + '” is not saved. Its changes are in Boards while this page is open.', 'warn', 8000);
     if (!arrived) S.moves += 1;
     S.actionChoices = null;
@@ -3973,6 +3974,9 @@
       rowWork: function (node, board) { state.work = rowWork(node, board); return state.work.table; },
       // A change SILO made to a saved build is not saved until the person saves it.
       changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
+      // What the change was made to: Discard goes back to it, with what was not saved in it.
+      base: state.buildRevision && !state.buildMissed && state.buildRevision.mode !== 'fork' ? state.buildRevision.base : null,
+      baseDirty: !!(state.buildRevision && (state.fromChat ? state.buildRevision.from : state.buildRevision.changed)),
       onSaved: function (b) {
         state.build = b;
         if (S.siloBuild && S.siloBuild !== state && buildOf(S.siloBuild).id === b.id && !S.siloBuild.buildCtl.dirty) S.siloBuild = null;
@@ -3999,14 +4003,14 @@
   function unsavedBuilds() {
     var held = (S.unsavedBuilds || []).slice();
     [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl && held.indexOf(s) < 0) held.push(s); });
-    held = held.filter(function (s) { return s === S.siloBuild || !s.phase ? s.buildCtl && s.buildCtl.dirty : s.buildCtl && s.buildCtl.unsaved; });
+    held = held.filter(function (s) { return !(s.buildCtl && s.buildCtl.saving); }).filter(function (s) { return s === S.siloBuild || !s.phase ? s.buildCtl && s.buildCtl.dirty : s.buildCtl && s.buildCtl.unsaved; });
     // Of two copies of one build, the one changed last.
     held = held.filter(function (s, i) { var id = buildOf(s).id; return !id || !held.slice(i + 1).some(function (x) { return buildOf(x).id === id; }); });
     held.forEach(function (s) { if (!s.key) s.key = 'answer:' + s.at; });
     return S.unsavedBuilds = held;
   }
   // Closing or reloading the page would lose them, so the browser asks first.
-  window.addEventListener('beforeunload', function (ev) { if (S.preview && unsavedBuilds().length) { ev.preventDefault(); ev.returnValue = ''; } });
+  window.addEventListener('beforeunload', function (ev) { if (S.preview && (unsavedBuilds().length || [S.siloBuild, S.ask].some(function (s) { return s && s.buildCtl && s.buildCtl.saving; }))) { ev.preventDefault(); ev.returnValue = ''; } });
   /* ------------------------------------------------- guided setup */
   // A new company's owner is taken to it unless they are already doing
   // something: a press, an open answer or a half-typed question comes first.
@@ -5278,10 +5282,12 @@
       if (!a.build) main.appendChild(el('h2', 'tc-headline tc-ask-heading' + (a.tiles ? '' : ' tc-ask-heading--own'), a.tiles ? a.tiles.title : 'SILO’s answer'));
       var answer = el('article', 'tc-beacon-answer');
       answer.setAttribute('data-current-beacon-answer', '');
-      if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, a.res.answer);
-      else answer.textContent = a.res.answer;
-      leadSentence(answer);
-      main.appendChild(answer);
+      // A build says itself what changed; only what it cannot say is left.
+      var said = a.build ? a.res.answer.replace(/^Here is (?:the build|the new build|your build)\b[^.]*\.\s*(?:Your saved version has not changed\.|It is not saved yet\.)?\s*/, '') : a.res.answer;
+      if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, said);
+      else answer.textContent = said;
+      if (a.build) answer.classList.add('tc-build-said'); else leadSentence(answer);
+      if (said) main.appendChild(answer);
       appendOriginalProposal(main, a.replyTurn);
       if (a.build && window.SiloBuilds) {
         main.classList.add('tc-build-answer');

@@ -16,6 +16,7 @@
 //   overwrite     a run stores its rows over an edit saved meanwhile
 //   doubleclaim   a claimed build stays due, so two runs take one slot
 //   noversion     a change keeps no earlier version
+//   typing*       20261229020000: which saves are one sitting of typing
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -26,7 +27,7 @@ const MIGRATION = new URL('../../supabase/migrations/20261222030000_silo_builds.
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_builds.sql', import.meta.url);
 
 const MUT = process.env.SILO_BUILDS_MUTATION || '';
-const MUTS = ['sharedrows', 'sharedanyco', 'forgedclaim', 'anysql', 'readasrunner', 'nolive', 'overwrite', 'doubleclaim', 'noversion'];
+const MUTS = ['sharedrows', 'sharedanyco', 'forgedclaim', 'anysql', 'readasrunner', 'nolive', 'overwrite', 'doubleclaim', 'noversion', 'typingalways', 'typingrows', 'typingdesign', 'typingbase', 'typingforever', 'typingpurge'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 function mutate(sql) {
   const swap = (from, to) => {
@@ -319,4 +320,45 @@ test('H  the v2 runner works for the production-shaped non-superuser definer, wh
   await db.exec('revoke execute on function public.silo_build_claim_v2(integer) from authenticated;');
   const verification = await readFile(new URL('../../supabase/verify_v2_schema.d/silo_build_runner_safe_refresh.sql', import.meta.url), 'utf8');
   assert.equal(Object.values(await one(verification.replace(/;\s*$/, '')))[0], 'OK');
+});
+
+test('typing that saves itself is one version a sitting; a design change, a row that goes and a run each keep the one before', async () => {
+  const TYPING = new URL('../../supabase/migrations/20261229020000_builds_typing_keeps_versions_useful.sql', import.meta.url);
+  let sql = await readFile(TYPING, 'utf8');
+  const swap = (a, b) => { if (!sql.includes(a)) throw new Error('mutation: pattern missing'); sql = sql.replace(a, b); };
+  if (MUT === 'typingalways') swap('if not v_typing then', 'if true then');
+  if (MUT === 'typingrows') { swap('      and not exists (', '      and (true or not exists ('); swap('n(r));', 'n(r)));'); }
+  if (MUT === 'typingdesign') swap('      and (new.title, new.spec) is not distinct from (old.title, old.spec)\n', '');
+  if (MUT === 'typingbase') swap('      and (v_last.title, v_last.spec) is not distinct from (old.title, old.spec)\n', '');
+  if (MUT === 'typingforever') swap("      and v_last.created_at > pg_catalog.now() - interval '10 minutes'\n", '');
+  if (MUT === 'typingpurge') swap('desc limit 50)', 'desc limit 500)');
+  await asOwner();
+  for (let i = 0; i < 2; i++) for (const x of splitSqlStatements(sql)) if (x.text.trim()) await db.exec(x.text);
+  await as(U1);
+  const spec = (n) => JSON.stringify({ blocks: [{ type: 'grid', title: n }], sources: [] });
+  const { id } = await one("insert into public.silo_builds (company_entity_id, title, spec, rows) values ($1, 'Typed', $2::jsonb, $3::jsonb) returning id", [A, spec('a'), JSON.stringify([{ _key: 'r1', N: '' }, { _key: 'r2', N: '' }])]);
+  const rows = (...r) => db.query('update public.silo_builds set rows = $2::jsonb where id = $1', [id, JSON.stringify(r.map(([k, N]) => ({ _key: k, N })))]);
+  const kept = async () => (await all('select version from public.silo_build_versions where build_id = $1 order by version', [id])).map((v) => v.version);
+  const version = async () => (await one('select version from public.silo_builds where id = $1', [id])).version;
+  await rows(['r1', 'a'], ['r2', '']); await rows(['r1', 'ab'], ['r2', '']); await rows(['r1', 'ab'], ['r2', 'c'], ['r3', 'd']);
+  assert.deepEqual([await kept(), await version()], [[1], 4], 'a sitting is one version, and every save still moves the number');
+  await db.query('update public.silo_builds set spec = $2::jsonb where id = $1', [id, spec('b')]);
+  assert.deepEqual(await kept(), [1, 4], 'a changed design keeps the one before it');
+  await rows(['r1', 'x'], ['r2', 'c'], ['r3', 'd']);
+  assert.deepEqual(await kept(), [1, 4, 5], 'the first typing on a new design keeps that design');
+  await rows(['r1', 'y'], ['r2', 'c'], ['r3', 'd']);
+  await rows(['r1', 'y'], ['r3', 'd']);
+  assert.deepEqual(await kept(), [1, 4, 5, 7], 'a row that goes can be got back');
+  await asOwner(); await db.query("update public.silo_build_versions set created_at = now() - interval '11 minutes' where build_id = $1", [id]); await as(U1);
+  await rows(['r1', 'z'], ['r3', 'd']);
+  assert.deepEqual(await kept(), [1, 4, 5, 7, 8], 'a later sitting is its own version');
+  await asRunner(); await rows(['r1', 'z'], ['r3', 'e']);
+  await as(U1); await rows(['r1', 'zz'], ['r3', 'e']);
+  assert.deepEqual(await kept(), [1, 4, 5, 7, 8, 9, 10], 'a run keeps the one before it, and the first typing after keeps the run');
+  for (let i = 0; i < 55; i++) await db.query('update public.silo_builds set spec = $2::jsonb where id = $1', [id, spec('n' + i)]);
+  const all50 = await kept();
+  assert.equal(all50.length, 50); assert.equal(all50.at(-1), await version() - 1, 'the newest fifty stay');
+  await asOwner();
+  const check = await readFile(new URL('../../supabase/verify_v2_schema.d/silo_builds_typing_versions.sql', import.meta.url), 'utf8');
+  assert.equal(Object.values(await one(check.replace(/;\s*$/, '')))[0], 'OK');
 });

@@ -400,6 +400,8 @@ on:
       - 'scripts/tests/silo-builds-database.test.mjs'
       - 'supabase/migrations/20261222030000_silo_builds.sql'
       - 'supabase/verify_v2_schema.d/silo_builds.sql'
+      - 'supabase/migrations/20261229020000_builds_typing_keeps_versions_useful.sql'
+      - 'supabase/verify_v2_schema.d/silo_builds_typing_versions.sql'
       - 'scripts/tests/bank-balances-view-database.test.mjs'
       - 'supabase/migrations/20261222090000_bank_balances_view.sql'
       - 'supabase/verify_v2_schema.d/bank_account_balances_v.sql'
@@ -410,6 +412,8 @@ on:
       - 'supabase/verify_v2_schema.d/data_connections_v.sql'
       - 'scripts/tests/silo-build-runner.test.mjs'
       - 'scripts/tests/silo-build-core.test.mjs'
+      - 'scripts/tests/silo-build-fill.test.mjs'
+      - 'supabase/functions/_shared/silo-build-fill.mjs'
       - 'supabase/functions/silo-build-run/**'
       - 'supabase/functions/_shared/silo-build-core.mjs'
       - 'v2/silo-build-core.mjs'
@@ -4562,6 +4566,14 @@ jobs:
             if [ "$rc" = 0 ]; then echo "::error::mutation $m did not fail the runner suite"; exit 1; fi
             if printf '%s' "$out" | grep -q 'could not find its target'; then echo "::error::mutation $m no longer matches the source"; exit 1; fi
             echo "$m failed the runner suite, as it must"
+          done
+          node --test scripts/tests/silo-build-fill.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-build-fill.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
+          for m in $names; do
+            out="$(SILO_BUILD_FILL_MUTATION="$m" node --test scripts/tests/silo-build-fill.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then echo "::error::mutation $m did not fail the fill suite"; exit 1; fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then echo "::error::mutation $m no longer matches the source"; exit 1; fi
+            echo "$m failed the fill suite, as it must"
           done
   operation-catalog-database:
     name: Operation catalog regressions

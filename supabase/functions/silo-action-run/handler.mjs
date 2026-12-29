@@ -28,6 +28,8 @@
 // that said plainly, because the far side may or may not have sent it -- and
 // the email stays claimed in SILO, where a person can put it back.
 
+import { cleanColumn, cleanDetail, needsFill, COLUMNS_MAX, FILL_LIMIT } from '../_shared/silo-build-core.mjs';
+import { fillRows } from '../_shared/silo-build-fill.mjs';
 import { cleanDraftChanges, meansNewest } from './po-email-changes.mjs';
 import { callTool as callToolInDialect, listTools, McpError, pickRecordProof } from './mcp-client.mjs';
 // One place refreshes a token, and one place decides that a sign-in is over.
@@ -246,6 +248,19 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
         if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
         console.error('[silo-action-run] read failed', { message: String(error?.message || error) });
         return reply({ error: 'That connected system could not be read.' }, 500);
+      }
+    }
+
+    // THE NEW ROWS OF A PERSON'S OWN BUILD: read in full through their own
+    // connection and filled in where a column asks for it. It answers with
+    // values for the page to lay in; the build is not written and nothing is sent.
+    if (String(body?.mode || '') === 'fill') {
+      try {
+        return reply({ ok: true, ...(await fillBuildRows({ body, caller, admin, env, fetchImpl, now, userId: identity.user.id })) });
+      } catch (error) {
+        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        console.error('[silo-action-run] fill failed', { message: String(error?.message || error) });
+        return reply({ error: 'The new rows could not be filled in.' }, 500);
       }
     }
 
@@ -2237,6 +2252,35 @@ export function isReadBlip(error) {
   if (error.kind !== 'error') return false;
   const status = error.status;
   return status === null || status === undefined || status === 502 || status === 503 || status === 504;
+}
+
+const FILL_MS = 50000;
+async function fillBuildRows({ body, caller, admin, env, fetchImpl, now, userId }) {
+  const columns = (Array.isArray(body.columns) ? body.columns : []).slice(0, COLUMNS_MAX).map(cleanColumn).filter(Boolean);
+  const detail = body.detail ? cleanDetail(body.detail) : null;
+  const rows = (Array.isArray(body.rows) ? body.rows : []).slice(0, FILL_LIMIT)
+    .filter((r) => r && typeof r === 'object' && !Array.isArray(r) && r._key != null && JSON.stringify(r).length <= 40000)
+    .map((r) => ({ ...r, _key: String(r._key).slice(0, 200), _due: { n: Number.isInteger(r._due?.n) ? r._due.n : 0, ...(Array.isArray(r._due?.cols) ? { cols: r._due.cols.map(String) } : {}) } }));
+  if (!rows.length || !needsFill(columns, detail)) return { patches: {}, unread: 0, stopped: null };
+  const { data: company, error } = await caller.rpc('active_company_id');
+  if (error || !company) throw new Refusal('Choose a workspace first.', 409);
+  let visible = null;
+  const list = async () => {
+    const { data, error: listError } = await caller.from('silo_mcp_connections_v')
+      .select('id,label,company_entity_id,catalog_slug,server_url,tool_allowlist,write_allowlist,enabled').eq('enabled', true);
+    if (listError) throw new Refusal('Connections could not be read.', 502);
+    return data || [];
+  };
+  const build = typeof body.build_id === 'string' && /^[0-9a-f-]{36}$/i.test(body.build_id) ? body.build_id : null;
+  const { patches, unread, stopped } = await fillRows({
+    rows, columns, detail, deadline: Date.now() + FILL_MS,
+    read: async (toolName, args) => {
+      visible ||= list();
+      return readVisibleConnection({ rows: await visible, label: String(body.connection || '').trim(), toolName, args, admin, fetchImpl, now, userId });
+    },
+    ai: { db: admin, fetchImpl, apiKey: env('ANTHROPIC_API_KEY'), model: env('BUILD_FILL_MODEL'), companyId: company, userId, sourceRef: build, newId: () => crypto.randomUUID() },
+  });
+  return { patches, unread, stopped };
 }
 
 async function callConnectedTool({ label, connectionId, toolName, args, caller, admin, fetchImpl, now, userId }) {
