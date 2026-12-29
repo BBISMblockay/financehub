@@ -99,6 +99,16 @@ export const QUICK_MAX_FAILED = 3;
 /** Later than this there is no room for the full model to do better. */
 export const HAND_OVER_LATEST_MS = 140_000;
 
+// The small model is not shown the look-ups behind an earlier answer, and at
+// times tells the person that answer was never checked. Only a paragraph that
+// names the earlier answer AND says it was unchecked: "I haven't checked
+// QuickBooks" is a limit of this answer, and a figure corrected against a new
+// look-up is a correction.
+const EARLIER = /\b(?:(?:my|the|that) (?:last|earlier|previous|prior|first) (?:answer|reply|response|message|table|figures?|numbers?)|(?:I|I'd|I had) (?:\w+ )?(?:gave|told you|said|listed|quoted) (?:\w+ )?(?:earlier|before))\b/i;
+const UNCHECKED = /\b(?:(?:had|did|have)(?: not|n['’]t) (?:\w+ )?(?:check|quer|run\b|ran\b|verif|pull|look)\w*|(?:was|were|are|is)(?: not|n['’]t) (?:\w+ )?(?:backed|verified|checked|pulled|drawn|taken|based)|beyond what I (?:had )?(?:check|verif|look)\w*|unverified)/i;
+/** @param {string} text */
+export const takesBack = (text) => String(text || '').split(/\n\s*\n/).some((p) => EARLIER.test(p) && UNCHECKED.test(p));
+
 /** Why the small model's response should be set aside for the full model, or
  *  null to go on with it. Read before any of its tools run.
  *  @param {{ tools?: string[], text?: string, stopReason?: string, round?: number, looked?: number, failed?: number }} o
@@ -110,6 +120,7 @@ export function handOverReason({ tools = [], text = '', stopReason = '', round =
   if (tools.length) return round + 1 >= QUICK_MAX_ROUNDS ? 'long' : failed >= QUICK_MAX_FAILED ? 'failing' : null;
   if (stopReason === 'pause_turn' || stopReason === 'max_tokens') return null;
   if (!String(text).trim()) return 'empty';
+  if (takesBack(text)) return 'takes_back';
   return goesNowhere(text, looked) ? 'dead_end' : null;
 }
 
