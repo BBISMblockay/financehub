@@ -197,7 +197,7 @@ import {
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
 import { readOnlyClient, readOnlyFetch } from './rehearsal-lib.mjs';
 import { requestSavings, bankAllowed, cacheTranscript, briefConnectionsSection, describeConnectedTools, DESCRIBE_CONNECTED_TOOL, namesOnlyIndex } from './savings-lib.mjs';
-import { DEFAULT_QUICK_MODEL, HAND_OVER_LATEST_MS, HAND_OVER_TOOL, QUICK_RULE, QUICK_READS, handOverReason, mergeCredit, quickModelOn, startsQuick } from './quick-model-lib.mjs';
+import { DEFAULT_QUICK_MODEL, HAND_OVER_LATEST_MS, QUICK_RULE, QUICK_READS, handOverReason, mergeCredit, quickModelOn, quickTools, startsQuick } from './quick-model-lib.mjs';
 import { DEFAULT_CHAT_MODEL, modelRequestControls, resolveEffort, steerForcedTool, bankChatModel } from './model-request-lib.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
 import { classifyRequestMode } from './request-mode-lib.mjs';
@@ -2196,7 +2196,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // What this person can do here, whatever they ask. `steady` caches it for
     // the hour with the workspace block instead of rewriting it per question.
     const steadyRules = [nextStepsOn ? NEXT_STEPS_RULE : '', beaconReceiptBoundary, operationsSection, tilesOffered ? BUILD_RULE : '', noMailboxRule];
-    const keepSteady = savings.has('steady') && !trackerRequest;
+    // Only on the canvas: elsewhere the keep-alive (silo-chat-prompt-warm) builds
+    // the workspace block itself, and has no person to read these rules for.
+    const keepSteady = isBeaconSurface && savings.has('steady') && !trackerRequest;
     const baseActionsSection = [actionsOnlySection, foundSection, nativeCapabilitySection, ...(keepSteady ? [] : steadyRules)]
       .filter(Boolean).join('\n\n');
     // Concept capability is now an EXPLICIT mode, not inferred intent.
@@ -2975,7 +2977,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       try {
         const sentSystem = onQuick && Array.isArray(args[1])
           ? args[1].map((b, i, all) => (i === all.length - 1 ? { ...b, text: `${b.text}\n\n${QUICK_RULE}` } : b)) : args[1];
-        const sentTools = onQuick ? [...args[2], HAND_OVER_TOOL] : args[2];
+        const sentTools = onQuick ? quickTools(args[2]) : args[2];
         const data = await callAnthropic(args[0], sentSystem, sentTools, {
           model: requestModel,
           cacheTranscript: savings.has('transcript'),
@@ -3085,11 +3087,15 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       onQuick = false;
       handedOver = { why, round };
       firstFullRound = round + 1;
+      // The full model writes the whole answer, never the rest of this one.
       answerSoFar = '';
+      messages.splice(0, messages.length, ...messages.filter((m) => !cutOffTurns.has(m)));
       sealPausedTurn();
       return true;
     };
     let handOverRefused = false;
+    // An answer cut off part-way, and the instruction to carry on with it.
+    const cutOffTurns = new Set<unknown>();
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       if (elapsedMs() >= WALL_CLOCK_BUDGET_MS) {
@@ -3371,11 +3377,13 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           // Keeping it is the half that was missing: without this line the
           // opening of every long answer was thrown away.
           answerSoFar += rawText;
+          const cutOffAt = messages.length;
           pushReplayableTurn(blocks);
           messages.push({
             role: 'user',
             content: "That last response got cut off by the output length limit before it finished. Continue directly from where it left off -- do not restart or repeat what you already wrote. If you were narrating a long answer, cut it down and lead with the key numbers/decisions instead of restating everything.",
           });
+          for (const turn of messages.slice(cutOffAt)) cutOffTurns.add(turn);
           continue;
         }
         // A natural (non-round-cap) stop with literally no text in it --

@@ -158,13 +158,15 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
   //   HANDLER_MUTATION=quickeverywhere the small model answers where it is off
   //   HANDLER_MUTATION=quickacts      the small model runs a tool that writes
   //   HANDLER_MUTATION=quickreview    the small model opens a canvas review
+  //   HANDLER_MUTATION=quickweb       the small model may search the web
+  //   HANDLER_MUTATION=quickdraft     the full model is told to finish the small one's draft
   //   HANDLER_MUTATION=quickonerate   the full model's use is priced on the small one's hold
   //   HANDLER_MUTATION=quickunpaid    what the small model used is never settled
   //   HANDLER_MUTATION=quickprefix    a prefix nobody sent is offered to the keep-alive
   const MUTATIONS = {
     foundanyone: [".eq('user_id', userData.user.id)\n          .order('found_at'", ".order('found_at'"],
     foundshared: ['      connectionsSection,\n', '      connectionsSection: connectionsSection + foundSection,\n'],
-    foundnoconv: ["if (conversationId) {\n                try {\n                  const things", "if (true) {\n                try {\n                  const things"],
+    foundnoconv: ["if (conversationId && !whatIfMayRead) {\n                try {\n                  const things", "if (!whatIfMayRead) {\n                try {\n                  const things"],
     replaywrites: ['if (body?.bank_replay) callerClient = readOnlyClient(callerClient);', ''],
     replaycalls: ['? readOnlyFetch(SUPABASE_URL, replayRefused) :', '? ((input, init) => globalThis.fetch(input, init)) :'],
     replayanywhere: ['if (body?.bank_replay && !bankAllowed(workspaceMeta))', 'if (false)'],
@@ -174,6 +176,8 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     quickeverywhere: ['quickModelOn(body?.bank_model, workspaceMeta, bankAllowed(workspaceMeta))', 'true'],
     quickacts: ['if (onQuick && !QUICK_READS.has(use.name)) {', 'if (false) {'],
     quickreview: ['const onlySkill = !onQuick && ', 'const onlySkill = '],
+    quickweb: ['quickTools(args[2])', '[...args[2], quickTools([])[0]]'],
+    quickdraft: ['.filter((m) => !cutOffTurns.has(m))', ''],
     quickonerate: ['creditMeter = next;', ''],
     quickunpaid: ['const parts = [handedOverCredit, ', 'const parts = ['],
     quickprefix: [': start.quick\n        ? {', ': false\n        ? {'],
@@ -188,7 +192,7 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     lapsedlost: ['signIn = appError ? null : matchLapsedInAnswer(text, lapsedApp, appRows ?? []);', 'signIn = null;'],
     lapsedheld: ["if (!trackerRequest && !activeWorkflow && body?.skip_sign_in !== true && !proposedActions.length", 'if (!trackerRequest && !activeWorkflow && !proposedActions.length'],
     chipsalways: ['takeNextSteps(rawText, { allow: nextStepsOn })', 'takeNextSteps(rawText, { allow: true })'],
-    chipsintext: ['const { text, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });', 'const text = rawText; const nextSteps = takeNextSteps(rawText, { allow: nextStepsOn }).steps;'],
+    chipsintext: ['const { text: stepped, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });', 'const stepped = rawText; const nextSteps = takeNextSteps(rawText, { allow: nextStepsOn }).steps;'],
   };
   let final = rewritten;
   const mutation = process.env.HANDLER_MUTATION || '';
@@ -3552,19 +3556,19 @@ const TWELVE_RELATIONS = [
 ];
 
 await test('a workspace with no reports and the complete index: same fingerprint', async () => {
-  const q = await questionPrefix({ siloActionsEnabled: false });
+  const q = await questionPrefix({});
   eq(q.recorded, q.sha, 'the recorded fingerprint is not the prefix that was sent');
   eq(await warmSha({}), q.sha, 'the keep-alive would warm a different prefix');
 });
 
 await test('...with reports offered, which also changes the tool list', async () => {
-  const q = await questionPrefix({ siloActionsEnabled: false, siloReports: REPORTS });
+  const q = await questionPrefix({ siloReports: REPORTS });
   eq(q.recorded, q.sha, 'the recorded fingerprint is not the prefix that was sent');
   eq(await warmSha({ siloReports: REPORTS }), q.sha, 'the keep-alive would warm a different prefix');
 });
 
 await test('...and with the lean index this workspace has earned', async () => {
-  const q = await questionPrefix({ siloActionsEnabled: false, relationUse: TWELVE_RELATIONS, siloReports: REPORTS });
+  const q = await questionPrefix({ relationUse: TWELVE_RELATIONS, siloReports: REPORTS });
   eq(q.recorded, q.sha, 'the recorded fingerprint is not the prefix that was sent');
   eq(await warmSha({ relationUse: TWELVE_RELATIONS, siloReports: REPORTS }), q.sha,
     'the keep-alive would warm a different prefix');
@@ -3574,7 +3578,7 @@ await test('...and with the lean index this workspace has earned', async () => {
 // workspace before it earned its lean index, must not match -- otherwise the
 // comparison proves nothing.
 await test('a prefix built from different inputs does NOT match', async () => {
-  const q = await questionPrefix({ siloActionsEnabled: false, relationUse: TWELVE_RELATIONS, siloReports: REPORTS });
+  const q = await questionPrefix({ relationUse: TWELVE_RELATIONS, siloReports: REPORTS });
   assert(await warmSha({ siloReports: REPORTS }) !== q.sha, 'the index is not in the fingerprint');
   assert(await warmSha({ relationUse: TWELVE_RELATIONS }) !== q.sha, 'the reports are not in the fingerprint');
 });
@@ -3616,7 +3620,7 @@ await test('the audit row carries a hash per piece of the cached prefix', async 
 });
 
 await test('the fingerprint covers the hour-long blocks only', async () => {
-  const q = await questionPrefix({ siloActionsEnabled: false });
+  const q = await questionPrefix({});
   eq(cachedPrefixBlocks(q.body.system).length, 2, 'hour-long blocks in the request');
   assert(q.body.system.length === 3, `expected three system blocks, got ${q.body.system.length}`);
   assert(!cachedPrefixBlocks(q.body.system).some((b) => /Today's date is/.test(b.text)),
@@ -5134,6 +5138,22 @@ const CANVAS_SKILLS = [
   skillRow('field_factory_contact_email'),
   skillRow('field_marketing_item_notes', { allowed: false }),
 ];
+await test('the small model is sent no tool the provider runs itself; the full one it hands to is', async () => {
+  const model = installModel([useTool('hand_over', {}), say('Done.')]);
+  await ask(BASIC, QUICK);
+  assert(!model.sent[0].tools.some((t) => !t.input_schema), 'a web search was offered to the small model');
+  assert(toolNamesOf([model.sent[1]]).includes('web_search'), 'the full model lost its web search');
+});
+
+await test('an answer cut off before the hand-over is not left for the full model to finish', async () => {
+  const model = installModel([toolRound(1), { content: [{ type: 'text', text: 'Sales by store were' }], stop_reason: 'max_tokens' }, useTool('hand_over', {}), say('Net sales were $10.')]);
+  const { json } = await ask(BASIC, QUICK);
+  const seen = JSON.stringify(model.sent[3].messages);
+  assert(seen.includes('select 1'), 'the look-up was lost');
+  assert(!seen.includes('Sales by store were') && !seen.includes('Continue directly from where'), 'told to finish a draft nobody has');
+  eq(json.answer, 'Net sales were $10.', 'answer');
+});
+
 await test('a canvas review is the full model\'s to open', async () => {
   const body = { ...BASIC, surface: 'beacon' };
   const extra = { ...QUICK, operationRows: CANVAS_SKILLS };

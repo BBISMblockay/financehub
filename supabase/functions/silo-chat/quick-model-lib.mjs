@@ -33,9 +33,15 @@ export const QUICK_READS = new Set(['run_sql', 'run_silo_report', 'describe_rela
 
 export const HAND_OVER_TOOL = Object.freeze({
   name: 'hand_over',
-  description: 'Pass this request to the colleague who makes changes and works through hard cases. Call it alone, as soon as you see that the person wants something created, changed, sent, saved or built; that the answer needs a connected app or a file; or that you would otherwise say you cannot do it, cannot find it, or need to ask which record they mean. The colleague sees everything you have looked up.',
+  description: 'Pass this request to the colleague who makes changes and works through hard cases. Call it alone, as soon as you see that the person wants something created, changed, sent, saved or built; that the answer needs a connected app, a file or the web; or that you would otherwise say you cannot do it, cannot find it, or need to ask which record they mean. The colleague sees everything you have looked up.',
   input_schema: { type: 'object', properties: {} },
 });
+
+/** The tools the small model is sent. The provider runs its own tools (a web
+ *  search) before SILO sees the call, so those are never offered to it; the
+ *  rest stay so that reaching for one hands over.
+ *  @param {Array<Record<string, any>>} tools */
+export const quickTools = (tools) => [...tools.filter((t) => t.input_schema), HAND_OVER_TOOL];
 
 export const QUICK_RULE = `YOU ANSWER QUESTIONS FROM SILO'S DATA. You make no changes, open no reviews and build nothing: for any of those, or when you would end up saying you cannot help, call hand_over instead of replying.
 - Answer the period that was asked. "Last year" is the whole previous calendar year, "last month" the whole previous month; a year-to-date or same-dates comparison is a different figure and is never the answer to it.
