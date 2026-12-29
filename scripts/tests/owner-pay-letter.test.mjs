@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const window={};
 Function('window',readFileSync(new URL('../../v2/owner-pay-letter.js',import.meta.url),'utf8'))(window);
-const { eligible, model, sameDecision, letterFacts, sameLetterFacts }=window.SiloPayLetter;
+const { eligible, model, sameDecision, letterFacts, sameLetterFacts, terms, unknownFields, DEFAULT_LETTER }=window.SiloPayLetter;
 const p={id:'person',name:'A Sample',position:'Example',basis:'salary',base:50000,
   decision:{choice:'cpi',new_base:51500,version:3,confirmed_active:false}};
 const review={can_export:true};
@@ -23,15 +23,14 @@ assert.equal(draft.amount,51500);
 assert.equal(draft.date,'To be confirmed');
 assert.equal(model(p,{}),null);
 assert.equal(plain.medical,null);
-assert.equal(plain.match,undefined);
+assert.equal(plain.match,206000);
 assert.equal(model(p,{...f,date:'2027-02-30'}),null);
-assert.equal(model(p,{...f,retirement:true,match:''}).match,undefined);
-assert.equal(model(p,{...f,retirement:true,match:'1800.42'}).match,undefined);
+for(const out of ['no','ineligible'])assert.equal(model(p,{...f,retirement:out}).match,null);
 const medical={...f,medical:true,plan:'Verified coverage',premium:'1033.81',months:'12'};
 assert.deepEqual(model(p,medical).medical,{plan:'Verified coverage',months:12,employerCents:620286,employeeCents:620286});
 assert.equal(model(p,{...medical,months:'1'}).medical.employerCents,51691);
 assert.equal(model(p,{...medical,months:'1'}).medical.employeeCents,51690);
-assert.equal(model(p,{...medical,date:'2028-01-15'}),null);
+assert.equal(model(p,{...medical,date:'2028-01-15'}).medical,null,'no terms on file for the year: say nothing');
 assert.equal(model(p,{...medical,months:'0'}),null);
 assert.equal(model(p,{...medical,plan:''}),null);
 console.log('PASS: saved decisions, owner-only access, changed decision handling, opt-in medical rounding and no assumed match');
@@ -51,16 +50,14 @@ assert.equal(auto.date,'January 1, 2027');
 assert.equal(auto.employer,'Verified Sample Employer');
 assert.equal(auto.medical.employerCents,25001);
 assert.equal(auto.medical.employeeCents,25000);
-assert.equal(auto.match,undefined);
+assert.equal(auto.match,206000);
 const withNoElection={...recorded,support:recorded.support.replace('enrollment: Confirmed','enrollment: Unverified')};
 assert.equal(model(withNoElection,letterFacts(withNoElection)).medical,null);
 const wrongYear={...recorded,support:recorded.support.replace('benefit year: 2027','benefit year: 2026')};
-assert.equal(model(wrongYear,letterFacts(wrongYear)).match,undefined);
 assert.equal(model(wrongYear,letterFacts(wrongYear)).medical,null);
 assert.equal(model(p,letterFacts(p)),null);
 const payOnly={...p,support:'Legal employer: Verified Sample Employer\nLetter effective date: 2027-01-01'};
 assert.equal(model(payOnly,letterFacts(payOnly)).medical,null);
-assert.equal(model(payOnly,letterFacts(payOnly)).match,undefined);
 assert.equal(sameLetterFacts(recorded,structuredClone(recorded)),true);
 assert.equal(sameLetterFacts(recorded,{...recorded,support:recorded.support.replace('effective date: 2027-01-01','effective date: 2027-01-02')}),false);
 assert.equal(letterFacts({...recorded,support:recorded.support+'\nLegal employer: Duplicate'}).employer,'');
@@ -79,7 +76,7 @@ assert.equal(all(mounted).filter(el=>el.tag==='input').length,0);
 const printButton=all(mounted).find(el=>el.tag==='button');
 assert.equal(printButton.disabled,false);
 assert.ok(all(mounted).some(el=>el.textContent==='January 1, 2027'));
-assert.ok(all(mounted).some(el=>el.textContent==='Estimated employer medical share (50%)'));
+assert.ok(all(mounted).some(el=>el.textContent==='Employer medical share (50%)'));
 await printButton.onclick();
 assert.equal(printed,1);
 const stale=ui.SiloPayLetter.mount(recorded,async()=>wrongYear);
@@ -103,8 +100,8 @@ const referenceOnly=ui.SiloPayLetter.mount(payOnly,async()=>payOnly);
 const content=all(referenceOnly).map(el=>el.textContent);
 assert.ok(content.includes('Benefits Participation'));
 assert.ok(content.some(text=>text.includes('does not confirm enrollment')));
-assert.ok(content.some(text=>text.includes('each pay 50%')));
-assert.ok(content.every(text=>!text.includes('Estimated employer medical share')&&!text.includes('match amount on file')));
+assert.ok(content.some(text=>text.includes('the company pays 50% of the premium')));
+assert.ok(content.every(text=>!text.includes('mployer medical share')));
 assert.ok(all(mounted).some(el=>el.textContent==='Benefits Participation'));
 console.log('PASS: conditional benefits policy appears without assuming enrollment or inventing amounts');
 
@@ -151,26 +148,18 @@ assert.equal(ui.SiloPayLetter.benefitsEditorState(saved).retirement,'ineligible'
 assert.equal(ui.SiloPayLetter.benefitsEditorState(wrongYear).medical,'unknown');
 assert.ok(all(mounted).some(el=>el.textContent.includes('employer match is up to 4%')));
 assert.ok(all(mounted).every(el=>el.textContent!=='$1,000.00'));
-console.log('PASS: independent benefits status, no required source field, no match amount, and Cancel resets state');
+console.log('PASS: independent benefits status, no required source field, and Cancel resets state');
 
-// Unverified participation is reviewer context only.
+// The maximum match shows for everyone except those known not to take part.
 const hourly={...recorded,basis:'hourly',decision:{...recorded.decision,new_base:32.59}};
-const hr=ui.SiloPayLetter.mount(hourly,async()=>hourly);
-const hrRef=all(hr).find(el=>el.tag==='details');
-const hrLetter=all(hr).find(el=>el.className==='opr-letter-page');
-assert.equal(hrRef.open,true);
-assert.ok(all(hrRef).some(el=>el.textContent.includes('$2,711.49')));
-assert.ok(all(hrRef).some(el=>el.textContent.includes('2,080 hours') && el.textContent.includes('$67,787.20')));
-assert.ok(all(hrLetter).every(el=>!el.textContent.includes('$2,711.49')));
-const salaryRef=all(mounted).find(el=>el.tag==='details');
-assert.ok(all(salaryRef).some(el=>el.textContent.includes('$2,060.00')));
-for(const status of ['Not eligible','Not participating']){
-  const ineligible={...hourly,support:hourly.support+'\nLetter 401(k) participation: '+status};
-  const view=ui.SiloPayLetter.mount(ineligible,async()=>ineligible);
-  assert.ok(all(view).every(el=>!el.textContent.includes('Estimated maximum employer 401(k) match')));
-}
+const letterOf=(person,options)=>all(ui.SiloPayLetter.mount(person,async()=>person,null,options)).find(el=>el.className==='opr-letter-page');
+const said=(person,options)=>all(letterOf(person,options)).map(el=>el.textContent);
+assert.ok(said(hourly).includes('$2,711.49') && said(hourly).includes('Maximum annual 401(k) match · 2,080 hours'));
+assert.ok(said(recorded).includes('$2,060.00') && said(recorded).includes('Maximum annual 401(k) match'));
+for(const status of ['Not eligible','Not participating'])
+  assert.ok(said({...hourly,support:hourly.support+'\nLetter 401(k) participation: '+status}).every(t=>!t.includes('Maximum annual')));
 assert.ok(all(ui.SiloPayLetter.mount(p,async()=>p)).some(el=>el.textContent.startsWith('Not ready to print')));
-console.log('PASS: 2,080-hour and salary match estimates stay outside the letter; known exclusions and missing dates show no estimate');
+console.log('PASS: hourly and salaried maximum match, left out for known exclusions');
 
 const participating={...hourly,support:hourly.support+'\nLetter 401(k) participation: Participating'};
 const optedOut={...hourly,support:hourly.support+'\nLetter 401(k) participation: Not participating'};
@@ -180,12 +169,10 @@ let printedPdf=[];
 ui.print=()=>{ printedPdf=all(doc.body.children.at(-1)).map(n=>n.textContent); };
 const final=ui.SiloPayLetter.mount(participating,async()=>participating);
 const finalLetter=all(final).find(el=>el.className==='opr-letter-page');
-assert.ok(all(finalLetter).some(el=>el.textContent==='Estimated maximum annual employer 401(k) match'));
+assert.ok(all(finalLetter).some(el=>el.textContent==='Maximum annual 401(k) match · 2,080 hours'));
 assert.ok(all(finalLetter).some(el=>el.textContent==='$2,711.49'));
-assert.ok(all(finalLetter).some(el=>el.textContent.includes('2,080 hours') && el.textContent.includes('not a guaranteed contribution')));
 await all(final).find(el=>el.tag==='button').onclick();
 assert.ok(printedPdf.includes('$2,711.49'));
-assert.ok(!printedPdf.includes('Benefit calculation reference'));
 printedPdf=[];
 const changed=ui.SiloPayLetter.mount(participating,async()=>optedOut);
 await all(changed).find(el=>el.tag==='button').onclick();
@@ -195,3 +182,65 @@ const salaryLetter=all(ui.SiloPayLetter.mount(salaryParticipant,async()=>salaryP
 assert.ok(all(salaryLetter).some(el=>el.textContent==='$2,060.00'));
 assert.ok(all(salaryLetter).every(el=>!el.textContent.includes('2,080 hours')));
 console.log('PASS: participant PDF shows estimates for hourly and salaried pay; an updated election prevents printing stale figures');
+
+// A saved letter: its own words, terms and switches.
+const template={...DEFAULT_LETTER,version:2,medical_share:75.5,match_percent:3,show_other:true,
+  title:'[Year] letter for [Full name]',opening:'Hi [First name],\nYou are our [Job title].\n\n<b>Second</b> block',signoff:'[Employer] $& team'};
+const lines=[{benefit:'Medical',status:'enrolled',cents:999},{benefit:'Dental',status:'enrolled',cents:12000},{benefit:'Vision',status:'enrolled',cents:3000},{benefit:'Life',status:'declined',cents:0}];
+const own=said(recorded,{letter:template,linesOf:()=>lines});
+for(const text of ['2027 letter for A Sample','Hi A,','You are our Example.','<b>Second</b> block','Verified Sample Employer $& team',
+  'Employer medical share (75.5%)','$377.51','Employee medical share (24.5%)','$122.50','Maximum annual 401(k) match','$1,545.00',
+  'Employer dental and vision','$150.00','Employer benefits, up to','$2,072.51','Total, up to','$53,572.51'])
+  assert.ok(own.includes(text),text);
+assert.ok(own.some(t=>t.includes('up to 3%')) && own.some(t=>t.includes('pays 75.5% of the premium')));
+// Totals need a file for this person and a settled medical choice, never a guess.
+const totals=(person,options)=>said(person,options).includes('Total Compensation');
+assert.equal(totals(recorded,{letter:template}),false);
+assert.equal(totals(withNoElection,{letter:template,linesOf:()=>lines}),false);
+const noMedical={...recorded,support:recorded.support.replace('enrollment: Confirmed','enrollment: Not participating')};
+assert.ok(said(noMedical,{letter:template,linesOf:()=>lines}).includes('$1,695.00'));
+assert.equal(totals(recorded,{letter:{...template,show_total:false},linesOf:()=>lines}),false);
+assert.ok(!said(recorded,{letter:{...template,show_other:false},linesOf:()=>lines}).includes('Employer dental and vision'));
+assert.ok(said(recorded,{linesOf:()=>lines}).includes('Total Compensation'),'the built-in letter shows it too');
+// A blank term takes its sentence and rows with it.
+const blank=said(recorded,{letter:{...template,medical_share:null,match_percent:null},linesOf:()=>lines});
+assert.ok(blank.every(t=>!/medical share|401\(k\)|premium|Total/i.test(t)) && blank.includes('$150.00'));
+assert.deepEqual(terms(null,2028),{share:null,match:null});assert.deepEqual(terms(null,2027),{share:50,match:4});
+assert.deepEqual(terms({...template,match_percent:0},2028),{share:75.5,match:0});
+assert.deepEqual(unknownFields({...DEFAULT_LETTER,closing:'[Frist name] [Year]'}),['Frist name']);
+const untitled={...recorded,position:''};
+const held=ui.SiloPayLetter.mount(untitled,async()=>untitled,null,{letter:template});
+assert.equal(all(held).find(el=>el.tag==='button').disabled,true);
+assert.ok(all(held).some(el=>el.textContent.includes('uses a job title')));
+assert.equal(sameLetterFacts({...recorded,benefits:[1]},{...recorded,benefits:[2]}),false,'costs that moved stop a print');
+assert.deepEqual(['DANA WHITLOCK','MARY-ANN FERN','JJ FERN','Fern, Theo A','Kate McFern'].map(ui.SiloPayLetter.firstName),['Dana','Mary-Ann','JJ','Theo','Kate']);
+const undecided={...recorded,decision:null}, page=stubNode('article');
+ui.SiloPayLetter.preview(page,undecided,template,lines);
+assert.ok(all(page).some(el=>el.textContent==='Base pay (unchanged)'));
+console.log('PASS: saved wording, terms, switches, honest totals and blocked prints');
+
+Function('window','document',readFileSync(new URL('../../v2/owner-pay-letter-tab.js',import.meta.url),'utf8'))(ui,doc);
+const tab=ui.SiloPayLetterTab;
+const first=tab.editable(null,2027);
+assert.deepEqual([first.medical_share,first.match_percent,first.show_total,first.show_other],[50,4,true,false]);
+assert.deepEqual(Object.keys(first).sort(),['benefits','closing','match_percent','medical','medical_share','opening','retirement','show_other','show_total','signoff','title']);
+assert.equal(tab.problem(first),'');
+for(const [change,why] of [[{title:' '},'title'],[{opening:'\n'},'opening'],[{closing:'[Frist name]'},'[Frist name]'],[{medical_share:101},'0 to 100'],[{match_percent:NaN},'0 to 100'],[{match_percent:1.005},'0 to 100']])
+  assert.ok(tab.problem({...first,...change}).includes(why),why);
+assert.equal(tab.problem({...first,medical_share:null,match_percent:4.35}),'');
+let kept,sent=[],answer='Someone else saved this letter.';
+const open=(draft=null,letter=template)=>tab.mount({letter,draft,year:2027,people:[recorded,undecided],person:'person',linesOf:()=>lines,branding:null,
+  changed:d=>{kept=d;},save:async c=>{sent.push(c);return answer;}});
+let ed=open();const get=(tag,i=0)=>all(ed).filter(el=>el.tag===tag)[i];
+const buttonNamed=t=>all(ed).find(el=>el.tag==='button' && el.textContent===t);
+assert.equal(buttonNamed('Save letter').disabled,true);assert.equal(kept,null);
+const title=get('textarea');title.value='New title';title.oninput();
+assert.equal(kept.title,'New title');assert.ok(all(ed).some(el=>el.tag==='h2' && el.textContent==='New title'));
+await get('form').onsubmit({preventDefault(){}});
+assert.equal(sent[0].title,'New title');assert.equal('version' in sent[0],false);
+assert.ok(all(ed).some(el=>el.textContent==='Someone else saved this letter.'));assert.equal(kept.title,'New title','a refused save keeps the draft');
+ed=open(kept);assert.equal(get('textarea').value,'New title');
+buttonNamed('Discard changes').onclick();assert.equal(kept,null);assert.equal(get('textarea').value,template.title);
+title.value='x';const bad=get('textarea');bad.value='[Nope]';bad.oninput();
+assert.equal(buttonNamed('Save letter').disabled,true);await get('form').onsubmit({preventDefault(){}});assert.equal(sent.length,1);
+console.log('PASS: Letter tab drafts, checks, save, refusal and discard');
