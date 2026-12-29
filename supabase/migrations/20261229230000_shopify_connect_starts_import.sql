@@ -11,13 +11,28 @@
 --   * a store a PERSON paused (meta.sync_paused_at) is left alone;
 --   * a live store that already has import history is left alone.
 
--- The worker cancels a first import for a store that has sync history. A
--- reopened store has history and still needs the import, so its job says so.
-alter table public.integration_bootstrap_jobs
-  add column if not exists reimport boolean not null default false;
+-- When the store last went from closed to connected. An import from before that
+-- says nothing about the gap since, so only a later one counts. It is a fact on
+-- the connection, stamped by whatever reopens it, so a queue write that fails
+-- cannot lose it: the store reads as not imported until an import succeeds.
+alter table public.shopify_connections add column if not exists reopened_at timestamptz;
+-- Members read this table by named column (20260928120000).
+grant select (reopened_at) on public.shopify_connections to authenticated;
 
-create or replace function public.shopify_start_first_import(
-  p_connection uuid, p_user uuid, p_reopened boolean default false)
+create or replace function public.shopify_stamp_reopened()
+returns trigger language plpgsql set search_path to 'public'
+as $function$
+begin
+  new.reopened_at := now();
+  return new;
+end;
+$function$;
+drop trigger if exists shopify_connections_reopened on public.shopify_connections;
+create trigger shopify_connections_reopened before update of is_active on public.shopify_connections
+  for each row when (old.is_active is not true and new.is_active is true)
+  execute function public.shopify_stamp_reopened();
+
+create or replace function public.shopify_start_first_import(p_connection uuid, p_user uuid)
 returns uuid
 language plpgsql security definer set search_path to 'public'
 as $function$
@@ -30,13 +45,15 @@ begin
     return null;
   end if;
 
-  -- Imported means a history import that SUCCEEDED. A stock snapshot, a
+  -- Imported means a history import that SUCCEEDED since the store was last
+  -- connected. A stock snapshot, a
   -- catalog sync or an import that failed is not one. Same question as
   -- IMPORT_EVIDENCE in v2/integration-enrolment.js and the worker's own check.
-  if not coalesce(p_reopened, false) and exists (
+  if exists (
     select 1 from public.sync_jobs s
      where s.connection_id = p_connection
        and s.job_type = 'history_import' and s.status = 'success'
+       and s.created_at > coalesce(v_c.reopened_at, '-infinity'::timestamptz)
   ) then
     return null;
   end if;
@@ -48,15 +65,15 @@ begin
   -- credentials this connect just replaced, so its failure budget
   -- (attempts - deferrals) starts again. attempts itself never goes down: it is
   -- the worker's ownership check, and reusing a number would let an old worker
-  -- write over the new one's run.
+  -- write over the new one's run. The wait after a failure goes too.
   insert into public.integration_bootstrap_jobs as j
-    (company_entity_id, integration, connection_id, requested_by, reimport)
-  values (v_c.company_entity_id, 'shopify', p_connection, p_user, coalesce(p_reopened, false))
+    (company_entity_id, integration, connection_id, requested_by)
+  values (v_c.company_entity_id, 'shopify', p_connection, p_user)
   on conflict (company_entity_id, integration, coalesce(connection_id, '00000000-0000-0000-0000-000000000000'::uuid))
     where status in ('pending', 'running')
   do update set
-    reimport = j.reimport or excluded.reimport,
     deferrals = case when j.status = 'pending' then j.attempts else j.deferrals end,
+    lease_until = case when j.status = 'pending' then null else j.lease_until end,
     updated_at = now()
   returning j.id into v_job;
   return v_job;
@@ -66,24 +83,23 @@ $function$;
 -- The claim's version. Queueing must never cost the merchant the connection:
 -- a failure here undoes only the queueing (sync goes back off with it), the
 -- store stays connected, and Integrations offers "Start first import".
-create or replace function public.shopify_try_first_import(
-  p_connection uuid, p_user uuid, p_reopened boolean default false)
+create or replace function public.shopify_try_first_import(p_connection uuid, p_user uuid)
 returns uuid
 language plpgsql security definer set search_path to 'public'
 as $function$
 begin
-  return public.shopify_start_first_import(p_connection, p_user, p_reopened);
+  return public.shopify_start_first_import(p_connection, p_user);
 exception when others then
   raise warning 'first import not queued for connection %: %', p_connection, sqlerrm;
   return null;
 end;
 $function$;
 
-revoke all on function public.shopify_try_first_import(uuid, uuid, boolean) from public, anon, authenticated;
-grant execute on function public.shopify_try_first_import(uuid, uuid, boolean) to service_role;
+revoke all on function public.shopify_try_first_import(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.shopify_try_first_import(uuid, uuid) to service_role;
 
-revoke all on function public.shopify_start_first_import(uuid, uuid, boolean) from public, anon, authenticated;
-grant execute on function public.shopify_start_first_import(uuid, uuid, boolean) to service_role;
+revoke all on function public.shopify_start_first_import(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.shopify_start_first_import(uuid, uuid) to service_role;
 
 -- Unchanged from 20261130200000 apart from the two calls above.
 create or replace function public.shopify_claim_pending_install(p_claim_hash text, p_company uuid, p_user uuid)
@@ -141,7 +157,7 @@ begin
     where c.id = v_c.id
     returning c.id into v_id;
     delete from public.shopify_pending_installs p where p.id = v_p.id;
-    perform public.shopify_try_first_import(v_id, p_user, v_c.is_active is not true);
+    perform public.shopify_try_first_import(v_id, p_user);
     return query select (case when v_c.is_active is true then 'refreshed' else 'connected' end)::text,
                         v_id, v_p.shop_domain;
     return;

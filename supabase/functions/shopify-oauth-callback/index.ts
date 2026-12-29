@@ -98,7 +98,7 @@ Deno.serve(async (req) => {
   // grant write_discounts, 2026-11-17) keeps the store's sync switch and who
   // first connected it. A new or reopened store is switched on below, with
   // its first import.
-  const { data: existing } = await supabase.from('shopify_connections').select('id, is_active')
+  const { data: existing } = await supabase.from('shopify_connections').select('id')
     .eq('company_entity_id', stateRow.company_entity_id).eq('shop_domain', shop).maybeSingle();
 
   const { data: saved, error: upsertErr } = await supabase
@@ -137,7 +137,6 @@ Deno.serve(async (req) => {
   const { error: importErr } = await supabase.rpc('shopify_start_first_import', {
     p_connection: saved.id,
     p_user: stateRow.user_id,
-    p_reopened: !!existing && existing.is_active !== true,
   });
   if (importErr) console.error('first import not queued', importErr.message);
 

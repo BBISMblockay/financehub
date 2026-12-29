@@ -80,7 +80,7 @@ export const STAGE_PROBES = {
 const CONNECTION_SOURCES = {
   shopify: {
     table: 'shopify_connections', by: 'id', syncFlag: true,
-    select: 'id, is_active, sync_enabled, company_entity_id, shop_domain',
+    select: 'id, is_active, sync_enabled, company_entity_id, shop_domain, reopened_at',
   },
   google_ads: {
     table: 'ad_platform_connections', by: 'id', platform: 'google_ads', syncFlag: true,
@@ -278,9 +278,9 @@ export function createRunner({
     // that here by matching on company and job_type: a company-wide match
     // would cancel the first sync of its SECOND ad account.
     //
-    // `reimport` marks a store that was closed and connected again: it has
-    // history AND a gap, so the import is wanted (20261229230000).
-    if (job.connection_id && job.reimport !== true) {
+    // A store that was closed and connected again has history AND a gap, so
+    // only an import since it was reopened counts (20261229230000).
+    if (job.connection_id) {
       let priorQ = db
         .from('sync_jobs')
         .select('id')
@@ -291,6 +291,7 @@ export function createRunner({
       priorQ = job.integration === 'shopify'
         ? priorQ.eq('job_type', 'history_import').eq('status', 'success')
         : priorQ.neq('job_type', 'test_connection');
+      if (conn.row?.reopened_at) priorQ = priorQ.gt('created_at', conn.row.reopened_at);
       const { data: prior, error: priorErr } = await priorQ
         .lt('created_at', job.created_at)
         .limit(1);

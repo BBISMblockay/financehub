@@ -125,12 +125,15 @@ await test('the history check ignores test_connection rows and anything queued a
 });
 
 await test('a store that was closed and connected again is imported, history or not', async () => {
-  const db = fakeDb({ priorSyncJobs: [{ id: 'sj-1' }] });
+  const reopened = '2026-10-12T00:00:00.000Z';
+  const db = fakeDb({ connection: { id: 'conn-1', is_active: true, sync_enabled: true, company_entity_id: 'co-1', reopened_at: reopened } });
   const ran = [];
   const { runJob } = createRunner({ db, runStage: async (s) => { ran.push(s.stage); return { ok: true }; }, log: silent });
-  const res = await runJob(job({ reimport: true }));
+  const res = await runJob(job());
   assert.equal(res.status, 'done');
   assert.deepEqual(ran, ['sales_history', 'storefront']);
+  assert.equal(db.reads.find((r) => r.table === 'sync_jobs').filters['gt.created_at'], reopened,
+    'only an import since the store was reopened may cancel this one');
 });
 
 await test('redo has no connection_id, so the history check is skipped rather than matching every row', async () => {

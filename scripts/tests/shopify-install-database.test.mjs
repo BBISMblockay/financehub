@@ -31,6 +31,8 @@
 //   SHOPIFY_INSTALL_DB_MUTATION=spent-job      (a job out of attempts blocks the reconnect)
 //   SHOPIFY_INSTALL_DB_MUTATION=failed-counts  (an import that failed passes for one that landed)
 //   SHOPIFY_INSTALL_DB_MUTATION=reuse-attempts (an old worker can write over the new run)
+//   SHOPIFY_INSTALL_DB_MUTATION=old-import-counts (an import from before the store closed covers the gap)
+//   SHOPIFY_INSTALL_DB_MUTATION=keep-cooldown  (a reconnect still waits out the last failure)
 //   SHOPIFY_INSTALL_DB_MUTATION=queue-fails-claim (a refused queue write undoes the connection)
 //   SHOPIFY_INSTALL_DB_MUTATION=start-granted  (a client may start an import)
 import assert from 'node:assert/strict';
@@ -42,7 +44,7 @@ import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/co
 const mutation = process.env.SHOPIFY_INSTALL_DB_MUTATION || '';
 assert.ok(['', 'grant-back', 'exec-granted', 'overwrite', 'multi-park', 'no-actor',
   'drop-refresh', 'no-start', 'no-reopen-start', 'ignore-pause', 'ignore-history', 'snapshot-counts',
-  'failed-counts', 'spent-job', 'reuse-attempts', 'queue-fails-claim', 'start-granted'].includes(mutation), `Unknown mutation ${mutation}`);
+  'failed-counts', 'spent-job', 'reuse-attempts', 'old-import-counts', 'keep-cooldown', 'queue-fails-claim', 'start-granted'].includes(mutation), `Unknown mutation ${mutation}`);
 
 const db = new PGlite({ extensions: { pgcrypto } });
 const root = new URL('../../', import.meta.url);
@@ -92,7 +94,8 @@ await db.exec(`
     using (company_entity_id = public.active_company_id());
   create table public.shopify_oauth_states (nonce text primary key, company_entity_id uuid, shop_domain text);
   alter table public.shopify_oauth_states enable row level security;
-  alter table public.sync_jobs add column if not exists connection_id uuid, add column if not exists status text;
+  alter table public.sync_jobs add column if not exists connection_id uuid, add column if not exists status text,
+    add column if not exists created_at timestamptz not null default now();
   alter table public.sync_jobs drop constraint sync_jobs_job_type_check;
 `);
 await q('insert into public.entities (id, title) values ($1, $2), ($3, $4)', [coA, 'Bat Nutz', coB, 'Other Co']);
@@ -154,16 +157,18 @@ if (mutation === 'exec-granted') cutStart('revoke all on function public.shopify
 if (mutation === 'overwrite') cutStart('if found and v_c.is_active is true\n     and not', 'if false and not');
 if (mutation === 'no-actor') cutStart("  perform set_config('request.jwt.claim.sub', p_user::text, true);\n");
 if (mutation === 'drop-refresh') cutStart('      refresh_token            = v_p.refresh_token,\n');
-if (mutation === 'no-start') cutStart('  perform public.shopify_try_first_import(v_id, p_user);\n');
-if (mutation === 'no-reopen-start') cutStart('    perform public.shopify_try_first_import(v_id, p_user, v_c.is_active is not true);\n');
+if (mutation === 'no-start') cutStart("  perform public.shopify_try_first_import(v_id, p_user);\n  return query select 'connected'", "  return query select 'connected'");
+if (mutation === 'no-reopen-start') cutStart('    perform public.shopify_try_first_import(v_id, p_user);\n    return query select (case', '    return query select (case');
 if (mutation === 'ignore-pause') cutStart(" or v_c.meta->>'sync_paused_at' is not null");
-if (mutation === 'ignore-history') cutStart("if not coalesce(p_reopened, false) and exists", 'if false and exists');
+if (mutation === 'ignore-history') cutStart('  if exists (\n    select 1 from public.sync_jobs', '  if false and exists (\n    select 1 from public.sync_jobs');
 if (mutation === 'snapshot-counts') cutStart("s.job_type = 'history_import' and ", '');
 if (mutation === 'failed-counts') cutStart(" and s.status = 'success'");
 if (mutation === 'spent-job') cutStart("case when j.status = 'pending' then j.attempts else j.deferrals end", 'j.deferrals');
+if (mutation === 'old-import-counts') cutStart("\n       and s.created_at > coalesce(v_c.reopened_at, '-infinity'::timestamptz)");
+if (mutation === 'keep-cooldown') cutStart("    lease_until = case when j.status = 'pending' then null else j.lease_until end,\n");
 if (mutation === 'reuse-attempts') cutStart("    deferrals = case when j.status = 'pending' then j.attempts else j.deferrals end,", '    attempts = 0, deferrals = 0,');
 if (mutation === 'queue-fails-claim') cutStart("exception when others then\n  raise warning 'first import not queued for connection %: %', p_connection, sqlerrm;\n  return null;\n");
-if (mutation === 'start-granted') cutStart('revoke all on function public.shopify_start_first_import(uuid, uuid, boolean) from public, anon, authenticated;');
+if (mutation === 'start-granted') cutStart('revoke all on function public.shopify_start_first_import(uuid, uuid) from public, anon, authenticated;');
 await db.exec(starts);
 if (!mutation) await db.exec(starts);
 
@@ -233,7 +238,6 @@ await test('a new store is connected with its import queued, and the claim is si
   assert.equal(queued[0].integration, 'shopify');
   assert.equal(queued[0].company_entity_id, coA);
   assert.equal(queued[0].requested_by, member);
-  assert.equal(queued[0].reimport, false);
   assert.equal(c.created_by, member);
   assert.deepEqual(c.scopes_granted, ['read_orders']);
   // The expiring-token half (20261130200000): a public-app access token lasts
@@ -296,7 +300,6 @@ await test('a closed connection of another kind is reopened as the public app, i
   assert.equal(c.sync_enabled, true);
   const again = await jobs(id);
   assert.equal(again.length, 1);
-  assert.equal(again[0].reimport, true, 'the worker must not cancel it for having history');
   assert.equal((await q('select count(*)::int n from public.shopify_client_credentials where connection_id = $1', [id]))[0].n, 0);
 });
 
@@ -311,7 +314,6 @@ await test('a live store that has only taken a stock snapshot still gets its fir
   assert.equal((await conn(coA, 'snap.myshopify.com')).sync_enabled, true);
   const [job] = await jobs(id);
   assert.equal(job?.status, 'pending');
-  assert.equal(job.reimport, false);
 
   // The import then ran out of attempts on a dead token. Connecting again is
   // what fixes the token, so the same job must be runnable again.
@@ -342,7 +344,8 @@ await test('an expired worker cannot write over the run that follows a reconnect
   const a = await take();                              // worker A, then it stalls
   await q("update public.integration_bootstrap_jobs set lease_until = now() - interval '1 minute' where id = $1", [job.id]);
   await take();                                        // worker B, which fails and settles to pending
-  await q("update public.integration_bootstrap_jobs set status = 'pending', lease_until = null where id = $1", [job.id]);
+  await q("update public.integration_bootstrap_jobs set status = 'pending', lease_until = now() + interval '15 minutes' where id = $1", [job.id]);
+  assert.equal(await take(), undefined, 'a failed run waits before its next try');
   await park('f2', 'fence.myshopify.com');
   await claim('f2', coA);                              // reconnect
   const c = await take();
@@ -377,9 +380,23 @@ await test('a queue that refuses the import does not cost the merchant the conne
     assert.equal(row.sync_enabled, false, 'sync is not left on with no import behind it');
     assert.equal((await jobs(row.id)).length, 0);
     assert.equal((await q("select count(*)::int n from public.shopify_pending_installs where shop_domain = 'queue-down.myshopify.com'"))[0].n, 0);
+    // A store that was imported, uninstalled and installed again. The import
+    // from before cannot stand in for the gap once the queue is back.
+    await q(`insert into public.shopify_connections (company_entity_id, shop_domain, access_token, auth_method, oauth_app, is_active, sync_enabled)
+      values ($1, 'gap.myshopify.com', 'old', 'oauth', 'public', false, false)`, [coA]);
+    await q(`insert into public.sync_jobs (connection_id, job_type, status, created_at)
+      select id, 'history_import', 'success', now() - interval '9 days' from public.shopify_connections where shop_domain = 'gap.myshopify.com'`);
+    await park('q2', 'gap.myshopify.com');
+    assert.equal((await claim('q2', coA)).outcome, 'connected');
+    assert.equal((await jobs((await conn(coA, 'gap.myshopify.com')).id)).length, 0);
   } finally {
     await db.exec('drop trigger refuse_job on public.integration_bootstrap_jobs; drop function public.refuse_job();');
   }
+  await park('q3', 'gap.myshopify.com');
+  assert.equal((await claim('q3', coA)).outcome, 'refreshed');
+  const gap = await conn(coA, 'gap.myshopify.com');
+  assert.equal((await jobs(gap.id)).length, 1, 'the next connect imports the gap');
+  assert.equal(gap.sync_enabled, true);
 });
 
 await test('a store a person paused stays paused through a reinstall', async () => {

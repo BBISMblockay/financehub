@@ -155,17 +155,26 @@ test('a connection test is not evidence of an import', () => {
 });
 
 test('everImported: only a history import that succeeded counts, and a failed read is not a no', async () => {
-  const ask = async (rows, error = null) => {
+  const ask = async (rows, error = null, conn = { data: { reopened_at: null }, error: null }) => {
     const want = [];
+    let since = '';
+    const c = { select: () => c, eq: () => c, maybeSingle: async () => conn };
     const q = {
       select: () => q, eq: (c, v) => { if (c === 'job_type' || c === 'status') want.push([c, v]); return q; },
-      limit: async () => ({ data: error ? null : rows.filter((r) => want.every(([c, v]) => r[c] === v)), error }),
+      gt: (_c, v) => { since = v; return q; },
+      limit: async () => ({ data: error ? null : rows.filter((r) => want.every(([k, v]) => r[k] === v) && (!since || r.created_at > since)), error }),
     };
-    return everImported({ from: () => q }, { connectionId: 'c', companyId: 'co' });
+    return everImported({ from: (t) => (t === 'shopify_connections' ? c : q) }, { connectionId: 'c', companyId: 'co' });
   };
   assert.equal(await ask([{ job_type: 'inventory_snapshot', status: 'success' }, { job_type: 'history_import', status: 'error' }]), false);
   assert.equal(await ask([{ job_type: 'history_import', status: 'error' }, { job_type: 'history_import', status: 'success' }]), true);
   assert.equal(await ask([], { message: 'timeout' }), null);
+  // Closed and connected again: the import from before does not cover the gap.
+  const done = [{ job_type: 'history_import', status: 'success', created_at: '2026-12-01' }];
+  assert.equal(await ask(done, null, { data: { reopened_at: '2026-12-20' }, error: null }), false);
+  assert.equal(await ask(done, null, { data: { reopened_at: '2026-11-20' }, error: null }), true);
+  assert.equal(await ask(done, null, { data: null, error: { code: '57014' } }), null);
+  assert.equal(await ask(done, null, { data: null, error: { code: '42703' } }), true, 'before the migration');
 });
 
 // ── Cycle-2 review findings: run the interleavings, don't assert the shape ──

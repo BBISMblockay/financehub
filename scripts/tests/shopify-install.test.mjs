@@ -380,8 +380,8 @@ await test('claim and found: the page is told which import to start, and only th
 
 await test('in-app connect: a new or reopened store starts its import through the same function', async () => {
   const src = readFileSync(new URL('../../supabase/functions/shopify-oauth-callback/index.ts', import.meta.url), 'utf8');
-  assert.match(src, /rpc\('shopify_start_first_import', \{\s*p_connection: saved\.id,\s*p_user: stateRow\.user_id,\s*p_reopened: !!existing && existing\.is_active !== true/);
-  assert.match(src, /select\('id, is_active'\)/, 'reopened is judged from the row as it was before this connect');
+  assert.match(src, /rpc\('shopify_start_first_import', \{\s*p_connection: saved\.id,\s*p_user: stateRow\.user_id,\s*\}\)/);
+  assert.match(src, /is_active: true,/, 'which is what the database reads a reopened store from');
 });
 
 // ── 5b. `found`: the App Store merchant who has no workspace at all ──────────
