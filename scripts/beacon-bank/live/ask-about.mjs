@@ -38,6 +38,12 @@ export function says(answer, amount) {
   const plain = String(answer).replace(/(\d),(?=\d{3})/g, '$1');
   return new RegExp(`(^|[^\\d.])${amount.toFixed(2).replace('.', '\\.').replace(/\\\.00$/, '(\\.00)?')}(?!\\d)`).test(plain);
 }
+/** The answer as the person reads it, in the page: not the question above it,
+ *  what it was about or what has changed since, which can hold the same figures. */
+export const answerShown = () => [...document.querySelectorAll('[data-beside]:not([hidden]) [data-ask="done"] > *')]
+  .filter((e) => !e.matches('.tc-ctx, .tc-beside-x, [data-about-of], [data-about-moved]')).map((e) => e.innerText).join('\n').trim();
+/** Each thing an answer must say, said both in what was kept and on the screen. */
+export const bothSay = (answers, kept, shown) => { const there = answers(shown); return answers(kept).map(([words, right], i) => [words, right && there[i][1]]); };
 const sum = (rows) => Math.round(rows.reduce((n, r) => n + Number(r.amount_due), 0) * 100) / 100;
 
 export async function play({ page, visit, admin, company, userId, view, check, shot, other, asks, receipt }) {
@@ -63,14 +69,14 @@ export async function play({ page, visit, admin, company, userId, view, check, s
     const sent = asks[n];
     check(`${what}: the question was sent with what it is about`, sent?.canvas_about, sent?.canvas_about && { what: sent.canvas_about.what, version: sent.canvas_about.version });
     if (!sent) { await shot(what.replace(/\W+/g, '-')); return null; }
-    await page.waitForFunction((q) => { const a = document.querySelector('[data-beside]:not([hidden])'); return !!a && !!a.querySelector('[data-ask="done"]') && a.innerText.includes(q); }, question, { timeout: 180_000 }).catch(() => {});
-    const beside = page.locator('[data-beside]:not([hidden])');
-    const answer = await beside.count() ? await beside.first().innerText() : '';
+    const done = await page.waitForFunction((q) => { const a = document.querySelector('[data-beside]:not([hidden])'); return !!a && !!a.querySelector('[data-ask="done"]') && a.innerText.includes(q); }, question, { timeout: 180_000 }).then(() => true, () => false);
     const seconds = Math.round((Date.now() - at) / 100) / 10;
     const [kept] = await must(admin.from('silo_chat_responses').select('created_by, http_status, response').eq('request_id', sent.request_id), 'read the answer');
     const said = String(kept?.response?.answer || '');
-    check(`${what}: answered`, kept?.http_status === 200 && said && /\S/.test(answer), { question, answer: said, seconds });
-    for (const [words, right] of answers(said)) check(`${what}: ${words}`, right, said);
+    check(`${what}: answered`, kept?.http_status === 200 && said, { question, answer: said, seconds });
+    const shownAnswer = done ? await page.evaluate(answerShown) : '';
+    check(`${what}: the answer is on the screen`, done && /\S/.test(shownAnswer), shownAnswer);
+    for (const [words, right] of bothSay(answers, said, shownAnswer)) check(`${what}: ${words}`, right, { kept: said, shown: shownAnswer });
     check(`${what}: the build stays open`, await page.locator('[data-silo-build]').first().isVisible().catch(() => false) || view === 'phone');
     check(`${what}: the answer fits the screen`, await page.evaluate(() => { const a = document.querySelector('[data-beside]:not([hidden])'), r = a && a.getBoundingClientRect(); return !!r && r.width > 200 && r.left >= -1 && r.right <= innerWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1; }));
     await shot(what.replace(/\W+/g, '-'));

@@ -208,3 +208,9 @@ test('what the tracker is for goes with every fill, from the page and from the s
   try { await r.run(); } finally { build.spec = SPEC; }
   assert.match(r.asked[0].system, /Chase samples\.$/);
 });
+
+test('a date is only one the row names', async () => {
+  const { FILL_SYSTEM } = await import(pathToFileURL(join(dir, '_shared/silo-build-fill.mjs')).href);
+  assert.match(FILL_SYSTEM, /The day a row was sent is never an answer by itself/);
+  assert.match(FILL_SYSTEM, /where its words name no day, leave the date out/);
+});

@@ -54,6 +54,8 @@ const MUTATIONS = {
   opensnewer: ['/silo-builds.mjs', 'if (!y || newer(x)) continue;', 'if (!y) continue;'],
   // A column renamed takes out a block this page does not know.
   losesnewer: ['/silo-builds.mjs', 'if (!b.view || newer(b)) return [b];', 'if (!b.view) return [b];'],
+  // What was found to be no issue still counts as open.
+  stillopen: ['/silo-builds.mjs', '|not an issue', ''],
   // A keyboard cannot press a figure.
   nokeys: ['/silo-boards.mjs', "(e.key === 'Enter' || e.key === ' ')", 'false'],
 };
@@ -80,7 +82,7 @@ const VIEWS = [
 ];
 const GRID = { type: 'grid', id: 'b1', title: 'Messages', source: 'C1', key: 'id', columns: [
   { name: 'Subject', type: 'text', field: 'subject' }, { name: 'From', type: 'text', field: 'from' }, { name: 'Kind', type: 'choice', options: ['Reply', 'Bill', 'Info'] },
-  { name: 'Amount', type: 'money' }, { name: 'Due', type: 'date' }, { name: 'Status', type: 'choice', options: ['New', 'In progress', 'Done'], default: 'New' }] };
+  { name: 'Amount', type: 'money' }, { name: 'Due', type: 'date' }, { name: 'Status', type: 'choice', options: ['New', 'In progress', 'Done', 'Not an issue'], default: 'New' }] };
 const day = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const row = (k, Subject, From, Kind, Amount, Due, Status = 'New') => ({ _key: k, _source: 'C1', Subject, From, Kind, Amount, Due, Status });
 const ROWS = () => [
@@ -206,6 +208,9 @@ async function page0(suite) {
     R.ok('open items', await saidBy(page, 'b2', '5'), await kpi(page, 'b2'));
     R.ok('and the amount', await saidBy(page, 'b3', '$1,200'), await kpi(page, 'b3'));
     R.eq(await cards(page), ['m1', 'm5'], 'and its card goes');
+    await page.selectOption('[data-row="m4"] [aria-label="Status"]', 'In progress'); await saidBy(page, 'b2', '6');
+    await page.selectOption('[data-row="m4"] [aria-label="Status"]', 'Not an issue');
+    R.ok('not an issue is over too', await saidBy(page, 'b2', '5') && await saidBy(page, 'b3', '$1,200'), [await kpi(page, 'b2'), await kpi(page, 'b3')]);
 
     await page.fill('[data-row="m1"] [aria-label="Amount"]', '100'); await page.keyboard.press('Tab');
     R.ok('as soon as it is typed', await saidBy(page, 'b3', '$1,300'), await kpi(page, 'b3'));

@@ -667,7 +667,7 @@ export function pastDue(name, raw, now = new Date()) {
 }
 
 const STATUS_NAME = /\b(status|stage)\b/i, PAID_NAME = /^(date paid|paid|paid (on|at|date)|payment date)$/i;
-const SETTLED = /^(paid|paid in full|cancell?ed|void|voided|rejected|closed|done|completed?)$/i;
+const SETTLED = /^(paid|paid in full|cancell?ed|void|voided|rejected|closed|done|completed?|resolved|dismissed|archived|ignored?|not an issue|not needed|no action( needed)?)$/i;
 const plain = (v) => String(v ?? '').trim().replace(/_/g, ' ');
 /** The row itself says it is over, so its due date no longer runs. A status
  *  decides, and where there are several they must all say so; only without

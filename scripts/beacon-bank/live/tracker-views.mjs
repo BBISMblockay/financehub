@@ -79,6 +79,10 @@ export function reads(words, value) {
   return Math.abs(Number(m[1] + m[2].replace(/,/g, '')) * size - value) <= (size / 10 ** places) / 2 + 1e-6;
 }
 
+/** Read as a colleague: they are really signed in, and the read came back empty.
+ *  A read that failed proves nothing. */
+export const nothingRead = (own, theirs) => !own.error && own.data?.length === 1 && !theirs.error && Array.isArray(theirs.data) && theirs.data.length === 0;
+
 export async function play({ page, visit, admin, company, userId, view, check, shot, other, asks, receipt }) {
   const phone = view === 'phone';
   const saved = async () => (await must(admin.from('silo_builds').select('id, title, version, spec, rows').eq('company_entity_id', company).eq('created_by', userId), 'read the tracker'));
@@ -220,8 +224,8 @@ export async function play({ page, visit, admin, company, userId, view, check, s
   await shot('opened-again');
 
   // 8. what it cost, and who can see it
-  const { data } = await other.from('silo_builds').select('id').eq('id', first.id);
-  check('a colleague cannot read it', (data || []).length === 0);
+  const own = await other.from('profiles').select('id').limit(1), theirs = await other.from('silo_builds').select('id').eq('id', first.id);
+  check('a colleague, signed in, cannot read it', nothingRead(own, theirs), { own: own.error || own.data?.length, theirs: theirs.error || theirs.data?.length });
   if (!phone) for (const a of asks) { const r = await receipt(a.request_id); check('the question was charged once and settled', r.settled, { cents: r.cents, holds: r.holds }); }
   const fills = await must(admin.from('ai_credit_reservations').select('model, status, outcome, provider_cost_micros, held_micros, usage').eq('source_ref', first.id).eq('user_id', userId), 'read the fills');
   check('every read of the emails is settled', fills.length > 0 && fills.every((h) => h.status === 'settled' && Number(h.held_micros) === 0), fills);
