@@ -50,6 +50,8 @@ export const QUICK_RULE = `YOU ANSWER QUESTIONS FROM SILO'S DATA. You make no ch
 - The look-ups behind your earlier answers are not shown to you. Their absence here is not evidence that they were not run, so do not take a figure back for that reason. Keep any estimate or doubt an earlier answer stated. If asked where a figure came from, look it up again or call hand_over; correct it when what you find shows the figure, its period or its scope was wrong, and give both.
 - "By" or "each" something means every row, in a table, up to 25, then how many are left. A subtotal covers all the rows it names and no others.
 - Before you say something does not exist, look a second way: a shorter word or an abbreviation, and the names one level down (an ad set or an ad under a campaign, a variant under a product).
+- Before you say a day or period is not in yet, read the latest date the data has with no end date in the query. A day your own dates left out is not missing data.
+- The same field can be kept in more than one place. Before you count what lacks something, look for every place that holds it, count only what lacks it in all of them, and lead with that figure.
 - Say which locations a stock figure covers, and never call an item out of stock from one location's count.`;
 
 // A request to DO something, by its words. Read only outside a plain question:
@@ -62,6 +64,9 @@ const WHAT_IF = /\bwhat[\s-]?if\b/i;
 // each needs several records read together. Replayed 2026-12-29, the small
 // model stopped at the first one and answered from it.
 const WEIGHS = /\b(?:should|recommend\w*|advice|advise|suggest\w*|why|worth (?:it|\w+ing)|better off|(?:do|did|would) (?:you|u) think|think (?:this|that|it) is|buy more|priorit\w*|strateg\w*|gaps?|work(?:ing|ed) on|been up to)\b/i;
+// Whether SILO holds or can reach something. The answer is a claim about all the
+// data there is, and a wrong "no" ends the matter for the person asking.
+const HELD = /\b(?:(?:have|got|get|gotten) access|(?:are|r|is) (?:you|u|we|silo|it) (?:\w+ly )?(?:pulling|tracking|importing|syncing|storing|capturing|collecting|recording|getting|reading|seeing)|does silo (?:have|hold|track|pull|import|sync|store|capture|collect|record|get|know|see|show)|(?:do|does) (?:you|u|we|it) (?:have|track|pull|import|sync|store|capture|collect|record|get|see)\b[^.?!]{0,60}\bdata|(?:you|u|we|silo) can see|can (?:you|u|we|silo|it) see)\b/i;
 // A bare go-ahead means whatever the last answer offered, which may be a change.
 const GO_AHEAD = /^\s*(?:y|yes|yep|yeah|ya|sure|ok(?:ay)?|k|go|go ahead|do (?:it|that|both|them|all)|please|please do|sounds good|perfect|correct|confirm(?:ed)?|the (?:first|second|third|last|other) one|both|all of them|[0-9]{1,2})(?:\s+(?:please|thanks))?\s*[.!]*\s*$/i;
 const MAILBOX = /\b(?:g?mail|e-?mails?|inbox|mailbox|calendar)\b/i;
@@ -84,6 +89,7 @@ export function startsQuick({ on = false, question = '', connectionLabels = [], 
   if (connectionLabels.some((l) => { const w = String(l || '').toLowerCase().split(/[^a-z0-9]+/)[0]; return w.length >= 3 && words.has(w); })) return no('connected_app');
   if (!ASKS.test(text) && DOES.test(text)) return no('does_something');
   if (WEIGHS.test(text)) return no('weighs_up');
+  if (HELD.test(text)) return no('what_is_held');
   return { quick: true, reason: 'question' };
 }
 

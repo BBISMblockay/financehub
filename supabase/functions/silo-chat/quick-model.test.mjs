@@ -27,6 +27,12 @@ test('changes, builds, go-aheads and what-ifs do not', () => {
   assert.equal(start('sales last week', { on: false }).reason, 'off');
 });
 
+test('whether SILO holds something is the full model to answer; asking for the figures is not', () => {
+  for (const q of ['do you have access to the products in our catalog campaigns', 'are you pulling in one day cost per result', 'does SILO track return reasons', 'do you have any frequency data',
+    'you can see what credit each channel gets right', 'can you see the click data', 'is it syncing refunds']) assert.deepEqual(start(q), { quick: false, reason: 'what_is_held' }, q);
+  for (const q of ['how many hoodies do we have', 'do we have any open POs', 'can you pull sales yesterday', 'can you show me open POs with no cost', 'what data came in yesterday', 'do you have the total for March', 'how many products have zero cost']) assert.equal(start(q).quick, true, q);
+});
+
 test('a question for a connected app starts on the full model, by the workspace own labels', () => {
   const connectionLabels = ['Linear', 'monday.com'];
   for (const q of ['what is open in linear?', 'which items are late on Monday.com', 'any new emails from the factory?']) assert.equal(start(q, { connectionLabels }).reason, 'connected_app', q);
@@ -34,7 +40,7 @@ test('a question for a connected app starts on the full model, by the workspace 
 });
 
 test('the small model is told not to disown an earlier answer for want of its look-up, to list every row, and to look twice', () => {
-  for (const words of [/absence here is not evidence that they were not run/, /Keep any estimate or doubt an earlier answer stated/, /look it up again or call hand_over/, /means every row, in a table/, /look a second way/, /never call an item out of stock from one location/]) assert.match(Q.QUICK_RULE, words);
+  for (const words of [/absence here is not evidence that they were not run/, /Keep any estimate or doubt an earlier answer stated/, /look it up again or call hand_over/, /means every row, in a table/, /look a second way/, /never call an item out of stock from one location/, /A day your own dates left out is not missing data/, /count only what lacks it in all of them/]) assert.match(Q.QUICK_RULE, words);
 });
 
 test('on by the workspace, or by a bank ask that says so', () => {
