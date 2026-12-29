@@ -68,6 +68,32 @@ test('what makes it hand over', () => {
   for (const stopReason of ['pause_turn', 'max_tokens']) assert.equal(why({ text: "I can't", stopReason }), null, 'an unfinished turn is not an answer');
 });
 
+test('an earlier answer called unchecked is set aside; a real correction and a stated limit are not', () => {
+  for (const t of ["I need to correct my last answer. I also said nothing was stuck, which I hadn't checked.\n\nHere is the list.",
+    'Four things are open.\n\nMy earlier answer went beyond what I had checked. I hadn’t queried the dates, so the split was not verified.',
+    'There are 12.\n\nI also need to correct my last reply. The rates were not pulled from the data, so do not rely on them.',
+    'My last answer of $1,250.50 was not verified.', 'What I told you earlier was not verified.', 'The figure I gave before was not backed by a look-up.',
+    'I also need to correct my last answer. The 8 open orders were not backed by a query I can show you.']) {
+    assert.equal(Q.takesBack(t), true, t);
+    assert.equal(Q.handOverReason({ text: t, looked: 2 }), 'takes_back', t);
+  }
+  for (const t of ["There are 12 open. I haven't checked QuickBooks.", 'My earlier figure of 5 was wrong: the same match returns 7, so use 7.', 'I labelled my last table with the wrong day; yesterday was the 28th.',
+    "My last answer covered November; December is 40.\n\nI didn't check the 30-day window.", 'These are claims, not verified sales.', 'BANK-1 was not checked in before Friday.',
+    "My last answer covered November; December is 40. I haven't checked the 30-day window.", "My last answer covered November; I haven't checked December.",
+    "My last answer was wrong: the new query shows 7. December sales were $40. I haven't checked refunds, so December is gross."]) assert.equal(Q.takesBack(t), false, t);
+});
+
+test('with no full model to be had, only the take-back goes', () => {
+  assert.equal(Q.withoutTakeBack("Four are open, $1,250.50 in all. My last answer was not verified. Two are late."), 'Four are open, $1,250.50 in all. Two are late.');
+  assert.equal(Q.withoutTakeBack("Four are open.\n\nI need to correct my last answer. It listed two, and there are three. I hadn't checked the rest.\n\n- One\n- Two"), 'Four are open.\n\nI need to correct my last answer. It listed two, and there are three. \n\n- One\n- Two');
+  assert.equal(Q.withoutTakeBack("Four are open.\n\nI need to correct my last answer. The rates were not pulled from the data."), 'Four are open.');
+  const caveat = "My last answer was wrong: the new query shows 7. December sales were $40.50. I haven't checked refunds, so December is gross.";
+  assert.equal(Q.withoutTakeBack(caveat), caveat);
+  assert.match(Q.withoutTakeBack('My earlier answer was not verified.'), /could not finish checking/);
+  const plain = "Net sales were $9.\n\nI haven't checked refunds.";
+  assert.equal(Q.withoutTakeBack(plain), plain);
+});
+
 test('an answer that hands the work back, and one that only finds nothing', () => {
   for (const t of ["SILO can't transfer stock between locations.", "I couldn't find a quote to copy from.", "**Replenishment can't be calculated** because nothing sold.",
     "I haven't made the change yet.", 'Two factories are on file. Which one should change?']) assert.equal(goesNowhere(t, 2), true, t);

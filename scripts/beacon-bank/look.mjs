@@ -212,7 +212,7 @@ export const SCREENS = {
   library: { go: library, at: '[data-build-list]' },
   board: { go: async (page) => { await library(page); await first(page, '[data-board-row] .sb-open'); }, at: '#grid .dw' },
   tracker: { go: tracker, at: '[data-build-title]' },
-  row: { go: async (page) => { await tracker(page); await first(page, '[data-build-grid] .tc-row-open'); }, at: '.tc-row-detail' },
+  row: { go: async (page) => { await tracker(page); await settle(page, { ms: 20_000 }); await first(page, '[data-build-grid] .tc-row-open'); }, at: '.tc-row-detail' },
 };
 
 /** One screen, reached and measured. `visit` opens the canvas and returns its

@@ -4051,7 +4051,7 @@ await test('Stop on a question that changed models settles both holds once, as c
 });
 
 await test('a small-model answer that hands the work back is never what the person gets', async () => {
-  for (const [why, round] of [['dead_end', say("I can't find that store.")], ['asked', useTool('hand_over', {})], ['empty', { content: [], stop_reason: 'end_turn' }], ['declined', { content: [], stop_reason: 'refusal' }],
+  for (const [why, round] of [['dead_end', say("I can't find that store.")], ['takes_back', say("Net sales were $9. My last answer was not verified.")], ['asked', useTool('hand_over', {})], ['empty', { content: [], stop_reason: 'end_turn' }], ['declined', { content: [], stop_reason: 'refusal' }],
     ['needs_tool', useTool('call_connected_tool', { connection: 'Mailbox', tool: 'search', arguments: {} })]]) {
     const model = installModel([round, say('Net sales were $10.')]);
     const { client, json } = await ask(BASIC, QUICK);
@@ -4073,6 +4073,21 @@ await test('no credit for the full model: the small one finishes, still without 
   eq(wrote(client, 'silo_chat_notes').length, 0, 'the small model wrote');
   eq(json.answer, 'That was not saved.', 'answer');
   eq(creditCalls(credit, 'ai_credit_settle').length, 1, 'only the hold it had is settled');
+});
+
+await test('no credit for the full model: the person still never reads that an earlier answer was unchecked', async () => {
+  const refuse = () => creditDb({ open: (a) => (a.p_model === 'claude-test' ? { ok: false, reason: 'insufficient_credit' } : { ok: true, mode: 'enforce', held_micros: 1 }) });
+  const back = say('Net sales were $9. My last answer was not verified.');
+  installModel([back]);
+  eq((await askMetered(BASIC, refuse(), QUICK)).json.answer, 'Net sales were $9.', 'ordinary answer');
+  const caveat = "My last answer was wrong: the new query shows 7. Sales were $40. I haven't checked refunds, so that is gross.";
+  installModel([say(caveat)]);
+  eq((await askMetered(BASIC, refuse(), QUICK)).json.answer, caveat, 'a correction and a limit stand');
+  // Refused once already, then out of rounds: the forced final answer.
+  const model = installModel([...Array.from({ length: 28 }, (_, i) => toolRound(i)), back]);
+  const { json } = await askMetered(BASIC, refuse(), QUICK);
+  eq(model.remaining(), 0, 'the forced final answer was not reached');
+  eq(json.answer.includes('Net sales were $9.') && !/not verified/.test(json.answer), true, `forced: ${json.answer}`);
 });
 
 await test('a handed-over question that ends without an answer is free on both holds', async () => {

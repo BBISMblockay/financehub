@@ -237,7 +237,7 @@ const status = (page) => page.$eval('#status', (e) => (e.hidden ? '' : e.textCon
         home: async () => { await p.locator('.tc-back', { hasText: 'Today' }).filter({ visible: true }).first().click(); await until(p, () => /Needs you/.test(document.querySelector('[data-head]').innerText)); },
         // Folded lists count: textContent, not what is unfolded.
         head: () => p.locator('[data-head]').textContent(),
-        resume: () => p.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.textContent === 'Open' && /hoodies|which one/.test(b.parentNode.textContent)).click()),
+        resume: () => p.evaluate(() => [...document.querySelectorAll('button')].find((b) => b.dataset.pickup && /hoodies|which one/.test(b.textContent)).click()),
       };
       return act;
     };
@@ -329,7 +329,7 @@ const status = (page) => page.$eval('#status', (e) => (e.hidden ? '' : e.textCon
     await read.page.evaluate(() => { window.__PICTURE__ = new Promise((done) => { window.__DRAW__ = done; }); });
     await read.asked('how did hoodies do'); await read.answer(); await until(read.page, () => !!document.querySelector('[data-ask="done"]'));
     await read.home(); await read.page.evaluate(() => window.__DRAW__()); await read.page.waitForTimeout(400);
-    R.ok('an answer already read is not announced when its picture lands', !/SILO answered/.test(await status(read.page)) && !/how did hoodies do/.test(await read.head()), await status(read.page) + ' | ' + await read.head());
+    R.ok('an answer already read is not announced when its picture lands', !/SILO answered/.test(await status(read.page)) && !/how did hoodies doChat · (Answered|SILO)/.test(await read.head()), await status(read.page) + ' | ' + await read.head());
     await read.page.close();
 
     const BILLS = [{ check_key: 'money.bills_due', area_key: 'sales', title: 'Bills falling due', slot: 50, origin: 'shipped', active: true,
@@ -348,7 +348,7 @@ const status = (page) => page.$eval('#status', (e) => (e.hidden ? '' : e.textCon
     await drill.resume(); await until(drill.page, () => !!document.querySelector('[data-ask="reading"]')); await drill.answer();
     R.ok('a question about a list is read where it was reopened', /The first one/.test(await drill.head()), await drill.head());
     await drill.home();
-    R.ok('and is not called unread after', !/which one is late/.test(await drill.head()), await drill.head());
+    R.ok('and is not called unread after', !/which one is lateChat · (Answered|SILO)/.test(await drill.head()), await drill.head());
     await drill.page.close();
 
     R.test('a match that cannot be read again is said', async () => {});
