@@ -407,6 +407,9 @@ function creditClient() {
 const CREDIT_MAX_OUTPUT = 8192;     // matches max_tokens on every call
 const CREDIT_MAX_WEB_SEARCHES = 5;  // matches web_search max_uses
 
+/** How long a question waits to hear whether Stop was pressed. */
+const STOP_READ_MS = 2000;
+
 /** The person pressed Stop. Thrown between steps only, never inside one. */
 class StoppedError extends Error {
   constructor() {
@@ -1301,14 +1304,15 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // Stop, pressed on the page, is a mark on this question's own progress row.
     // Read before each model call, before a group of tools starts and before a
     // typed yes is carried out, so a step that has begun always finishes. A
-    // read that fails means nobody stopped it.
+    // read that fails or is slow means nobody stopped it.
     const stopClient = callerClient;
     const stoppable = body?.async === true && Boolean(requestId && companyAtStart.companyId);
     const endIfStopped = async () => {
       if (!stoppable) return;
       let stopped = false;
       try {
-        const { data } = await stopClient.from('silo_chat_progress').select('stopped_at').eq('request_id', requestId).maybeSingle();
+        const { data } = await stopClient.from('silo_chat_progress').select('stopped_at').eq('request_id', requestId)
+          .abortSignal(AbortSignal.timeout(STOP_READ_MS)).maybeSingle();
         stopped = Boolean((data as { stopped_at?: string | null } | null)?.stopped_at);
       } catch { /* carry on */ }
       if (stopped) throw new StoppedError();
@@ -3292,6 +3296,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           // runner drafts it as the person, and nothing is created until
           // they save it.
           let made: Record<string, unknown> | null = null;
+          await endIfStopped();
           try {
             const routed = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
               method: 'POST',

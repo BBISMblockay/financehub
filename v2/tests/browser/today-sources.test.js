@@ -188,7 +188,7 @@ const ANSWER = { answer: 'Two bills are due this week: **$1,296** in total.', qu
     await ask(stopped, 'what bills are due?');
     await stopped.waitForFunction(() => window.__EDGE_CALLS__.some((c) => c.name === 'silo-chat'));
     await stopped.locator('[data-ask="reading"]').getByRole('button', { name: 'Stop' }).click();
-    await wait(stopped, () => /Stopped/.test(document.querySelector('#status')?.textContent || ''));
+    await wait(stopped, () => /Stopped\. Anything already started will still finish/.test(document.querySelector('#status')?.textContent || ''));
     const mark = await stopped.evaluate(() => ({ id: window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').pop().body.request_id,
       rows: window.__QUERIES__.filter((q) => q.table === 'silo_chat_progress' && q._op === 'upsert').map((q) => q.rows) }));
     R.ok('its own question, in this company, once', mark.rows.length === 1 && mark.rows[0].request_id === mark.id && mark.rows[0].company_entity_id === CO.id && !!mark.rows[0].stopped_at && !('sources' in mark.rows[0]), JSON.stringify(mark));

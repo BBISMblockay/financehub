@@ -5246,7 +5246,7 @@
         // Not sent yet: there is nothing running to end.
         if (!a.requestId) return status('Stopped.', 'info', 3000);
         void ASK().stop({ db: S.db, companyId: S.company && S.company.id, requestId: a.requestId }).then(function (ok) {
-          status(ok ? 'Stopped.' : 'Could not stop SILO. It may still finish this one.', ok ? 'info' : 'warn', ok ? 3000 : 6000);
+          status(ok ? 'Stopped. Anything already started will still finish.' : 'Could not stop SILO. It may still finish this one.', ok ? 'info' : 'warn', 6000);
         });
       }));
       box.appendChild(row);

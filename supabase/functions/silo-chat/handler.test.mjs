@@ -159,6 +159,8 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
   //   HANDLER_MUTATION=stoptools      a tool starts after Stop
   //   HANDLER_MUTATION=stopdelivers   an answer finished after Stop is delivered and charged
   //   HANDLER_MUTATION=stopcharges    a stopped question is settled as a failure, not a stop
+  //   HANDLER_MUTATION=stopcard       a task card is drafted after Stop
+  //   HANDLER_MUTATION=stopslow       a stop read that never answers holds the question
   //   HANDLER_MUTATION=stopretries    a busy provider is asked again after Stop
   //   HANDLER_MUTATION=stopfirstsend  a round starts after Stop came while its credit was held
   //   HANDLER_MUTATION=stoproutes     a stopped typed yes falls through to an ordinary answer
@@ -187,6 +189,8 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     stoptools: ['await endIfStopped();\n      const toolResults', 'const toolResults'],
     stopdelivers: ['await endIfStopped();\n      // The next-step block', '// The next-step block'],
     stopcharges: ["creditFailOutcome = 'cancelled';", ''],
+    stopcard: ['await endIfStopped();\n          try {\n            const routed', 'try {\n            const routed'],
+    stopslow: ['.abortSignal(AbortSignal.timeout(STOP_READ_MS))', ''],
     stopretries: ['await opts.beforeSend?.();', ''],
     stopfirstsend: ['await opts.beforeSend?.();', 'if (attempt) await opts.beforeSend?.();'],
     stoproutes: ['await endIfStopped();\n              const ran = await fetch(', 'const ran = await fetch('],
@@ -282,6 +286,7 @@ function makeClient({
   // Stop, pressed on this request: { id, when(state) }.
   stopped = null,
   stopReadError = false,
+  stopReadHangs = false,
   // What the row's status reads as after that race.
   cancelRaceStatus = 'approved',
   // Insert errors that clear after the first attempt, so the "column is not
@@ -383,6 +388,7 @@ function makeClient({
     }
     if (b._table === 'silo_chat_progress' && b._op === 'select') {
       if (stopReadError) throw new Error('unreachable');
+      if (stopReadHangs) return new Promise((done) => (b._signal ? setTimeout(() => done({ data: null, error: { message: 'aborted' } }), 5) : undefined));
       const at = b._eq.some(([c, v]) => c === 'request_id' && v === stopped?.id) && stopped.when(state) ? new Date().toISOString() : null;
       return { data: { stopped_at: at }, error: null };
     }
@@ -440,6 +446,7 @@ function makeClient({
       order(col, opts) { b._order.push([col, opts?.ascending !== false]); return b; },
       limit(n) { b._limit = n; return b; },
       maybeSingle() { return b; },
+      abortSignal(signal) { b._signal = signal; return b; },
       single() { return b; },
       update(payload) {
         b._op = 'update';
@@ -3875,7 +3882,7 @@ await test('a change that has started when Stop is pressed finishes', async () =
 });
 
 await test('nobody pressed Stop, or it cannot be read: the question is answered', async () => {
-  for (const [body, opts] of [[RUNNING, {}], [RUNNING, { stopReadError: true }], [RUNNING, { stopped: { id: 'someone-elses', when: () => true } }],
+  for (const [body, opts] of [[RUNNING, {}], [RUNNING, { stopReadError: true }], [RUNNING, { stopReadHangs: true }], [RUNNING, { stopped: { id: 'someone-elses', when: () => true } }],
     [BASIC, { stopped: { id: REQUEST_ID, when: () => true } }]]) {
     installModel([say('Sales were $10.')]);
     eq((await ask(body, opts)).json.answer, 'Sales were $10.', JSON.stringify(Object.keys(opts)));
@@ -3949,6 +3956,23 @@ await test('thinking stays with the model that wrote it: the full model is sent 
   const signatures = model.sent.map((b) => b.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((x) => x.type === 'thinking').map((x) => x.signature));
   eq(signatures, [[], ['a'], [], ['c']], 'each model sees its own and no other');
   assert(JSON.stringify(model.sent[2].messages).includes('select 1'), 'the look-up was lost');
+});
+
+await test('Stop on a question that changed models settles both holds once, as cancelled, with what each spent', async () => {
+  const cost = (r, input, output) => ({ ...r, usage: { input_tokens: input, output_tokens: output } });
+  for (const [sent, spent] of [[1, [[700, 30], [0, 0]]], [2, [[700, 30], [900, 40]]]]) {
+    const credit = creditDb();
+    const model = installModel([cost(useTool('hand_over', {}), 700, 30), cost(toolRound(1), 900, 40), say('Never written.')]);
+    const { json } = await askMetered(RUNNING, credit, { ...QUICK, stopped: { id: REQUEST_ID, when: () => model.sent.length >= sent } });
+    assert(json.stopped === true, 'it was answered');
+    eq(model.sent.length, sent, 'provider requests');
+    const holds = creditCalls(credit, 'ai_credit_open').map((c) => c.args.p_request);
+    const settled = creditCalls(credit, 'ai_credit_settle').map((c) => c.args);
+    if (sent === 2) eq(holds.length, 2, 'holds');
+    eq(settled.map((x) => x.p_request).sort(), [...holds].sort(), 'each hold once');
+    assert(settled.every((x) => x.p_outcome === 'cancelled'), 'outcome');
+    eq(holds.map((h) => { const u = settled.find((x) => x.p_request === h).p_usage; return [u.input, u.output]; }), spent.slice(0, holds.length), 'spent');
+  }
 });
 
 await test('a small-model answer that hands the work back is never what the person gets', async () => {
@@ -5550,7 +5574,7 @@ await test('"create a task to …" makes the private task card, never edit_task,
     { capability: 'create_silo_task', label: 'Create a task', allowed: true, press: 'person', money: false, safeguards: [], service_kind: 'runner', inputs: {} },
   ];
   const q = 'create a task to sync my gmail with my silo tracker for action tems';
-  const run = async (turns, runnerOk = true) => {
+  const run = async (turns, runnerOk = true, stop = false) => {
     const sent = []; const runner = [];
     globalThis.fetch = async (url, init) => {
       if (String(url).includes('/functions/v1/silo-action-run')) {
@@ -5563,7 +5587,8 @@ await test('"create a task to …" makes the private task card, never edit_task,
       const arrived = turns.shift();
       return { ok: true, status: 200, json: async () => arrived, text: async () => JSON.stringify(arrived) };
     };
-    const r = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: q }] }, { siloActionsEnabled: true, operationRows: rows });
+    const r = await ask({ ...(stop ? RUNNING : BASIC), surface: 'beacon', history: [{ role: 'user', content: q }] },
+      { siloActionsEnabled: true, operationRows: rows, ...(stop ? { stopped: { id: REQUEST_ID, when: () => sent.length > 0 } } : {}) });
     return { ...r, sent, runner };
   };
   const made = await run([nativeSkillRound({ skill: 'task_create', title: 'Sync my Gmail with my SILO tracker for action items' })]);
@@ -5572,6 +5597,8 @@ await test('"create a task to …" makes the private task card, never edit_task,
   eq(made.json.proposed_actions.map((a) => a.capability), ['create_silo_task'], 'the task card');
   eq(made.json.canvas_native_skill, undefined, 'no edit review');
   eq(made.client.__state.updates.length, 0, 'nothing saved');
+  const stopped = await run([nativeSkillRound({ skill: 'task_create', title: 'Sync Gmail' })], true, true);
+  eq([stopped.runner.length, stopped.json.stopped], [0, true], 'a card was drafted after Stop');
   const failed = await run([nativeSkillRound({ skill: 'task_create', title: 'Sync Gmail' })], false);
   assert(/Nothing was created/.test(failed.json.answer), 'a failed card says nothing was created');
   const leaked = await run([nativeSkillRound({ skill: 'edit_task', fields: { notes: 'sync' } }), say("I couldn't open `edit_task` for that.")]);
