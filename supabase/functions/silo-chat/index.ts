@@ -197,7 +197,7 @@ import {
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
 import { readOnlyClient, readOnlyFetch } from './rehearsal-lib.mjs';
 import { requestSavings, bankAllowed, cacheTranscript, briefConnectionsSection, describeConnectedTools, DESCRIBE_CONNECTED_TOOL, namesOnlyIndex } from './savings-lib.mjs';
-import { DEFAULT_QUICK_MODEL, HAND_OVER_LATEST_MS, QUICK_RULE, QUICK_READS, handOverReason, mergeCredit, quickModelOn, quickTools, startsQuick } from './quick-model-lib.mjs';
+import { DEFAULT_QUICK_MODEL, HAND_OVER_LATEST_MS, QUICK_RULE, QUICK_READS, handOverReason, mergeCredit, withoutThinking, quickModelOn, quickTools, startsQuick } from './quick-model-lib.mjs';
 import { DEFAULT_CHAT_MODEL, modelRequestControls, resolveEffort, steerForcedTool, bankChatModel } from './model-request-lib.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
 import { classifyRequestMode } from './request-mode-lib.mjs';
@@ -464,6 +464,8 @@ async function callAnthropic(
   opts: {
     forceAnswer?: boolean; forceTool?: string; timeoutMs?: number;
     retryUntil?: number; onRetry?: (status: number, waitMs: number) => void;
+    // Before each retry: throws when the person has pressed Stop.
+    beforeRetry?: () => Promise<void>;
     // Which model answers this round. ai_credit_open resolves one rate_id for
     // a whole reservation, so a request that hands over to another model opens
     // a second reservation for it (handOver) and never mixes two in one.
@@ -475,6 +477,7 @@ async function callAnthropic(
   const deadlineAt = opts.timeoutMs ? Date.now() + opts.timeoutMs : 0;
   const capAt = deadlineAt || opts.retryUntil || 0;
   for (let attempt = 0; ; attempt++) {
+    if (attempt) await opts.beforeRetry?.();
     let res: Response;
     const remaining = deadlineAt ? deadlineAt - Date.now() : 0;
     if (deadlineAt && remaining <= 0) throw new ModelCallDeadlineError(opts.timeoutMs!);
@@ -1294,6 +1297,25 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const fetch: typeof globalThis.fetch = body?.bank_replay
       ? readOnlyFetch(SUPABASE_URL, replayRefused) : (input, init) => globalThis.fetch(input, init);
 
+    // Stop, pressed on the page, is a mark on this question's own progress row.
+    // Read before each model call, before a group of tools starts and before a
+    // typed yes is carried out, so a step that has begun always finishes. A
+    // read that fails means nobody stopped it.
+    const stopClient = callerClient;
+    const stoppable = body?.async === true && Boolean(requestId && companyAtStart.companyId);
+    const endIfStopped = async () => {
+      if (!stoppable) return;
+      let stopped = false;
+      try {
+        const { data } = await stopClient.from('silo_chat_progress').select('stopped_at').eq('request_id', requestId).maybeSingle();
+        stopped = Boolean((data as { stopped_at?: string | null } | null)?.stopped_at);
+      } catch { /* carry on */ }
+      if (stopped) throw new StoppedError();
+    };
+    if (stoppable) {
+      endProgress = async () => { await stopClient.from('silo_chat_progress').delete().eq('request_id', requestId); };
+    }
+
     // Named workflow rather than a boolean: Product Concept is the first
     // structured workflow behind this boundary, not the only one intended.
     // `conceptMode` is still accepted because the UI is statically hosted
@@ -1404,6 +1426,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               // matches zero rows -- and reporting "Cancelled, nothing
               // changed" would be a lie about an action that may have just
               // gone out. `.select()` is what makes the count readable.
+              await endIfStopped();
               const { data: cancelled, error: cancelError } = await callerClient
                 .from('silo_action_requests')
                 .update({ status: 'cancelled' })
@@ -1442,6 +1465,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                 }, 200);
               }
             } else {
+              await endIfStopped();
               const ran = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
                 method: 'POST',
                 headers: {
@@ -1495,6 +1519,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           }
         }
       } catch (error) {
+        if (error instanceof StoppedError) throw error;
         // Same rule as the route below: a route that could not be taken is
         // not an error for the person, because the full answer still comes.
         console.error('[silo-chat] card verdict route failed', { message: String((error as Error)?.message || error) });
@@ -1566,6 +1591,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             const said = describeAction(last, run, { timeZone, canRetry: retryable });
 
             if (statusAsk.ask === 'retry' && retryable) {
+              await endIfStopped();
               const again = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
                 method: 'POST',
                 headers: {
@@ -1614,6 +1640,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           }
         }
       } catch (error) {
+        if (error instanceof StoppedError) throw error;
         // A route that could not be taken is not an error for the person:
         // the full answer below is still coming.
         console.error('[silo-chat] status route failed', { message: String((error as Error)?.message || error) });
@@ -1723,6 +1750,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       try {
         const { data: actionsOn } = await callerClient.rpc('silo_actions_enabled', {});
         if (actionsOn === true) {
+          await endIfStopped();
           const routed = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
             method: 'POST',
             headers: {
@@ -1815,6 +1843,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           }
         }
       } catch (error) {
+        if (error instanceof StoppedError) throw error;
         // A route that could not be taken is not an error for the person:
         // the full answer below is still coming.
         console.error('[silo-chat] action route failed', { message: String((error as Error)?.message || error) });
@@ -2465,20 +2494,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }, { onConflict: 'request_id' })
         : null,
     });
-    // Stop, pressed on the page, is a mark on this question's own progress row.
-    // Read before each model call and before a group of tools starts, so a step
-    // that has begun always finishes. A read that fails means nobody stopped it.
-    const stoppable = body?.async === true && Boolean(requestId && progressCompany);
-    const endIfStopped = async () => {
-      if (!stoppable) return;
-      let stopped = false;
-      try {
-        const { data } = await progressClient.from('silo_chat_progress').select('stopped_at').eq('request_id', requestId).maybeSingle();
-        stopped = Boolean((data as { stopped_at?: string | null } | null)?.stopped_at);
-      } catch { /* carry on */ }
-      if (stopped) throw new StoppedError();
-    };
-    if (stoppable) {
+    if (showsProgress) {
       endProgress = async () => {
         await ledger.close();
         await progressClient.from('silo_chat_progress').delete().eq('request_id', requestId);
@@ -3006,6 +3022,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         const sentTools = onQuick ? quickTools(args[2]) : args[2];
         const data = await callAnthropic(args[0], sentSystem, sentTools, {
           model: requestModel,
+          beforeRetry: endIfStopped,
           cacheTranscript: savings.has('transcript'),
           ...opts,
           // A call with no deadline of its own may retry only while the
@@ -3115,7 +3132,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       firstFullRound = round + 1;
       // The full model writes the whole answer, never the rest of this one.
       answerSoFar = '';
-      messages.splice(0, messages.length, ...messages.filter((m) => !cutOffTurns.has(m)));
+      messages.splice(0, messages.length, ...withoutThinking(messages.filter((m) => !cutOffTurns.has(m))));
       sealPausedTurn();
       return true;
     };
