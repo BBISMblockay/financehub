@@ -61,7 +61,7 @@ export function parts() {
 
 /**
  * Open a dashboard in `root`. o = { sb, params, open(id, params), reload(),
- * onLoad(dashboard), onTable, setStatus }. Returns { isDirty, context, refresh, redraw, whatIf, view, filters, filter, destroy }; the
+ * onLoad(dashboard), onTable, onPoint, setStatus }. Returns { isDirty, context, tile, refresh, redraw, whatIf, view, filters, filter, destroy }; the
  * board may still be loading.
  */
 export function mount(root, o) {
@@ -83,6 +83,7 @@ export function mount(root, o) {
   return {
     isDirty: () => !!(page && page.isDirty()),
     context: () => page && page.context(),
+    tile: (id) => (page ? page.tile(id) : null),
     refresh: () => page && page.refresh(),
     redraw: (id) => page && page.redraw(id),
     whatIf: (fn) => page && page.whatIf(fn),
@@ -188,11 +189,15 @@ export function tiles(node, o) {
       const grid = document.createElement('div');
       grid.className = 'grid-stack v3-tiles';
       node.replaceChildren(grid);
-      runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, onTable: o.onTable, look });
+      runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, onTable: o.onTable, onPoint: o.onPoint, look });
       if (trying) runtime.setOverlay(trying);   // dates being tried outlive a refresh
       const drawn = widgetsOf(build, data);
       const rowsOf = (w) => { const s = build.spec.sources.find((x) => x.sql === w.query_sql); return (s && data[s.id] && data[s.id].rows) || []; };
       await runtime.setWidgets(look ? L.compose(drawn, rowsOf) : drawn);
+    },
+    tile(id) {
+      const w = runtime && runtime.getWidgets().find((x) => x.id === id), rows = (w && runtime.rowsFor(id)) || [];
+      return w ? { widget: w, rows, semantics: runtime.semanticsFor(w, rows) } : null;
     },
     refresh: () => runtime && runtime.refresh(),
     redraw: (id) => runtime && runtime.redraw(id),

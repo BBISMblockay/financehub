@@ -583,6 +583,7 @@
       onPointClick,
       onDrawn: (id) => { if (builder) builder.tileDrawn(id); },
       onTable: host && host.onTable,
+      onPoint: (host && host.onPoint) || null,
       look: host && host.look,
     });
 
@@ -1127,12 +1128,18 @@
       await runtime.setParamValues({ [key]: value });
       filterBar.paint(); markUnsupported();
     },
+    /** One tile, for a question about something on it: as drawn, and read again. */
+    tile(id) {
+      const w = runtime && runtime.getWidgets().find((x) => x.id === id);
+      return w ? { widget: w, rows: runtime.rowsFor(id) || [], semantics: runtime.semanticsFor(w, runtime.rowsFor(id) || []), again: () => runtime.readAgain(id), draw: () => runtime.rerenderWidget(id) } : null;
+    },
     /** What is on this board right now, in words, for a question about it. */
     context() {
       if (!dashboard || !runtime) return null;
       return {
         id: dashboard.id,
         name: dashboard.name,
+        updated_at: dashboard.updated_at || null,
         tiles: runtime.getWidgets().filter((w) => w.visual_type !== 'section')
           .map((w) => ({ title: w.title || w.report_title || 'Untitled', visual: w.visual_type, rows: runtime.rowsFor(w.id) })),
         filters: runtime.parameterDeclarations().filter((d) => !d.conflict)

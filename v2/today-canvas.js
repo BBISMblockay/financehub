@@ -1514,6 +1514,91 @@
     b.addEventListener('click', function () { if (setup) S.setup.open(); else go(board ? 'board' : 'story', null); });
     return b;
   }
+  /* ------------------------------------------ asking about what is open
+   * What is picked on the open board or build is ask-about.mjs; the answer
+   * opens beside it. Off unless this workspace's own switch is on. */
+  function buildOpen() {
+    var s = S.mode === 'silo-build' ? S.siloBuild : S.mode === 'ask' && S.ask && S.ask.phase === 'done' && !S.ask.beside ? S.ask : null;
+    return s && s.buildCtl && s.buildCtl.root.isConnected ? s : null;
+  }
+  function placeOf(s) { if (!s.key) s.key = 'answer:' + s.at; return 'build:' + s.key; }
+  /** The board or build a question asked now is about, or null. */
+  function aboutOpen() {
+    if (!S.about) return null;
+    if (S.mode === 'board' && S.board) {
+      var b = S.board;
+      return { place: 'board:' + b.id, kind: 'board', id: b.id, name: b.name, tile: function (id) { return b.ctl.tile(id); }, context: function () { return b.ctl.context(); },
+        // Taken away or no longer shared since it was opened, it is not asked about.
+        stillThere: async function (tile) {
+          var reads = await Promise.all([S.db.from('dashboards_v').select('id').eq('id', b.id).maybeSingle(),
+            tile ? S.db.from('dashboard_widgets_v').select('id').eq('dashboard_id', b.id).eq('id', tile).maybeSingle() : { data: true }]);
+          if (reads[0].error || reads[1].error) throw new Error('The board could not be read just now.');
+          return !!(reads[0].data && reads[1].data);
+        } };
+    }
+    var s = buildOpen();
+    return s ? { place: placeOf(s), kind: 'build', name: buildOf(s).title, tile: function (id) { return s.buildCtl.tile(id); }, build: s.buildCtl } : null;
+  }
+  /** What a table, a grid and a chart press tell the picker, for one place. */
+  function pickable(placeNow, table) {
+    return { table: function (widget, rows, body, meta, semantics) {
+      if (S.about) S.about.table(placeNow(), widget, rows, body, semantics);
+      return table(widget, rows, body, meta, semantics);
+    }, point: S.about ? function (widget, p) { S.about.point(placeNow(), widget, p); } : null,
+    grid: S.about ? function (block, rows, columns, card) { S.about.grid(placeNow(), block, rows, columns, card); } : null };
+  }
+  function paintAbout() {
+    var form = S.root && S.root.querySelector('.tc-cmd');
+    if (!form || !S.about) return;
+    var said = S.about.said(), chip = form.querySelector('[data-about-chip]');
+    form.elements.q.placeholder = aboutOpen() ? 'Ask about this' : ASK_ANYTHING;
+    form.classList.toggle('tc-cmd--about', !!said);
+    if (!chip) {
+      chip = el('span', 'tc-about');
+      chip.setAttribute('data-about-chip', '');
+      chip.appendChild(el('span', null, ''));
+      var x = el('button', null, '×');
+      x.type = 'button';
+      x.setAttribute('aria-label', 'Ask without this');
+      x.addEventListener('click', function () { S.about.clear(); form.elements.q.focus({ preventScroll: true }); });
+      chip.appendChild(x);
+      form.insertBefore(chip, form.firstChild);
+    }
+    chip.hidden = !said;
+    if (chip.firstChild.textContent !== said) chip.firstChild.textContent = said;
+  }
+  /** The answer beside what it is about, where that is still what is open. */
+  function besideNow() {
+    var open = S.side && aboutOpen();
+    return open && open.place === S.side.place ? S.side.a : null;
+  }
+  function closeBeside() { var a = S.side && S.side.a; S.side = null; if (a && S.ask === a) S.ask = null; render(); }
+  function drawBeside() {
+    if (!S.about) return;
+    var a = besideNow();
+    S.root.querySelectorAll('[data-beside]').forEach(function (aside) {
+      var here = a && aside.getAttribute('data-beside') === (S.mode === 'board' ? 'board' : 'build');
+      aside.parentNode.classList.toggle('tc-beside-on', !!here);
+      aside.hidden = !here;
+      if (!here) { aside.textContent = ''; return; }
+      // A draft being filled in there is left alone while the page reads.
+      var held = aside.contains(document.activeElement) && document.activeElement.matches('input, textarea, select');
+      var key = a.at + ':' + a.phase;
+      if (held && aside.dataset.key === key) return;
+      var top = aside.dataset.key === key ? aside.scrollTop : 0;
+      aside.dataset.key = key;
+      aside.replaceChildren(focusAsk(a, true));
+      aside.scrollTop = top;
+    });
+  }
+  function besideHost(place) {
+    var aside = el('aside', 'tc-beside');
+    aside.setAttribute('data-beside', place);
+    aside.setAttribute('aria-label', 'Answer');
+    aside.setAttribute('aria-live', 'polite');
+    aside.hidden = true;
+    return aside;
+  }
   function ctx(tone, words) {
     var c = el('div', 'tc-ctx');
     c.appendChild(el('i', 'tc-ctx-dot tc-ctx-dot--' + tone));
@@ -3505,6 +3590,8 @@
       S.cur = null;
       S.drill = null;
     }
+    paintAbout();
+    drawBeside();
     // A board is drawn by its own page's code beside this one's.
     works().forEach(function (w) { w.repaint(); });
     if (boardOn) {
@@ -3701,6 +3788,7 @@
    * "if can't post to meta in user toolings don't offer something"). */
   var ASK = function () { return window.SiloTodayAsk || null; };
   var READ = function () { return window.SiloTodayRead || null; };
+  var ASK_ANYTHING = 'Ask SILO or tell it what to do';
   var ASK_TURNS = 6; // Model context only; this limit does not control what is visible.
   var BEACON_HISTORY_MESSAGES = 48; // 24 completed exchanges in this tab.
   var BEACON_PROMPT_MAX = 900;
@@ -3804,7 +3892,7 @@
     unsavedBuilds();
     S.askConversationId = ASK() ? ASK().newConversationId() : null;
     S.askLog = [];
-    S.ask = null;
+    S.ask = S.side = null;
     S.chatsOpen = false;
     saveBeaconThread();
     go('story', null);
@@ -3995,13 +4083,15 @@
   // person saved, and what they open from Workflows. The page keeps the
   // build's mounted root so a redraw never loses an edit in progress.
   function buildOptions(state) {
+    var pick = pickable(function () { return placeOf(state); }, null);
     return { db: S.db, companyId: S.company && S.company.id, userId: S.userId, functionsUrl: S.functionsUrl, anonKey: S.anonKey,
       readOnly: runAny, setStatus: status, look: canvasLook(),
       revise: function (text, context, mode, base, changed) { ask(text, { build: { context: context, mode: mode, base: base, changed: changed, from: state } }); },
       openReview: openBuildReview,
       openBuild: function (model) { openSiloBuild(model); },
       ask: function (t) { submitCanvasQuestion(t); },
-      rowWork: function (node, board) { state.work = rowWork(node, board); return state.work.table; },
+      rowWork: function (node, board) { state.work = rowWork(node, board); return pickable(function () { return placeOf(state); }, state.work.table).table; },
+      onPoint: pick.point, onGrid: pick.grid,
       // A change SILO made to a saved build is not saved until the person saves it.
       changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
       // Instructions whose change did not come back stay written.
@@ -4094,7 +4184,8 @@
     var board = S.board = { id: id, name: 'this board', params: params };
     var host = S.root.querySelector('[data-board-host]');
     board.work = rowWork(host, function () { return board.ctl; });
-    board.ctl = window.SiloBoards.mount(host, { onTable: board.work.table, look: window.SiloCanvasLook && window.SiloCanvasLook.create(canvasLook()), sb: S.db, params: query, setStatus: status,
+    var pick = pickable(function () { return 'board:' + id; }, board.work.table);
+    board.ctl = window.SiloBoards.mount(host, { onTable: pick.table, onPoint: pick.point, look: window.SiloCanvasLook && window.SiloCanvasLook.create(canvasLook()), sb: S.db, params: query, setStatus: status,
       open: openBoard, reload: function () { mountBoard(id, params); }, onLoad: function (d) { board.name = d.name; } });
   }
   /** Pictures of products, by title or by type, as the person reading. */
@@ -4147,7 +4238,12 @@
     var work = el('div', 'tc-canvas-build');
     work.setAttribute('data-canvas-build', '');
     mountBuild(work, S.siloBuild);
-    box.appendChild(work);
+    if (S.about) {
+      var two = el('div', 'tc-beside-host');
+      two.append(work, besideHost('build'));
+      box.appendChild(two);
+      if (!S.besideQueued) { S.besideQueued = true; queueMicrotask(function () { S.besideQueued = false; paintAbout(); drawBeside(); }); }
+    } else box.appendChild(work);
     return box;
   }
   // A grid row's action opens that action's own review, prefilled with the
@@ -4163,7 +4259,7 @@
     if (!b) return;
     window.SiloBuilds.liveDates(b, a.q);
     a.build = b;
-    render();
+    if (besideNow() === a) { S.side = null; S.ask = a; go('ask', null); } else render();
     var ctl = a.buildCtl;
     if (ctl && then === 'save') void ctl.save();
     if (ctl && then === 'schedule') ctl.schedule();
@@ -4454,16 +4550,19 @@
     ask(q);
   }
 
-  function ask(q, revision, skipSignIn, sent) {
+  function ask(q, revision, skipSignIn, sent, again) {
     S.actionChoices = null;
     q = String(q || '').trim().slice(0, 900);
     if (!q || !ASK()) return;
     var d = !revision && S.drill && S.drill.rows ? S.drill : null;
     var buildAsk = !!(revision && revision.build);
     var asked = q;
+    // What is picked on the open board or build, or the whole of it.
+    var about = again || (!d && !revision && !sent && S.about ? S.about.take() : null);
     // A question asked on Today is about what Today shows: "the 2 breaks in
     // the loop" means THESE breaks. Without this SILO had to ask what loop.
-    if (!d && !revision) { var sc = onScreen(); if (sc) asked = q + '\n\n' + sc; }
+    if (about) asked = q;
+    else if (!d && !revision) { var sc = onScreen(); if (sc) asked = q + '\n\n' + sc; }
     if (buildAsk) asked = q;
     if (!d && sent) asked = sent;
     if (d) asked = q.slice(0, 300) + '\n\nAbout: ' + d.title + ' (' + d.rows.length + ': '
@@ -4471,6 +4570,7 @@
     var a = { q: q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
       saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
     a.sent = asked;
+    a.about = about;
     a.board = S.mode === 'board' && S.board ? S.board.id : S.mode === 'ask' && S.ask ? S.ask.board : null;
     a.setup = S.mode === 'setup' || (S.mode === 'ask' && !!S.ask && S.ask.setup === true);
     a.buildRevision = revision && revision.build ? revision.build : null;
@@ -4484,13 +4584,30 @@
     a.prior = S.preview && !revision && !a.buildRevision && !d && S.mode === 'ask' && S.ask && S.ask.phase === 'done' ? S.ask : null;
     for (var depth = 0, p = a.prior; p; p = p.prior, depth++) if (depth >= 5) { p.prior = null; break; }
     unsavedBuilds();
+    var from = about && S.mode === 'ask' ? buildOpen() : null;
     S.ask = a;
-    if (d) { d.ask = a; d.narrow = null; render(); }
+    var open = about && (from || S.mode !== 'ask') ? about.place : null;
+    if (open) {
+      // The build an answer made stays where it is, now with an answer beside it.
+      if (from) { S.siloBuild = from; S.mode = 'silo-build'; }
+      a.beside = true;
+      S.moves += 1;
+      S.side = { a: a, place: open };
+      render();
+      var aside = S.root.querySelector('[data-beside]:not([hidden])');
+      if (aside && window.innerWidth <= 900) aside.scrollIntoView({ block: 'start' });
+    } else if (d) { d.ask = a; d.narrow = null; render(); }
     else go('ask', null);
     a.move = S.moves;
     // The preview gets an activity indicator, not a pretend per-area read.
     if (!S.preview) sweep(a);
-    ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
+    // Read again as this person first: a question about something that has gone
+    // is not sent, and one about something that moved says so.
+    Promise.resolve(about ? about.read() : null).then(function (got) {
+      if (S.ask !== a) return null;
+      if (got && got.stop) return { ok: false, notSent: true, error: got.stop, retryable: got.again === true };
+      if (got) { a.moved = got.item.moved; a.aboutItem = got.item; }
+      return ASK().send({ about: got && got.item, db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
       question: asked, history: revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS), beacon: S.preview, artifactContext: revision && revision.context,
       buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; },
       skipSignIn: skipSignIn === true,
@@ -4501,7 +4618,8 @@
         if (!host) return;
         liveSources(host, list);
         host.previousElementSibling.hidden = true;
-      } : null })
+      } : null });
+    })
       .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
       .catch(function (e) { if (S.ask !== a) return; a.phase = 'failed'; a.res = { error: String((e && e.message) || e), retryable: true }; landed(a); });
   }
@@ -4544,7 +4662,7 @@
     }, 450);
   }
   function stillViewing(a) {
-    return S.ask === a && (S.mode === 'ask' || !!(a.drill && S.drill && S.drill.ask === a));
+    return S.ask === a && (S.mode === 'ask' || besideNow() === a || !!(a.drill && S.drill && S.drill.ask === a));
   }
   /* What came of a question is shown where it was asked. Once the person has
    * opened something else it waits, and says so, rather than taking the page. */
@@ -4557,7 +4675,9 @@
     render();
   }
   function arrive(a) {
-    if (!S.preview || stillViewing(a)) go('ask', null, true); else landed(a);
+    // A build it made opens as one; anything else is read beside what it is about.
+    if (besideNow() === a && !a.build) landed(a);
+    else if (!S.preview || stillViewing(a)) go('ask', null, true); else landed(a);
   }
   async function answered(a, res, asked) {
     a.res = res;
@@ -4577,7 +4697,7 @@
     // stand on its own once the page has been left for the sign-in.
     if (S.preview && res.signIn) {
       reply.sign_in = { connection_id: res.signIn.connection_id, label: res.signIn.label,
-        only: res.signIn.only, answered: res.signIn.answered, stay: !!(a.drill || a.board || a.artifactRevision || a.buildRevision || (a.fromChat && !a.alone)) };
+        only: res.signIn.only, answered: res.signIn.answered, stay: !!(a.about || a.drill || a.board || a.artifactRevision || a.buildRevision || (a.fromChat && !a.alone)) };
       res.signIn = reply.sign_in;
     }
     a.replyTurn = reply;
@@ -5109,7 +5229,7 @@
   function askAgain(a, skip) {
     if (S.ask !== a) return;
     forgetSignInTurn();
-    ask(a.q, a.buildRevision ? { build: a.buildRevision } : a.artifactRevision, skip, a.sent);
+    ask(a.q, a.buildRevision ? { build: a.buildRevision } : a.artifactRevision, skip, a.sent, a.about);
     if (S.ask && S.ask !== a) S.ask.prior = a.prior || null;
   }
   function forgetSignInTurn() {
@@ -5233,14 +5353,21 @@
     said.classList.add('tc-said');
     if (said.textContent.length > 58) said.classList.add('tc-said--long');
   }
-  function focusAsk(a) {
+  function focusAsk(a, beside) {
     var A = ASK();
     var box = el('div', 'tc-focus-ask');
     box.setAttribute('data-ask', a.phase);
     if (a.phase === 'done') a.shown = true;
     // A follow-up keeps the answer it came from one press away, drawn as it
     // was (its board, its rows), never asked again.
-    if (S.preview && a.prior && a.prior.phase === 'done') {
+    if (beside) {
+      box.classList.add('tc-focus-ask--beside');
+      var shut = el('button', 'tc-beside-x', '×');
+      shut.type = 'button';
+      shut.setAttribute('aria-label', 'Close this answer');
+      shut.addEventListener('click', closeBeside);
+      box.appendChild(shut);
+    } else if (S.preview && a.prior && a.prior.phase === 'done') {
       var nav = el('div', 'tc-row tc-ask-nav');
       nav.appendChild(back());
       var up = el('button', 'tc-back', '← ' + String((a.prior.res && a.prior.res.tiles && a.prior.res.tiles.title) || a.prior.q).slice(0, 60));
@@ -5250,13 +5377,19 @@
       nav.appendChild(up);
       box.appendChild(nav);
     } else box.appendChild(back());
-    if (S.preview && a.previous && a.previous.length) {
+    if (S.preview && !beside && a.previous && a.previous.length) {
       var thread = beaconTranscript(a.previous, A);
       if (thread.children.length) box.appendChild(thread);
     }
     var c = ctx('ask', 'You asked “' + (a.q.length > 90 ? a.q.slice(0, 89) + '…' : a.q) + '”');
     if (S.preview && a.previous && a.previous.length) c.setAttribute('data-current-question', '');
     box.appendChild(c);
+    if (a.about && a.about.said) { var on = el('p', 'tc-about-of', a.about.said); on.setAttribute('data-about-of', ''); box.appendChild(on); }
+    if (a.phase === 'done' && a.moved && a.moved.length) {
+      var moved = el('p', 'tc-about-moved', a.moved.slice(0, 3).map(function (m) { return m.what.charAt(0).toUpperCase() + m.what.slice(1) + ' is now ' + (m.now === null ? 'blank' : m.now) + ', was ' + (m.was === null ? 'blank' : m.was); }).join('. ') + '.');
+      moved.setAttribute('data-about-moved', '');
+      box.appendChild(moved);
+    }
     if (box.children.length === 2) c.classList.add('tc-ctx--beside');
     var row = el('div', 'tc-row');
     if (a.phase === 'reading') {
@@ -5276,7 +5409,8 @@
       }
       row.appendChild(ghost('Stop', function () {
         S.ask = null;
-        if (a.revisingEditor) { S.privateBuild = a.revisingEditor; go('private-build', null); }
+        if (beside) closeBeside();
+        else if (a.revisingEditor) { S.privateBuild = a.revisingEditor; go('private-build', null); }
         else go('story', null);
         // Not sent yet: there is nothing running to end.
         if (!a.requestId) return status('Stopped.', 'info', 3000);
@@ -5296,11 +5430,12 @@
       return box;
     }
     if (a.phase === 'failed') {
-      box.appendChild(headline('That could not be answered: ' + ((a.res && a.res.error) || 'unknown error'), null));
-      if (a.res && a.res.retryable !== false) row.appendChild(primary('Ask again', function () { ask(a.q, a.artifactRevision); }));
+      box.appendChild(headline(a.res && a.res.notSent ? a.res.error : 'That could not be answered: ' + ((a.res && a.res.error) || 'unknown error'), null));
+      if (a.res && a.res.retryable !== false) row.appendChild(primary('Ask again', function () { ask(a.q, a.artifactRevision, false, null, a.about); }));
       row.appendChild(ghost(a.revisingEditor ? 'Back to previous work' : 'Close', function () {
         S.ask = null;
-        if (a.revisingEditor) { S.privateBuild = a.revisingEditor; go('private-build', null); }
+        if (beside) closeBeside();
+        else if (a.revisingEditor) { S.privateBuild = a.revisingEditor; go('private-build', null); }
         else go('story', null);
       }));
       box.appendChild(row);
@@ -5350,7 +5485,7 @@
       if (a.nativeSkill) {
         var skillOpen = primary(a.nativeSkill.id === 'purchase_order_draft'
           ? 'Open purchase order draft' : a.nativeSkill.id === 'payment_request_draft' ? 'Review this bill' : 'Review this update', function () {
-          if (S.ask === a && S.mode === 'ask') openCanvasNativeWork(a.nativeSkill, null, true);
+          if (stillViewing(a) || besideNow() === a) openCanvasNativeWork(a.nativeSkill, null, true);
         });
         main.appendChild(skillOpen);
         return box;
@@ -6272,6 +6407,7 @@
       var boardHost = el('div', 'tc-board-host');
       boardHost.setAttribute('data-board-host', '');
       board.appendChild(boardHost);
+      board.appendChild(besideHost('board'));
       stage.appendChild(board);
     }
     var focus = el('main', 'tc-focus');
@@ -6298,7 +6434,7 @@
     var input = el('input');
     input.type = 'text';
     input.name = 'q';
-    input.placeholder = 'Ask SILO or tell it what to do';
+    input.placeholder = ASK_ANYTHING;
     input.setAttribute('aria-label', 'Ask SILO');
     input.autocomplete = 'off';
     form.appendChild(input);
@@ -6440,12 +6576,23 @@
     }
   }
 
+  /** This workspace's switch, read as it is now rather than as the tab kept it. */
+  async function aboutSwitch() {
+    try {
+      var got = await S.db.from('entities').select('meta').eq('id', S.company.id).maybeSingle();
+      if (got.error || !got.data || !got.data.meta || got.data.meta.ask_about !== 'on') return;
+      if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
+      if (window.SiloAskAbout) S.about = window.SiloAskAbout.create({ open: aboutOpen, changed: paintAbout, say: function (m) { status(m, 'info', 4000); } });
+    } catch (e) { /* asked as before */ }
+  }
+
   async function boot(opts) {
     S.activeArtifact = null;
     S.privateBuild = null;
     S.siloBuild = null;
     S.unsavedBuilds = [];
     S.board = null;
+    S.about = S.side = null;
     S.keptBoard = null;
     S.nativeWork = null;
     S.found = S.control = S.moreUi = S.asked = S.mapUi = S.libraryUi = null;
@@ -6462,6 +6609,7 @@
     S.root = document.getElementById('tc-root');
     S.preview = opts.beaconPreview === true
       && typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
+    var switched = S.preview ? aboutSwitch() : null;
     S.firstName = S.preview ? String(opts.profileName || '').trim().split(/\s+/)[0].slice(0, 32) : '';
     var user = null;
     try {
@@ -6471,6 +6619,7 @@
       var m = user && user.user_metadata || {};
       if (S.preview && !S.firstName) S.firstName = String(m.given_name || m.full_name || m.name || '').trim().split(/\s+/)[0].slice(0, 32);
     } catch (e) { S.userId = null; }
+    await switched;
     loadBeaconThread();
     var bootMove = S.moves;
     shell(S.root);

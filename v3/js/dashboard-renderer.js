@@ -198,6 +198,11 @@
     /** A table was drawn, also after a sort or a search: (widget, its rows,
         its body, column metadata, semantics). Its lines then carry their row number. */
     const onTable = options.onTable || null;
+    /** (widget, { field, value }): a point pressed on a tile that neither
+        filters nor drills, so the press can say what a question is about. */
+    const onPoint = options.onPoint || null;
+    const asksAbout = (widget) => !!onPoint && !(widget.visual_config || {}).cross_filter && !(widget.visual_config || {}).drill_to;
+    const press = (widget, point) => (asksAbout(widget) ? onPoint : onPointClick)(widget, point);
     // How the SILO canvas dresses a tile it reads (v2/canvas-look.js). The
     // dashboard page gives none, and editing or full size is never dressed.
     const look = options.look || null;
@@ -954,7 +959,7 @@
         const split = window.SiloChart.splitPanels(widget.visual_type, rows, drawCfg, semantics);
         if (split) {
           renderSplit(widget, body, split);
-        } else if (dressed(widget.id) && look.draw({ widget, rows, shaped, el, body, semantics, over: overFor(widget.id) })) {
+        } else if (dressed(widget.id) && look.draw({ widget, rows, shaped, el, body, semantics, over: overFor(widget.id), press: asksAbout(widget) ? (value) => press(widget, { field: shaped.xField, value }) : null })) {
           // The canvas drew it.
         } else {
           body.innerHTML = window.SiloChart.keyHtml(widget.visual_type, shaped, drawCfg)
@@ -997,8 +1002,17 @@
             const value = window.SiloChart.pointForClick(shaped, option, p);
             // Open full size it is being built, not read.
             if (value === null || value === undefined || hosts.has(widget.id)) return;
-            onPointClick(widget, { field: shaped.xField, value });
+            press(widget, { field: shaped.xField, value });
           });
+          // A line draws a mark only on its last day, so the day nearest the
+          // press is the one pressed.
+          if (asksAbout(widget) && widget.visual_type === 'line' && option.xAxis && option.xAxis.type === 'category' && !option.siloPointOrder) {
+            chart.getZr().on('click', (e) => {
+              if (e.target || hosts.has(widget.id) || !chart.containPixel('grid', [e.offsetX, e.offsetY])) return;
+              const point = shaped.points[Math.round(chart.convertFromPixel({ xAxisIndex: 0 }, e.offsetX))];
+              if (point && point.label !== null && point.label !== undefined) press(widget, { field: shaped.xField, value: point.label });
+            });
+          }
           charts.set(widget.id, sized ? {
             // Drawn again at once: replaying the bars growing would put a
             // half-grown chart on paper when printing resizes the page.
@@ -1255,7 +1269,7 @@
         chart.on('click', (p) => {
           const point = split.shaped.points[p.dataIndex];
           if (point && point.label !== null && point.label !== undefined) {
-            onPointClick(widget, { field: split.shaped.xField, value: point.label });
+            press(widget, { field: split.shaped.xField, value: point.label });
           }
         });
         return chart;
@@ -1535,6 +1549,32 @@
       return loadWidget(w);
     }
 
+    /** Its next read asks the database, every page of it. */
+    function forget(sql) {
+      for (const m of [dataCache, inflight]) for (const k of Array.from(m.keys())) if (k === sql || k.startsWith(`${sql}\u0000`)) m.delete(k);
+    }
+
+    /** A tile's rows read again now and not drawn, as many pages as it had:
+        { rows, sql, asOf } (asOf where the database only had an earlier answer to
+        give), or { error }, or null for a tile that is not here. */
+    async function readAgain(id) {
+      const stored = widgets.find((x) => x.id === id);
+      const w = stored && stored.query_sql ? viewOf(stored) : null, r = w && resolveSql(w);
+      if (!w) return null;
+      if (r.error) return { error: r.error };
+      const had = pageState.get(id), pages = Math.max(1, Math.ceil(((had && had.rows.length) || 0) / PAGE_CAP)), rows = [];
+      let asOf = null;
+      forget(r.sql);
+      for (let page = 0; page < pages; page += 1) {
+        const got = await fetchQuery(r.sql, page * PAGE_CAP);
+        if (got.error || !got.rows) return { error: got.error || 'It could not be read just now.' };
+        rows.push(...got.rows);
+        if (got.computedAt) asOf = got.computedAt;
+        if (got.rows.length < PAGE_CAP) break;
+      }
+      return { rows: measured(w, rows), sql: r.sql, asOf };
+    }
+
     /** Re-run one widget's query against live data, bypassing the cache. */
     function refreshWidget(id) {
       const w = widgets.find((x) => x.id === id);
@@ -1544,7 +1584,6 @@
         // RESOLVED sql -- deleting the stored sql would leave the resolved
         // entry cached and make "refresh" a no-op on any parameterised tile.
         const r = resolveSql(w);
-        const forget = (sql) => { for (const m of [dataCache, inflight]) for (const k of Array.from(m.keys())) if (k === sql || k.startsWith(`${sql}\u0000`)) m.delete(k); };
         if (r.sql) forget(r.sql);
         const over = overOf(w), o = over && resolveSql(over);
         if (o && o.sql) forget(o.sql);
@@ -1960,7 +1999,7 @@
     }
 
     return {
-      setWidgets, addWidget, removeWidget, rerenderWidget, refresh, refreshWidget, loadMoreWidget,
+      setWidgets, addWidget, removeWidget, rerenderWidget, refresh, refreshWidget, readAgain, loadMoreWidget,
       arrangement, applyArrangement,
       layout, getWidgets, updateWidget, retheme, rowsFor, setEditable, semanticsFor,
       redraw, setOverlay, mountTile, unmountTile, viewOf, metadataOf, fetchAll, fetchPages,

@@ -1,4 +1,5 @@
 import { TILES_TOOL, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
+import { cleanAbout, aboutMessage, aboutWords, aboutLog } from './about-lib.mjs';
 import { BUILD_TOOL, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, beaconSkillUnfilled, readBeaconSkillChoice, scrubInternalNames } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
@@ -1365,6 +1366,16 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     if (isBeaconCanvas && body?.canvas_build_context != null && !cleanBuildContext(body?.canvas_build_context)) {
       return reply({ error: 'This build could not be read. Open it again before changing it.', retryable: false }, 400);
     }
+    // What the person picked, or has open, on the canvas (about-lib.mjs). Its
+    // own switch per workspace; a page opened before it was turned off is told
+    // so rather than answered about something else.
+    const about = isBeaconCanvas && body?.canvas_about != null ? cleanAbout(body.canvas_about) : null;
+    if (isBeaconCanvas && body?.canvas_about != null) {
+      if ((workspaceMeta as { ask_about?: unknown } | null | undefined)?.ask_about !== 'on') {
+        return reply({ error: 'Asking about a selection is turned off here. Reload the page and ask again.', retryable: false }, 409);
+      }
+      if (!about) return reply({ error: 'What this question is about could not be read. Pick it again and ask.', retryable: false }, 400);
+    }
     const contextKind = buildContext?.spec?.kind;
     const artifactKind = buildContext ? (typeof contextKind === 'string' && contextKind ? contextKind : 'build')
       : isBeaconCanvas ? (canvasArtifactIntent(question) ?? (scheduledBuildIntent(question) ? 'tracker' : null)) : null;
@@ -1902,6 +1913,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }
       return { role, content: text };
     });
+    if (about) messages.push({ role: 'user', content: aboutMessage(about) });
     if (artifactKind) {
       messages.push({ role: 'user', content: buildContextMessage(buildContext, artifactKind) });
     }
@@ -2348,7 +2360,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     let onQuick = start.quick;
     let handedOver: { why: string; round: number } | null = null;
     let requestModel = actionMode ? ACTION_MODEL : onQuick ? QUICK_MODEL : fullModel;
-    const schemaSlice = buildSchemaSection(question, (catalogRows ?? []) as CatalogRow[], { include: indexInclude });
+    const schemaSlice = buildSchemaSection(about ? `${question} ${aboutWords(about)}` : question, (catalogRows ?? []) as CatalogRow[], { include: indexInclude });
     // Which specialised guidance (marketing/launch, SEO) this request carries.
     // Chosen once, from the conversation, before the tool loop -- so the system
     // prompt is byte-identical across rounds. It selects TEXT only: the tool
@@ -2549,6 +2561,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }
       } catch { /* a result that will not serialise tells us nothing; not worth failing over */ }
     };
+    if (about) harvestDates([about.rows, about.blocks, about.sql, about.filters]);
     // Concepts created/updated/approved during THIS request, keyed by id so
     // a concept revised twice in one turn is returned once, in its final
     // state. Returned alongside the answer so the client can render the
@@ -2607,6 +2620,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // so it always reflects the finished request.
     let investigationCheckpointSent = false;
     const contextLog = () => ({
+      ...(about ? { about: aboutLog(about) } : {}),
       schema_detail_relations: schemaSlice.detailRelations,
       relations_described_mid_request: describedRelations,
       describe_calls_used: describeCallsUsed,

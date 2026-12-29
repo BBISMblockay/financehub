@@ -41,7 +41,7 @@ const MUTATIONS = {
   // An answer with its picture still being read shows as one without.
   nopicture: ['/today-canvas.js', '      a.picturePending = true;\n', '      a.picturePending = stillViewing(a);\n'],
   // A list's question, read where it was reopened, is still called unread.
-  drillunread: ['/today-canvas.js', "(S.mode === 'ask' || !!(a.drill && S.drill && S.drill.ask === a))", '(a.drill ? !!(S.drill && S.drill.ask === a) : S.mode === \'ask\')'],
+  drillunread: ['/today-canvas.js', "(S.mode === 'ask' || besideNow() === a || !!(a.drill && S.drill && S.drill.ask === a))", '(a.drill ? !!(S.drill && S.drill.ask === a) : S.mode === \'ask\')'],
   // Pressed twice, a past chat never opens.
   pressedtwice: ['/today-canvas.js', 'if (S.chatPress === press) {', 'if (S.chatOpening === id) {'],
   // The chat a reload comes back to opens over what was asked for meanwhile.

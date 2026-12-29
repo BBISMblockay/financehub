@@ -135,7 +135,7 @@ const MUTATIONS = {
   // Full screen, the tile is never read again.
   fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
   // A build's rows are words only.
-  buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows, look: o.look }', 'setStatus: say, look: o.look }'],
+  buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look }', 'setStatus: say, onPoint: o.onPoint, look: o.look }'],
   // The rows of a list SILO made are words only.
   listplain: ['/silo-builds.mjs', 'if (table) void onRows(', 'if (false) void onRows('],
   // The list is not read again after a change.
