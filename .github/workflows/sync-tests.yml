@@ -25,6 +25,9 @@ on:
       # rule like that: dropping the line from any other one would not run the
       # check. The whole directory triggers it instead.
       - '.github/workflows/**'
+      # ci-scope-gate.test.mjs holds this suite's guards to the list CI runs, so
+      # a guard added to the suite alone must run it.
+      - 'v2/tests/browser/affiliate-studio.test.js'
       - 'supabase/migrations/*product_workflow_preview.sql'
       # The two migrations of 2026-11-13 that turn company-specific code into
       # company data (vendor-suggestions-nav-profile-database.test.mjs runs

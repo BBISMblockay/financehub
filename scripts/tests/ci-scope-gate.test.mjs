@@ -109,6 +109,32 @@ test('a job that reads no scope output does not wait for the Scope job', () => {
   }
 });
 
+// Every guard reaches exactly one shard. A count changed in one place and not
+// the others, or an extra step pinned to a shard that no longer runs, drops
+// guards with every check still green.
+test('every Affiliate Studio guard and step belongs to a shard that runs', () => {
+  const text = jobs(read(FILES[0])).get('affiliate-guards');
+  const shards = /^ {8}shard: \[(.+)\]$/m.exec(text)[1].split(', ').map(Number);
+  assert.deepEqual(shards, shards.map((_, i) => i), 'shards count up from 0');
+  assert.match(text, new RegExp(`name: Affiliate Studio guards \\(\\$\\{\\{ matrix\\.shard \\}\\}/${shards.length}\\)`));
+  assert.equal(/\(i - 1\) % (\d+) \)\) = "\$\{\{ matrix\.shard \}\}"/.exec(text)?.[1], String(shards.length), 'the list is dealt over every shard');
+  const steps = text.slice(text.indexOf('name: Install Chromium')).split(/^ {6}- /m).slice(1);
+  assert.equal(steps.length, 3, 'the steps were found');
+  steps.forEach((step, i) => {
+    const pin = /^ {8}if: (.+)$/m.exec(step)?.[1];
+    if (i === 0) return assert.equal(pin, undefined, 'the main list runs on every shard');
+    assert.ok(shards.includes(Number(/^matrix\.shard == (\d+)$/.exec(pin)?.[1] ?? NaN)), `"${step.split('\n')[0]}" names no shard that runs`);
+  });
+  const names = /for m in (.+); do/.exec(steps[0])[1].split(' ');
+  assert.equal(new Set(names).size, names.length, 'no guard is listed twice');
+  // Both ways: eight guards sat in the suite for weeks in no shard's list.
+  const suite = read('v2/tests/browser/affiliate-studio.test.js');
+  const map = suite.slice(suite.indexOf('const MUTATIONS = {'));
+  const known = [...map.slice(0, map.indexOf('\n};')).matchAll(/^ {2}([A-Za-z0-9_]+): \[/gm)].map((m) => m[1]);
+  assert.deepEqual([...names].sort(), known.sort(), 'the list is exactly the guards the suite defines');
+  assert.ok(read(FILES[1]).includes("'v2/tests/browser/affiliate-studio.test.js'"), 'and a guard added to the suite alone runs this');
+});
+
 test('every scope output a gate reads is declared and written by the Scope job', () => {
   for (const file of FILES) {
     const source = read(file);
