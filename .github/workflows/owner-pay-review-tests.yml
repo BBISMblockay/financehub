@@ -4,9 +4,11 @@ on:
     paths:
       - 'v2/owner-pay-review.*'
       - 'v2/owner-pay-letter.*'
+      - 'v2/owner-pay-letter-tab.js'
       - 'v2/owner-pay-performance-pdf.js'
       - 'v2/owner-pay-benefits.js'
       - 'supabase/**/20261229184500_owner_pay_review_benefits.sql'
+      - 'supabase/**/20261229200000_owner_pay_review_letter_template.sql'
       - 'scripts/tests/owner-pay-benefits*'
       - 'supabase/**/20261217190000_private_owner_pay_review.sql'
       - 'supabase/migrations/20261217214030_owner_pay_review_letter_benefits.sql'
@@ -26,9 +28,11 @@ on:
     paths:
       - 'v2/owner-pay-review.*'
       - 'v2/owner-pay-letter.*'
+      - 'v2/owner-pay-letter-tab.js'
       - 'v2/owner-pay-performance-pdf.js'
       - 'v2/owner-pay-benefits.js'
       - 'supabase/**/20261229184500_owner_pay_review_benefits.sql'
+      - 'supabase/**/20261229200000_owner_pay_review_letter_template.sql'
       - 'scripts/tests/owner-pay-benefits*'
       - 'supabase/**/20261217190000_private_owner_pay_review.sql'
       - 'supabase/migrations/20261217214030_owner_pay_review_letter_benefits.sql'
@@ -64,6 +68,7 @@ jobs:
       - run: npm install --prefix scripts/tests/finance-db --no-audit --no-fund
       - run: node --check v2/owner-pay-review.js
       - run: node --check v2/owner-pay-benefits.js
+      - run: node --check v2/owner-pay-letter-tab.js
       - run: node scripts/tests/owner-pay-benefits.test.mjs
       - run: node scripts/tests/owner-pay-letter.test.mjs
       - run: node scripts/tests/owner-pay-performance-pdf.test.mjs

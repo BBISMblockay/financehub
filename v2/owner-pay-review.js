@@ -12,7 +12,7 @@
   const text = (idName, value) => { id(idName).textContent = value; };
   const labels = { hold:'Hold current pay', cpi:'Cost-of-living only', floor:'Market floor', option:'Market option',
     existing:'Confirm workbook entry', custom:'Custom base', defer:'Defer' };
-  let db, review, personIndex = 0, summary = true, life = 0, busy = false;
+  let db, review, personIndex = 0, summary = true, letterTab = false, letterDraft = null, life = 0, busy = false;
   let letterBranding=null;
   let payBasisFilter = '', departmentFilter = '', employerFilter = '', locationFilter = '', benefitFilter = '', activeCompanyId = '', viewerProfileId = '';
 
@@ -22,6 +22,8 @@
     letterBranding=null;
     busy = false;
     summary = true;
+    letterTab = false;
+    letterDraft = null;
     personIndex = 0;
     payBasisFilter = departmentFilter = employerFilter = locationFilter = benefitFilter = activeCompanyId = viewerProfileId = '';
     id('review').hidden = true;
@@ -49,12 +51,14 @@
     const lines=window.SiloPayBenefits?.employerLines(p), year=from?.benefits_import?.plan_year;
     if(!lines || !year || !num(base))return null;
     const status=window.SiloPayLetter?.benefitsEditorState(p)?.retirement;
-    const match=['no','ineligible'].includes(status)?null
-      :window.SiloPayLetter?.retirementEstimate({benefitYear:year,basis:p.basis,amount:base});
+    const excluded=['no','ineligible'].includes(status), match=excluded?null
+      :window.SiloPayLetter?.retirementEstimate({benefitYear:year,basis:p.basis,amount:base},from?.letter);
     const baseCents=Math.round(base*100)*(p.basis==='hourly'?2080:1);
     const benefits=lines.reduce((s,l)=>s+l.cents,0)+(match?.maxCents||0);
     const known=new Set(lines.map(l=>l.benefit.toLowerCase()));
     const missing=coveredBenefits(from).filter(name=>!known.has(name.toLowerCase()));
+    // A blank maximum is a term nobody has stated. Only a stated 0% is zero.
+    if(!excluded && !match)missing.push(MATCH);
     return {lines,missing,match:match?.maxCents??null,base:baseCents,benefits,total:baseCents+benefits};
   }
   // Every benefit the file has a cost for. One a person has no row for is
@@ -71,6 +75,7 @@
     }
     return cell;
   }
+  const MATCH='401(k) match';
   const decidedBase=p=>num(p.decision?.new_base)?p.decision.new_base:p.base;
   function medicalKey(p) {
     const status=p.benefits?.find(b=>/^medical$/i.test(b.benefit))?.status;
@@ -142,17 +147,21 @@
   }
   function show() {
     if (!review) return;
-    id('show-summary').setAttribute('aria-pressed',String(summary));
-    id('show-person').setAttribute('aria-pressed',String(!summary));
-    id('show-summary').classList.toggle('bcn-tab--active',summary);
-    id('show-person').classList.toggle('bcn-tab--active',!summary);
+    const canEditLetter = Boolean(review.can_export && review.can_decide && review.people.length && window.SiloPayLetterTab);
+    if (!canEditLetter) letterTab = false;
+    for (const [name,on] of [['show-summary',summary && !letterTab],['show-person',!summary && !letterTab],['show-letter',letterTab]]) {
+      id(name).setAttribute('aria-pressed',String(on));
+      id(name).classList.toggle('bcn-tab--active',on);
+    }
+    id('show-letter').hidden = !canEditLetter;
     id('export').hidden = !review.can_export;
     id('import-benefits').hidden = !(review.can_export && review.can_decide && window.SiloPayBenefits);
     id('show-person').disabled = !review.people.length;
-    id('content').closest('.opr-frame')?.classList.toggle('opr-frame--person',!summary && review.people.length>0);
+    id('content').closest('.opr-frame')?.classList.toggle('opr-frame--person',(letterTab || !summary) && review.people.length>0);
     const content = id('content');
     content.replaceChildren();
-    if (summary || !review.people.length) drawSummary(content);
+    if (letterTab) drawLetterTab(content);
+    else if (summary || !review.people.length) drawSummary(content);
     else drawPerson(content);
   }
   const UNKNOWN_DEPARTMENT = 'missing:';
@@ -490,9 +499,41 @@
       if (session!==life) return null;
       if (error?.code==='42501') {wipe('This review is no longer available for your session.');return null;}
       if (error || !Array.isArray(data?.people))return null;
+      if (!sameLetterContext(review,data)) return null;
       const fresh=data.people.find(row=>row.id===original.id);
       return letters.eligible(data,fresh) && letters.sameDecision(original,fresh) ? fresh : null;
-    },letterBranding);
+    },letterBranding,{letter:review.letter,linesOf:benefitLines});
+  }
+  // A letter is built from the saved wording and the last import. Another reviewer's
+  // save or import since the page opened means it has to be built again.
+  function sameLetterContext(a, b) {
+    return (a.letter?.version||0)===(b.letter?.version||0) && (a.benefits_import?.id||0)===(b.benefits_import?.id||0);
+  }
+  // Costs count for the letter only when they are for its own year and none is missing.
+  function benefitLines(p) {
+    const year=review?.benefits_import?.plan_year;
+    if(!year || !window.SiloPayLetter?.letterFacts(p).date.startsWith(year+'-'))return null;
+    const all=totalComp(p,p.base);
+    return all && all.missing.every(name=>name===MATCH) ? all.lines : null;
+  }
+  function drawLetterTab(out) {
+    const session=life;
+    const year=Number(review.people.map(p=>window.SiloPayLetter.letterFacts(p).date.slice(0,4)).find(Boolean)) || review.benefits_import?.plan_year;
+    out.append(window.SiloPayLetterTab.mount({letter:review.letter,draft:letterDraft,year,people:review.people,
+      person:review.people[personIndex]?.id,linesOf:benefitLines,branding:letterBranding,changed:draft=>{letterDraft=draft;},
+      save:async(content,version)=>{
+        if(busy || session!==life)return 'Wait for the current save to finish.';
+        busy=true;
+        try {
+          const {data,error}=await db.rpc('owner_pay_review_save_letter',{p_cycle:cycle,p_expected:version,p_letter:content});
+          if(session!==life)return;
+          if(error?.code==='42501'){wipe('This review is no longer available for your session.');return;}
+          if(error?.code==='40001')return 'Someone else saved this letter. Copy your changes and reload.';
+          if(error || !(data?.version>0))return 'Letter not saved. Try again.';
+          review.letter=data;letterDraft=null;
+          show();text('notice','Letter saved.');
+        } finally {if(session===life)busy=false;}
+      }}));
   }
   function reviewLetterNotice(p, savedIndex) {
     if (!window.SiloPayLetter?.eligible(review,p)) {text('notice','Decision saved.');return;}
@@ -502,7 +543,7 @@
     go.type='button';
     go.onclick=()=>{
       if(busy || !review)return;
-      personIndex=savedIndex;summary=false;show();
+      personIndex=savedIndex;summary=letterTab=false;show();
       n.replaceChildren();
       id('content').querySelector('.opr-letter-panel')?.scrollIntoView({block:'start'});
     };
@@ -666,7 +707,7 @@
       },async()=>{
         const {data,error}=await db.rpc('owner_pay_review_letter_medical_rates',{p_cycle:cycle});
         return session===life && !error && Array.isArray(data) ? data : null;
-      });
+      },review.letter);
       if(editor)decision.append(editor);
     }
     const letter=letterSection(p);
@@ -683,7 +724,7 @@
     // Blank means not on file; 0 means declined or no employer cost.
     const sum=test=>{
       const found=all.lines.filter(l=>test(l.benefit.toLowerCase()));
-      return found.length || !all.missing.some(name=>test(name.toLowerCase()))?found.reduce((s,l)=>s+l.cents,0)/100:'';
+      return found.length || !all.missing.some(name=>name!==MATCH && test(name.toLowerCase()))?found.reduce((s,l)=>s+l.cents,0)/100:'';
     };
     return [medical?.plan||(medical?'Declined':''),medical?.tier||'',...known.map(k=>sum(b=>b===k)),sum(b=>!known.includes(b)),
       all.match===null?'':all.match/100,all.benefits/100,all.total/100,all.missing.join(', ')];
@@ -768,12 +809,13 @@
   }
   if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY||!window.supabase){wipe('SILO is unavailable.');return;}
   db=window.supabase.createClient(cfg.SUPABASE_URL,cfg.SUPABASE_ANON_KEY);
-  id('show-summary').onclick=()=>{if(!busy){summary=true;show();}};
+  id('show-summary').onclick=()=>{if(!busy){summary=true;letterTab=false;show();}};
   id('show-person').onclick=()=>{
     if(busy || !review)return;
     const target=inReviewList(review.people[personIndex] || {}) ? personIndex : review.people.findIndex(inReviewList);
-    if (target>=0) {personIndex=target;summary=false;show();}
+    if (target>=0) {personIndex=target;summary=letterTab=false;show();}
   };
+  id('show-letter').onclick=()=>{if(!busy && review){letterTab=true;show();}};
   id('export').onclick=exportCsv;
   id('import-benefits').onclick=importBenefits;
   id('step-up').onsubmit=async e=>{

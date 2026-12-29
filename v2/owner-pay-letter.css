@@ -61,3 +61,26 @@
 @media (max-width: 520px) { .opr-benefits-pair { grid-template-columns: minmax(0,1fr); } }
 
 .opr-catalog-premium { display: block; padding: 7px 0; font-weight: 700; }
+
+.opr-letter-total tr:last-child > * { font-weight: 700; }
+
+/* Letter tab: wording and terms beside a live preview. */
+.opr-letter-tab-body { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.1fr); }
+.opr-letter-edit { padding: 14px 16px; border-inline-end: 1px solid var(--bcn-border-strong); }
+.opr-letter-edit h3, .opr-letter-preview-top h3 { margin: 0 0 8px; font-size: 14px; }
+.opr-letter-edit h3:not(:first-child) { margin-top: 18px; }
+.opr-letter-edit .bcn-field { width: 100%; box-sizing: border-box; }
+.opr-letter-edit textarea { resize: vertical; line-height: 1.45; }
+.opr-letter-check { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.opr-letter-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.opr-letter-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; padding-block: 10px; background: var(--bcn-surface); border-top: 1px solid var(--bcn-border); }
+.opr-letter-foot span { margin-inline-end: auto; }
+.opr-letter-preview { padding: 14px 16px; background: var(--bcn-sunken); }
+.opr-letter-preview .opr-letter-page { margin: 0; }
+.opr-letter-preview-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.opr-letter-preview-top h3 { margin: 0; }
+.opr-letter-preview-top .bcn-field { width: auto; max-width: 100%; }
+@media (max-width: 800px) {
+  .opr-letter-tab-body { grid-template-columns: minmax(0,1fr); }
+  .opr-letter-edit { border-inline-end: 0; }
+}
