@@ -1807,7 +1807,7 @@
     let panels;
     if (cfg.split === 'measures') {
       if (base.series.length < 2) return null;
-      panels = base.series.map((sr) => ({ title: columnLabel(sr.field, cfg.fieldLabels), semantic: sr.semantic, values: sr.data }));
+      panels = base.series.map((sr) => ({ title: columnLabel(sr.field, cfg.fieldLabels), of: { measure: sr.field }, semantic: sr.semantic, values: sr.data }));
     } else {
       const dims = dimensionsOf(profileColumns(rows)).map((d) => d.name);
       if (!dims.includes(cfg.split) || cfg.split === base.xField) return null;
@@ -1821,7 +1821,7 @@
       panels = Array.from(byValue, ([title, sub]) => {
         const sh = shape(sub, one, semantics);
         const at = new Map(sh.points.map((p) => [keyOf(p.label), p.value]));
-        return { title, semantic: base.semantic, values: base.points.map((p) => (at.has(keyOf(p.label)) ? at.get(keyOf(p.label)) : null)) };
+        return { title, of: { panel: { field: cfg.split, value: sub[0][cfg.split] } }, semantic: base.semantic, values: base.points.map((p) => (at.has(keyOf(p.label)) ? at.get(keyOf(p.label)) : null)) };
       }).sort((a, b) => total(b.values) - total(a.values));
     }
     const count = panels.length;

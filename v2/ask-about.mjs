@@ -17,6 +17,9 @@ const NOT_OPENED = '(this message was not opened)';
 const ID = /(^|_|\s)(id|no|number|num|code|sku|upc|key|email)$/i;
 const CHANGES = /status|stage|state|date|_at$|day|note|comment|owner|assignee|updated/i;
 const PRIVATE = /^_/;
+// Where a row came with no id its key is only its place in the list, so the
+// row is known by what is in it, as a tile's is.
+const PLACE = /^#\d+$/;
 
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
 const blank = (v) => v === null || v === undefined || v === '';
@@ -44,6 +47,8 @@ export function findAgain(name, was, rows) {
   const exact = like.filter((r) => Object.keys(was).every((c) => PRIVATE.test(c) || same(was[c], r[c])));
   return exact.length === 1 ? { row: exact[0] } : { why: 'unclear' };
 }
+/** The rows a pressed point stands for: its own panel's, on a split chart. */
+const at = (rows, p) => rows.filter((r) => same(r[p.field], p.value) && (!p.panel || same(r[p.panel.field], p.panel.value)));
 /** What changed in a row since it was on screen: [{ what, was, now }]. */
 export function movedIn(was, now, label) {
   return Object.keys(now).filter((c) => !PRIVATE.test(c) && c in was && !same(was[c], now[c]))
@@ -82,14 +87,14 @@ export function create(o) {
     if (!trs.length || !head) return;
     // Two rows nothing tells apart cannot be asked about one at a time.
     const names = new Map();
-    if (!keyed) for (const r of rows) for (const n of [nameOf(r), nameOf(r, true)]) names.set(n, (names.get(n) || 0) + 1);
+    for (const r of rows) for (const n of [nameOf(r), nameOf(r, true)]) names.set(n, (names.get(n) || 0) + 1);
     const only = (r) => [nameOf(r), nameOf(r, true)].find((n) => names.get(n) === 1);
     const th = el('th', 'tc-askrow'); th.setAttribute('aria-label', 'Ask about'); head.prepend(th);
     for (const tr of trs) {
       const td = el('td', 'tc-askrow'), row = rows[Number(tr.dataset.at ?? tr.dataset.row)];
       tr.prepend(td);
       if (!row) continue;
-      const key = keyed ? String(row._key) : null, name = keyed ? key : only(row);
+      const key = keyed && !PLACE.test(String(row._key)) ? String(row._key) : null, name = key || only(row);
       if (!name) continue;
       const box = el('input'), hit = el('label');
       box.type = 'checkbox'; box.checked = ticked(place, block.id, name); box.dataset.askRow = name;
@@ -115,7 +120,6 @@ export function create(o) {
   }
 
   const formats = (semantics) => (c) => (semantics && semantics[c] ? FORMAT[semantics[c]] || null : '');
-  const at = (rows, field, value) => rows.filter((r) => same(r[field], value));
 
   return {
     /** A tile's table was drawn (the renderer's onTable). After what draws on
@@ -131,11 +135,11 @@ export function create(o) {
     point(place, widget, p) {
       const open = o.open(), t = open && open.place === place && open.tile(widget.id);
       if (!t || document.body.classList.contains('is-editing-dashboard')) return;
-      const rows = at(t.rows, p.field, p.value);
+      const spot = { field: p.field, value: p.value, panel: p.panel || null, measure: p.measure || null }, rows = at(t.rows, spot);
       if (!rows.length) return;
-      if (here() && sel.what === 'point' && sel.block.id === widget.id && same(sel.point.value, p.value)) return set(null);
-      const cfg = widget.visual_config || {}, cols = [cfg.y_field, ...(cfg.measures || []), ...Object.keys(rows[0])].filter((c, i, all) => c && all.indexOf(c) === i && c !== p.field && c in rows[0]);
-      set({ place, block: { id: widget.id, title: widget.title || widget.report_title || 'Chart', type: widget.visual_type }, what: 'point', point: { field: p.field, value: p.value }, drawn: rows.map((r) => ({ ...r })), cols, format: formats(t.semantics),
+      if (here() && sel.what === 'point' && sel.block.id === widget.id && JSON.stringify(sel.point) === JSON.stringify(spot)) return set(null);
+      const cfg = widget.visual_config || {}, cols = p.measure ? [p.measure] : [cfg.y_field, ...(cfg.measures || []), ...Object.keys(rows[0])].filter((c, i, all) => c && all.indexOf(c) === i && c !== p.field && c in rows[0]);
+      set({ place, block: { id: widget.id, title: widget.title || widget.report_title || 'Chart', type: widget.visual_type }, what: 'point', point: spot, drawn: rows.map((r) => ({ ...r })), cols, format: formats(t.semantics),
         paint() { const tile = document.querySelector('.dw[data-widget-id="' + CSS.escape(widget.id) + '"]'); if (tile) tile.classList.toggle('is-asked', !!sel && sel.what === 'point' && sel.block.id === widget.id); } });
     },
     clear() { if (sel) set(null); },
@@ -145,7 +149,7 @@ export function create(o) {
       if (!s) return '';
       if (s.what === 'rows') { const rows = [...s.rows.values()].map((r) => r.row), total = totalOf(rows, s.cols, s.format); return rows.length + ' selected' + (total ? ' · ' + total : ''); }
       const total = totalOf(s.drawn, s.cols, s.format), day = globalThis.SiloCanvasPictures && globalThis.SiloCanvasPictures.dayOf(s.point.value);
-      return (day ? globalThis.SiloCanvasPictures.short(day) : String(s.point.value)).slice(0, 60) + (total ? ' · ' + total : '');
+      return (day ? globalThis.SiloCanvasPictures.short(day) : String(s.point.value)).slice(0, 60) + (s.point.panel ? ', ' + String(blank(s.point.panel.value) ? '—' : s.point.panel.value).slice(0, 40) : '') + (total ? ' · ' + total : '');
     },
     /** What a question asked now is about, held as it is on screen. `read`
      *  reads it again: { item } to send, or { stop } with why it is not. */
@@ -153,7 +157,7 @@ export function create(o) {
       const open = o.open();
       if (!open) return null;
       const s = here(), held = s && { ...s, rows: s.rows && new Map(s.rows), drawn: s.drawn };
-      return { place: open.place, name: open.name, said: s ? this.said() : '', async read() {
+      return { place: open.place, kind: open.kind, name: open.name, said: s ? this.said() : '', async read() {
         const got = await (open.kind === 'board' ? readBoard(open, held) : readBuild(open, held));
         if (sel !== s || !s) return got;
         // Gone, it is let go; moved, what is picked is what it is now.
@@ -172,33 +176,37 @@ const LOST = 'What you picked is no longer there, so the question was not sent.'
 /** The picked rows or point, against the rows as they are now. */
 function pickedNow(s, rows, keyOf) {
   if (s.what === 'point') {
-    const now = rows.filter((r) => same(r[s.point.field], s.point.value));
+    const now = at(rows, s.point);
     if (!now.length) return { stop: LOST };
     const one = now.length === 1 && s.drawn.length === 1;
     const moved = one ? movedIn(s.drawn[0], now[0], '') : now.length !== s.drawn.length || now.some((r, i) => movedIn(s.drawn[i], r).length)
       ? s.cols.filter((c) => now.concat(s.drawn).every((r) => numeric(r[c])) && globalThis.SiloTodayTiles.additive(c)).map((c) => { const sum = (list) => Math.round(list.reduce((t, r) => t + Number(r[c]), 0) * 1e6) / 1e6; return { what: words(c), was: sum(s.drawn), now: sum(now) }; }).filter((m) => m.was !== m.now) : [];
-    return { rows: now, moved, extra: { field: s.point.field, value: s.point.value } };
+    return { rows: now, moved, extra: { ...s.point } };
   }
-  const out = [], moved = [], keys = [];
+  const out = [], moved = [];
   for (const [name, had] of s.rows) {
-    const found = keyOf ? { row: rows.find((r) => keyOf(r) === had.key), why: 'gone' } : findAgain(name, had.row, rows);
+    const found = keyOf && had.key ? { row: rows.find((r) => keyOf(r) === had.key), why: 'gone' } : findAgain(name, had.row, rows);
     if (!found.row) return stopRow(found.why, s.rows.size);
-    out.push(found.row); if (had.key) keys.push(had.key);
+    out.push(found.row);
     moved.push(...movedIn(had.row, found.row, s.rows.size > 1 ? labelOf(found.row, s.cols) : ''));
   }
-  return { rows: out, moved, extra: { keys, picked: out.length } };
+  return { rows: out, moved, extra: { picked: out.length } };
 }
 const capped = (rows) => rows.slice(0, MOST);
 
 async function readBoard(open, s) {
-  const seen = await open.stillThere(s ? s.block.id : null);
-  if (!seen) return { stop: s ? LOST : GONE.board };
+  const live = await open.tilesNow();
+  if (!live) return { stop: GONE.board };
   const c = open.context();
   if (!c) return { stop: 'The board is still opening. Ask again in a moment.', again: true };
   const base = { kind: 'board', id: open.id, version: c.updated_at, title: c.name, filters: c.filters };
-  if (!s) return { item: { ...base, what: 'whole', blocks: c.tiles.map((t) => ({ title: t.title, type: t.visual, rows: (t.rows || []).slice(0, 5), total_rows: (t.rows || []).length, unread: !t.rows })) } };
+  if (!s) return { item: { ...base, what: 'whole', as_shown: true, blocks: c.tiles.map((t) => {
+    const rows = live.get(t.id) === t.sql && t.rows;
+    return { title: t.title, type: t.visual, rows: (rows || []).slice(0, 5), total_rows: rows ? rows.length : null, as_of: t.as_of, unread: !rows };
+  }) } };
   const t = open.tile(s.block.id);
-  if (!t) return { stop: LOST };
+  if (!t || !live.has(s.block.id)) return { stop: LOST };
+  if (!live.get(s.block.id) || live.get(s.block.id) !== t.widget.query_sql) return { stop: 'This tile changed since you opened the board, so the question was not sent. Open the board again.' };
   const got = await t.again();
   if (!got) return { stop: LOST };
   if (got.error) throw new Error(got.error);
@@ -209,14 +217,14 @@ async function readBoard(open, s) {
 }
 
 async function readBuild(open, s) {
-  if (s && s.keyed) for (const r of [...s.rows.values()].slice(0, FULL_MOST)) await open.build.full(r.key);
+  if (s && s.keyed) for (const r of [...s.rows.values()].filter((x) => x.key).slice(0, FULL_MOST)) await open.build.full(r.key);
   const now = await open.build.again();
   if (!now) return { stop: GONE.build };
   const b = now.build, base = { kind: 'build', id: b.id || null, version: b.version ?? null, title: b.title };
   const plain = (r) => { const out = {}; for (const [k, v] of Object.entries(r)) if (k === '_full' || !PRIVATE.test(k)) out[k] = v; return out; };
   if (!s) {
     return { item: { ...base, what: 'whole', blocks: b.spec.blocks.map((x) => {
-      if (x.type === 'grid') return { title: x.title || b.title, type: 'grid', rows: (b.rows || []).slice(0, MOST).map(({ _full, ...r }) => plain(r)), total_rows: (b.rows || []).length, unread: !!now.gridError };
+      if (x.type === 'grid') return { title: x.title || b.title, type: 'grid', rows: (b.rows || []).slice(0, MOST).map(({ _full, ...r }) => plain(r)), total_rows: (b.rows || []).length, as_saved: true, unread: !!now.gridError };
       if (x.type === 'checklist') return { title: x.title || 'Checklist', type: x.type, rows: x.items.slice(0, MOST).map((i) => ({ item: i.text ?? i.label ?? i.item, done: !!i.done })), total_rows: x.items.length };
       if (x.type === 'notes') return { title: x.title || 'Notes', type: x.type, text: x.text };
       if (x.type === 'what_if') return { title: x.title || 'What if', type: x.type, text: JSON.stringify(x.calculation) };

@@ -1529,11 +1529,13 @@
       var b = S.board;
       return { place: 'board:' + b.id, kind: 'board', id: b.id, name: b.name, tile: function (id) { return b.ctl.tile(id); }, context: function () { return b.ctl.context(); },
         // Taken away or no longer shared since it was opened, it is not asked about.
-        stillThere: async function (tile) {
+        // Its tiles as they are now: a report that was edited, or is no longer
+        // this person's to read, is not the one on screen.
+        tilesNow: async function () {
           var reads = await Promise.all([S.db.from('dashboards_v').select('id').eq('id', b.id).maybeSingle(),
-            tile ? S.db.from('dashboard_widgets_v').select('id').eq('dashboard_id', b.id).eq('id', tile).maybeSingle() : { data: true }]);
+            S.db.from('dashboard_widgets_v').select('id, query_sql').eq('dashboard_id', b.id)]);
           if (reads[0].error || reads[1].error) throw new Error('The board could not be read just now.');
-          return !!(reads[0].data && reads[1].data);
+          return reads[0].data ? new Map((reads[1].data || []).map(function (w) { return [w.id, w.query_sql]; })) : null;
         } };
     }
     var s = buildOpen();
@@ -3801,6 +3803,7 @@
       return m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string';
     }).map(function (m) {
       var clean = { role: m.role, content: m.content.slice(0, m.role === 'user' ? BEACON_PROMPT_MAX : BEACON_REPLY_MAX) };
+      if (m.private === true) clean.private = true;
       if (m.role === 'assistant' && BEACON_ACTION_ID.test(m.action_id || '')) {
         clean.action_id = m.action_id;
         if (typeof m.proposal === 'string') clean.proposal = m.proposal.slice(0, BEACON_REPLY_MAX);
@@ -3857,12 +3860,13 @@
     S.chats = r.data || [];
     renderChats();
   }
-  async function recordChatTurn(q, requestId, alone) {
+  async function recordChatTurn(q, requestId, alone, own) {
     if (!S.preview || !S.db || !S.userId || !S.company || !S.company.id || !S.askConversationId || !requestId) return;
     var id = S.askConversationId, co = S.company.id;
     var turn = { q: String(q || '').slice(0, 600), request_id: String(requestId), at: new Date().toISOString() };
     // A question held for a sign-in that means the same asked on its own.
     if (alone && String(q || '').length <= 600) turn.alone = true;
+    if (own) turn.private = true;
     var have = chatOf(id), r;
     if (!have) {
       r = await S.db.from('beacon_chats').insert({ id: id, company_entity_id: co, title: chatTitle(q), turns: [turn] }).select(CHAT_COLS).single();
@@ -3931,7 +3935,8 @@
       var row = by[t.request_id];
       var got = row ? ASK().normalise(row.http_status, row.response) : null;
       if (i === turns.length - 1) { res = got; return; }
-      log.push({ role: 'user', content: t.q }, { role: 'assistant', content: String(got && got.ok ? got.answer : gone).slice(0, BEACON_REPLY_MAX) });
+      var own = t.private === true ? { private: true } : {};
+      log.push({ role: 'user', content: t.q, ...own }, { role: 'assistant', content: String(got && got.ok ? got.answer : gone).slice(0, BEACON_REPLY_MAX), ...own });
     });
     if (!res || !res.ok) res = { ok: true, answer: gone, queries: [], good: [], actions: [], reports: [], sources: [] };
     // Nothing runnable comes back from history: no approval, no review, no draft.
@@ -3946,7 +3951,7 @@
     S.askConversationId = id;
     S.askLog = log;
     var a = { q: last.q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
-      saved: {}, drill: null, acts: {}, previous: log.slice(), fromChat: true, alone: last.alone === true };
+      saved: {}, drill: null, acts: {}, previous: log.slice(), fromChat: true, alone: last.alone === true, private: last.private === true };
     S.ask = a;
     go('ask', null);
     await answered(a, res, last.q);
@@ -4571,6 +4576,8 @@
       saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
     a.sent = asked;
     a.about = about;
+    // It can quote an email, so what is kept of it for others is only that it was asked.
+    a.private = !!(about && about.kind === 'build');
     a.board = S.mode === 'board' && S.board ? S.board.id : S.mode === 'ask' && S.ask ? S.ask.board : null;
     a.setup = S.mode === 'setup' || (S.mode === 'ask' && !!S.ask && S.ask.setup === true);
     a.buildRevision = revision && revision.build ? revision.build : null;
@@ -4599,6 +4606,8 @@
     } else if (d) { d.ask = a; d.narrow = null; render(); }
     else go('ask', null);
     a.move = S.moves;
+    var turns = revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS);
+    if (turns.some(function (t) { return t.private; })) a.private = true;
     // The preview gets an activity indicator, not a pretend per-area read.
     if (!S.preview) sweep(a);
     // Read again as this person first: a question about something that has gone
@@ -4608,7 +4617,7 @@
       if (got && got.stop) return { ok: false, notSent: true, error: got.stop, retryable: got.again === true };
       if (got) { a.moved = got.item.moved; a.aboutItem = got.item; }
       return ASK().send({ about: got && got.item, db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
-      question: asked, history: revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS), beacon: S.preview, artifactContext: revision && revision.context,
+      question: asked, history: turns, beacon: S.preview, artifactContext: revision && revision.context,
       buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; },
       skipSignIn: skipSignIn === true,
       onStart: function (id) { a.requestId = id; },
@@ -4701,10 +4710,11 @@
       res.signIn = reply.sign_in;
     }
     a.replyTurn = reply;
-    S.askLog.push({ role: 'user', content: S.preview ? a.q : asked }, reply);
+    if (a.private) reply.private = true;
+    S.askLog.push({ role: 'user', content: S.preview ? a.q : asked, ...(a.private ? { private: true } : {}) }, reply);
     S.askLog = S.askLog.slice(S.preview ? -BEACON_HISTORY_MESSAGES : -ASK_TURNS);
     saveBeaconThread();
-    if (S.preview && !a.fromChat && res.requestId) void recordChatTurn(a.q, res.requestId, !!res.signIn && !res.signIn.stay).catch(function () { /* the answer stands */ });
+    if (S.preview && !a.fromChat && res.requestId) void recordChatTurn(a.q, res.requestId, !!res.signIn && !res.signIn.stay, a.private).catch(function () { /* the answer stands */ });
     a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
     // A verified blank PO proposal opens only the unsaved native editor.

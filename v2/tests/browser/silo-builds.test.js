@@ -59,7 +59,7 @@ const MUTATIONS = {
   // A change SILO made to a saved build reads as saved, so it cannot be kept.
   revisesaved: ['/today-canvas.js', "      changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),", ""],
   // The chat history rides along with a change to the build.
-  withhistory: ['/today-canvas.js', "      question: asked, history: revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS),", "      question: asked, history: revision ? [] : S.askLog.slice(-ASK_TURNS),"],
+  withhistory: ['/today-canvas.js', "    var turns = revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS);", "    var turns = revision ? [] : S.askLog.slice(-ASK_TURNS);"],
   // Someone else's shared build offers Save.
   saveothers: ['/silo-builds.mjs', "  const mine = () => !st.build.id || !st.build.created_by || st.build.created_by === o.userId;", "  const mine = () => true;"],
   // A change to the build drops the person's rows when none come back.

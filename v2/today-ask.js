@@ -204,6 +204,7 @@
     var requestId = uuid();
     var history = (o.history || []).map(function (m) {
       var turn = { role: m.role, content: m.content };
+      if (m.private === true) turn.private = true;
       if (o.beacon && m.role === 'assistant' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(m.action_id || '')) turn.action_id = m.action_id;
       return turn;
     }).concat([{ role: 'user', content: String(o.question).slice(0, 4000) }]);

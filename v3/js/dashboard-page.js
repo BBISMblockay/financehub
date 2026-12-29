@@ -1141,7 +1141,7 @@
         name: dashboard.name,
         updated_at: dashboard.updated_at || null,
         tiles: runtime.getWidgets().filter((w) => w.visual_type !== 'section')
-          .map((w) => ({ title: w.title || w.report_title || 'Untitled', visual: w.visual_type, rows: runtime.rowsFor(w.id) })),
+          .map((w) => ({ id: w.id, sql: w.query_sql, as_of: runtime.asOf(w.id), title: w.title || w.report_title || 'Untitled', visual: w.visual_type, rows: runtime.rowsFor(w.id) })),
         filters: runtime.parameterDeclarations().filter((d) => !d.conflict)
           .map((d) => ({ label: d.label || d.key, value: runtime.getParamValues()[d.key] }))
           .filter((f) => f.value !== undefined && f.value !== ''),

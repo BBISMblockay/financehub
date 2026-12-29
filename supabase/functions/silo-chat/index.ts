@@ -1,5 +1,5 @@
 import { TILES_TOOL, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
-import { cleanAbout, aboutMessage, aboutWords, aboutLog } from './about-lib.mjs';
+import { cleanAbout, aboutMessage, aboutWords, aboutLog, holdsPrivate, withheldAudit } from './about-lib.mjs';
 import { BUILD_TOOL, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, beaconSkillUnfilled, readBeaconSkillChoice, scrubInternalNames } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
@@ -1149,6 +1149,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
   let creditFailOutcome: 'failed' | 'timed_out' | 'cancelled' = 'failed';
   let history: { role: string; content: string; action_id?: string; imageUrls?: string[]; conceptId?: string }[] = [];
   let queriesRun: string[] = [];
+  // Set where the question, or a turn before it, was about a person's own build
+  // (about-lib.mjs): the log then keeps what happened, not what was said.
+  let withheld = false;
+  const audit = (client: Parameters<typeof logAudit>[0], params: Parameters<typeof logAudit>[1]) => logAudit(client, withheld ? withheldAudit(params) as typeof params : params);
   // Ends the live list of sources (silo_chat_progress), whatever the exit.
   let endProgress: (() => Promise<void>) | null = null;
   // What the request had done when a provider refusal ended it: rounds used and
@@ -1196,6 +1200,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
 
     const body = await req.json();
     ({ history } = body);
+    withheld = holdsPrivate(history, body?.canvas_about);
 
     // ONE request, ONE id, minted by the browser. The client's crash-recovery
     // path (a gateway 504 on a long draft, a backgrounded mobile tab) reads
@@ -2799,7 +2804,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       });
       // The button is the way through, so this is no longer a dead end.
       const outcome = signIn && classified.state === 'dead_end' ? { state: 'fix', reason: 'one_press' } : classified;
-      const audited = await logAudit(callerClient!, {
+      const audited = await audit(callerClient!, {
         requestId,
         question,
         historySnapshot: history,
@@ -4649,7 +4654,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
       : sawTimeout
       ? "This question needed to read more data than it could get through in time, even after a few attempts at it. Narrowing it usually works -- a shorter date range, one product or one product type rather than all of them. Retrying the same wording will hit the same wall; if a narrower version still fails, flag it to an admin."
       : "Couldn't land on an answer after several attempts. Try rephrasing it, or narrowing it to a shorter date range or a single product or product type.";
-    await logAudit(callerClient!, {
+    await audit(callerClient!, {
       requestId,
       question,
       historySnapshot: history,
@@ -4672,7 +4677,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
     if (err instanceof StoppedError) {
       creditFailOutcome = 'cancelled';
       if (callerClient && question) {
-        await logAudit(callerClient, {
+        await audit(callerClient, {
           requestId,
           question,
           historySnapshot: history,
@@ -4692,7 +4697,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
       // the page is told not to offer Try again.
       const spendMessage = "Ask SILO has reached its AI usage limit, so it can't answer questions right now. This is an account setting, not a problem with your question -- an admin needs to raise the limit (or wait for it to reset). Trying again before then will not work.";
       if (callerClient && question) {
-        await logAudit(callerClient, {
+        await audit(callerClient, {
           requestId,
           question,
           historySnapshot: history,
@@ -4714,7 +4719,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
       const waitS = err.retryAfterMs != null ? Math.max(1, Math.ceil(err.retryAfterMs / 1000)) : 60;
       const busyMessage = "Ask SILO is handling a lot of questions right now and the AI service asked it to slow down. Nothing is wrong with your question -- try it again in about a minute.";
       if (callerClient && question) {
-        await logAudit(callerClient, {
+        await audit(callerClient, {
           requestId,
           question,
           historySnapshot: history,
@@ -4732,7 +4737,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
     // Only attributable if we got far enough to have a real caller client
     // and a parsed question -- an early auth/validation failure has neither.
     if (callerClient && question) {
-      await logAudit(callerClient, {
+      await audit(callerClient, {
         requestId,
         question,
         historySnapshot: history,

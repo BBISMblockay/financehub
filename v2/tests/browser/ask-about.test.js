@@ -32,7 +32,7 @@ const MUTATIONS = {
   // A row that has gone is asked about anyway.
   gonesent: ['/today-canvas.js', 'if (got && got.stop) return', 'if (false) return'],
   // A board taken away is asked about from the screen.
-  goneboard: ['/ask-about.mjs', 'if (!seen) return', 'if (false) return'],
+  goneboard: ['/ask-about.mjs', 'if (!live) return', 'if (false) return'],
   // A changed figure is not said.
   unsaid: ['/today-canvas.js', "if (a.phase === 'done' && a.moved && a.moved.length) {", 'if (false) {'],
   // The answer takes the page from the board.
@@ -49,6 +49,16 @@ const MUTATIONS = {
   oldshown: ['/silo-builds.mjs', 'if (now.version !== was && ', 'if (false && '],
   // Figures worked out earlier are called current.
   oldcalledcurrent: ['/ask-about.mjs', 'as_of: got.asOf || null', 'as_of: null'],
+  // A tile whose report was edited is asked about as it was.
+  oldreport: ['/ask-about.mjs', 'live.get(s.block.id) !== t.widget.query_sql', 'false'],
+  // A place in a list is taken for a row.
+  placeisrow: ['/ask-about.mjs', 'keyed && !PLACE.test(String(row._key))', 'keyed'],
+  // The other panels' rows go too.
+  allpanels: ['/ask-about.mjs', '(!p.panel || same(r[p.panel.field], p.panel.value))', 'true'],
+  // What the screen shows is said to be read again.
+  shownascurrent: ['/ask-about.mjs', 'as_shown: true', 'as_shown: false'],
+  // The turn after one about a build no longer says it was private.
+  forgetsprivate: ['/today-canvas.js', 'if (a.private) reply.private = true;', ''],
   // A price is added up.
   addsrates: ['/ask-about.mjs', 'T.additive(c) && ', ''],
 };
@@ -92,7 +102,7 @@ const TABLES = (meta = { ask_about: 'on' }) => ({
 });
 // The figures, held in the page so a test can move them.
 const RPC = {
-  chat_run_readonly_query: (args) => window.__SLOW__ ? { __error: { message: 'canceling statement due to statement timeout', code: '57014' } } : (String((args && args.query) || '').includes('LATE') ? (window.__LATE__ || [
+  chat_run_readonly_query: (args) => window.__SLOW__ ? { __error: { message: 'canceling statement due to statement timeout', code: '57014' } } : String((args && args.query) || '').includes('SPLIT') ? [{ month: 'Nov', channel: 'Online', units: 5 }, { month: 'Dec', channel: 'Online', units: 9 }, { month: 'Nov', channel: 'Retail', units: 2 }, { month: 'Dec', channel: 'Retail', units: 3 }] : (String((args && args.query) || '').includes('LATE') ? (window.__LATE__ || [
     { po_number: 'PO-1', vendor: 'North Mill', units: 20, unit_price: 3 }, { po_number: 'PO-2', vendor: 'Harbor', units: 12, unit_price: 4 }, { po_number: 'PO-3', vendor: 'Slate', units: 7, unit_price: 5 }]) : []),
   silo_report_result_note_timeout: () => ({ state: 'ok', rows: [{ po_number: 'PO-1', vendor: 'North Mill', units: 20, unit_price: 3 }], computed_at: '2026-12-29T09:00:00Z' }),
   silo_business_timezone: () => 'America/Los_Angeles',
@@ -182,8 +192,18 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     R.test('4. nothing picked: the whole board', async () => {});
     await ask(page, 'what stands out?'); await answered(page, 4);
     sent = (await calls(page))[3];
-    R.eq(sent.canvas_about.what, 'whole'); R.eq(sent.canvas_about.blocks.length, 2, 'its tiles');
+    R.eq(sent.canvas_about.what, 'whole'); R.eq(sent.canvas_about.blocks.length, 2, 'its tiles'); R.eq(sent.canvas_about.as_shown, true, 'as the screen shows them');
     R.ok('and nothing of Today', !/Today page/.test(JSON.stringify(sent)));
+    R.test('3. a tile whose report was edited or taken away is not asked about', async () => {});
+    for (const sql of ['select LATE, changed from purchase_orders_v', null]) {
+      await tick(page, 'PO-1');
+      await page.evaluate((q) => { const l = window.__FIXTURE_TABLES__.dashboard_widgets_v, i = l.findIndex((w) => w.id === 'T1'); l[i] = { ...l[i], query_sql: q }; }, sql);
+      await ask(page, 'this one?');
+      await until(page, () => /This tile changed/.test((document.querySelector('[data-beside]:not([hidden])') || {}).innerText || ''), null, 5000).catch(() => {});
+      R.has(await beside(page), 'This tile changed since you opened the board'); R.eq((await calls(page)).length, 4, 'nothing was sent');
+      await page.click('[data-beside] .tc-beside-x');
+      await page.evaluate((q) => { const l = window.__FIXTURE_TABLES__.dashboard_widgets_v, i = l.findIndex((w) => w.id === 'T1'); l[i] = { ...l[i], query_sql: q }; }, LATE.query_sql);
+    }
     R.test('3. a board no longer there is not asked about', async () => {});
     await page.evaluate(() => { window.__FIXTURE_TABLES__.dashboards_v.length = 0; });
     await ask(page, 'still there?');
@@ -203,7 +223,7 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     await b.evaluate(() => { const row = window.__FIXTURE_TABLES__.silo_builds[0]; row.version = 4; row.rows = row.rows.map((r) => (r._key === 't1' ? { ...r, Status: 'Done' } : r)); });
     await ask(b, 'what do they need from me?'); await answered(b, 1);
     const asked = (await calls(b))[0], item = asked.canvas_about;
-    R.eq(JSON.stringify([item.kind, item.id, item.version, item.keys]), JSON.stringify(['build', B1, 4, ['t1']]), 'its own key and version');
+    R.eq(JSON.stringify([item.kind, item.id, item.version, item.rows.length]), JSON.stringify(['build', B1, 4, 1]), 'its own key and version');
     R.has(String(item.rows[0]._full), 'approve invoice INV-20418', 'the email goes with it');
     R.ok('beside the question, never in it', !/approve invoice|20418/.test(JSON.stringify(asked.history)));
     R.eq(item.rows[0].Status, 'Done', 'as saved now');
@@ -214,6 +234,9 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     await b.click('[aria-label="Ask without this"]');
     await ask(b, 'how many are new?'); await answered(b, 2);
     const whole = (await calls(b))[1].canvas_about;
+    R.ok('the turns before it say they are private', (await calls(b))[1].history.slice(0, 2).every((t) => t.private === true));
+    const turns = await b.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'beacon_chats' && q._op === 'insert').flatMap((q) => [].concat(q.rows)).flatMap((r) => r.turns));
+    R.ok('and so does the chat that is kept', turns.length > 0 && turns.every((t) => t.private === true), JSON.stringify(turns));
     R.eq(whole.what + ' ' + whole.blocks[0].rows.length + ' ' + whole.blocks[0].total_rows, 'whole 2 2', '4. nothing picked: the whole build');
     R.ok('without every email in full', !/approve invoice/.test(JSON.stringify(whole)));
     await b.close();
@@ -227,6 +250,51 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
         A.totalOf([{ price: 3 }, { price: 4 }], ['price'], () => ''), A.totalOf([{ amount: 3 }, { amount: 'x' }], ['amount'], () => '')];
     });
     R.eq(JSON.stringify(names), JSON.stringify([1, 'unclear', 3, 'gone', '', '']));
+
+    R.test('a build whose rows have no id: known by what is in them, not their place', async () => {});
+    const NOID = TRACKER(); NOID.spec.blocks[0].sort = null; NOID.rows = [{ _key: '#0', _source: 'C1', Subject: 'North Mill', Units: 20, Status: 'New' }, { _key: '#1', _source: 'C1', Subject: 'Harbor', Units: 12, Status: 'New' }];
+    const n = await suite.open(CANVAS, { ...TABLES(), silo_builds: [NOID] }, opts());
+    await ask(n, 'open vendor emails tracker'); await until(n, () => !!document.querySelector('[data-silo-build] input[data-ask-row]'));
+    await tick(n, 'North Mill');
+    await n.evaluate(() => { const b = window.__FIXTURE_TABLES__.silo_builds[0]; b.version = 4; b.rows = [{ ...b.rows[1], _key: '#0' }, { ...b.rows[0], _key: '#1' }]; });
+    await ask(n, 'why?'); await answered(n, 1);
+    R.eq((await calls(n))[0].canvas_about.rows.map((x) => x.Subject).join(), 'North Mill', 'moved down the list, it is still the row picked');
+    await n.evaluate(() => { const b = window.__FIXTURE_TABLES__.silo_builds[0]; b.version = 5; b.rows = [b.rows[0]]; });
+    await ask(n, 'and now?');
+    await until(n, () => /no longer there, so/.test((document.querySelector('[data-beside]:not([hidden])') || {}).innerText || ''), null, 5000).catch(() => {});
+    R.has(await beside(n), 'no longer there, so the question was not sent'); R.eq((await calls(n)).length, 1);
+    await n.close();
+
+    R.test('a chat about a build, opened again elsewhere, is still private', async () => {});
+    const RID = '55555555-5555-4555-8555-555555555551';
+    const again = await suite.open(CANVAS, { ...TABLES(), beacon_chats: [{ id: '66666666-6666-4666-8666-666666666661', company_entity_id: CO.id, created_by: USER, title: 'What do they need', archived_at: null, updated_at: '2026-12-29T10:00:00Z', turns: [{ q: 'what do they need?', request_id: RID, at: '2026-12-29T10:00:00Z', private: true }] }],
+      silo_chat_responses: [{ request_id: RID, http_status: 200, response: { answer: 'A signature.', queries_run: [] } }] }, opts());
+    await until(again, () => !!document.querySelector('[data-chat]'));
+    await again.evaluate(() => document.querySelector('[data-chat]').click());
+    await until(again, () => /A signature/.test((document.querySelector('[data-ask="done"]') || {}).innerText || ''));
+    await ask(again, 'which one?'); await until(again, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat'));
+    R.ok('its turns say so', (await calls(again))[0].history.slice(0, 2).every((t) => t.private === true));
+    await again.close();
+
+    R.test('a split chart: the panel pressed, not every panel', async () => {});
+    const splitT = TABLES();
+    splitT.dashboard_widgets_v[0].query_sql = 'select SPLIT from purchase_orders_v';
+    splitT.dashboard_widgets_v[0].visual_config = { x_field: 'month', y_field: 'units', split: 'channel', sort: 'none' };
+    const sp = await suite.open(CANVAS + '&board=' + D1, splitT, opts());
+    await until(sp, () => document.querySelectorAll('.dw[data-widget-id="L1"] [data-role="panel"] canvas').length === 2); await sp.waitForTimeout(400);
+    const pressPanel = async (i) => {
+      const at = await sp.evaluate((n) => { const node = document.querySelectorAll('.dw[data-widget-id="L1"] [data-role="panel"]')[n], chart = window.echarts.getInstanceByDom(node);
+        const flat = chart.getOption().yAxis[0].type === 'category', p = chart.convertToPixel('grid', flat ? [1, 1] : [1, 1]), r = node.getBoundingClientRect(); return { x: r.x + p[0], y: r.y + p[1] }; }, i);
+      await sp.mouse.click(at.x, at.y);
+    };
+    await pressPanel(0); await until(sp, () => !document.querySelector('[data-about-chip]').hidden);
+    R.eq(await chip(sp), 'Dec, Online · 9 units');
+    await pressPanel(1);
+    R.eq(await chip(sp), 'Dec, Retail · 3 units', 'the same month in the other panel is another point');
+    await ask(sp, 'why so few?'); await answered(sp, 1);
+    const pt = (await calls(sp))[0].canvas_about;
+    R.eq(JSON.stringify([pt.panel, pt.rows]), JSON.stringify([{ field: 'channel', value: 'Retail' }, [{ month: 'Dec', channel: 'Retail', units: 3 }]]));
+    await sp.close();
 
     R.test('6. switched off, it is as it was', async () => {});
     await m.close();

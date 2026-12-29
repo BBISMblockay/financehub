@@ -202,6 +202,7 @@
         filters nor drills, so the press can say what a question is about. */
     const onPoint = options.onPoint || null;
     const asksAbout = (widget) => !!onPoint && !(widget.visual_config || {}).cross_filter && !(widget.visual_config || {}).drill_to;
+    const workedOut = new Map();
     const press = (widget, point) => (asksAbout(widget) ? onPoint : onPointClick)(widget, point);
     // How the SILO canvas dresses a tile it reads (v2/canvas-look.js). The
     // dashboard page gives none, and editing or full size is never dressed.
@@ -1156,6 +1157,7 @@
         // different query's results -- it would silently hide rows the new
         // filter legitimately returned.
         tableView.delete(widget.id);
+        workedOut.set(widget.id, entry.computedAt || null);
         pageState.set(widget.id, {
           sql: resolved.sql, rows: entry.rows || [], hasMore: (entry.rows || []).length >= PAGE_CAP, loading: false,
         });
@@ -1269,7 +1271,7 @@
         chart.on('click', (p) => {
           const point = split.shaped.points[p.dataIndex];
           if (point && point.label !== null && point.label !== undefined) {
-            press(widget, { field: split.shaped.xField, value: point.label });
+            press(widget, { field: split.shaped.xField, value: point.label, ...split.panels[i].of });
           }
         });
         return chart;
@@ -1548,6 +1550,9 @@
       }
       return loadWidget(w);
     }
+
+    /** When the rows on screen were worked out, where that was earlier. */
+    const asOf = (id) => workedOut.get(id) || null;
 
     /** Its next read asks the database, every page of it. */
     function forget(sql) {
@@ -1999,7 +2004,7 @@
     }
 
     return {
-      setWidgets, addWidget, removeWidget, rerenderWidget, refresh, refreshWidget, readAgain, loadMoreWidget,
+      setWidgets, addWidget, removeWidget, rerenderWidget, refresh, refreshWidget, readAgain, asOf, loadMoreWidget,
       arrangement, applyArrangement,
       layout, getWidgets, updateWidget, retheme, rowsFor, setEditable, semanticsFor,
       redraw, setOverlay, mountTile, unmountTile, viewOf, metadataOf, fetchAll, fetchPages,

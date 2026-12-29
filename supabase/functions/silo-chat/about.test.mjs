@@ -35,8 +35,8 @@ test('the model reads the row, never what SILO keeps on it', () => {
 
 test('the log names it and holds nothing in it', () => {
   const log = A.aboutLog(A.cleanAbout({ ...ROWS, keys: ['t1'], rows: [{ po: 'SECRET' }], moved: [{ what: 'SECRET', was: 'SECRET', now: 1 }] }));
-  assert.deepEqual(log, { kind: 'board', what: 'rows', id: ID, version: 'v', block: 'T1', rows: 1, row_ids: ['t1'], moved: 1 });
-  const point = A.aboutLog(A.cleanAbout({ ...ROWS, what: 'point', field: 'vendor', value: 'SECRET' }));
+  assert.deepEqual(log, { kind: 'board', what: 'rows', id: ID, version: 'v', block: 'T1', rows: 1, moved: 1 });
+  const point = A.aboutLog(A.cleanAbout({ ...ROWS, what: 'point', field: 'SECRET', value: 'SECRET', version: 'SECRET words', block: { id: 'SECRET words', title: 'x' } }));
   assert.ok(!JSON.stringify(point).includes('SECRET'));
 });
 
@@ -44,6 +44,26 @@ test('figures worked out earlier are never called current', () => {
   assert.match(A.aboutMessage(A.cleanAbout(ROWS)), /figures are current/);
   const old = A.aboutMessage(A.cleanAbout({ ...ROWS, as_of: '2026-12-29T10:00:00Z' }));
   assert.ok(/last ones worked out/.test(old) && !/are current/.test(old) && old.includes('2026-12-29T10:00:00Z'));
+});
+
+test('what is on the screen, or saved from an app, is never called current', () => {
+  const shown = A.aboutMessage(A.cleanAbout({ kind: 'board', what: 'whole', title: 'Late', as_shown: true, blocks: [{ title: 'Orders', rows: [{ a: 1 }], as_of: '2026-12-29T10:00:00Z' }] }));
+  assert.ok(/not read again/.test(shown) && !/are current/.test(shown) && shown.includes('2026-12-29T10:00:00Z'));
+  assert.match(A.aboutMessage(A.cleanAbout({ kind: 'build', what: 'whole', title: 'T', blocks: [{ title: 'E', rows: [{ a: 1 }], as_saved: true }] })), /as last saved here/);
+});
+
+test('the panel of a split chart is part of the point', () => {
+  const m = A.aboutMessage(A.cleanAbout({ ...ROWS, what: 'point', field: 'day', value: 'Dec', panel: { field: 'channel', value: 'Online' } }));
+  assert.ok(m.includes('in the panel channel ='));
+});
+
+test('a private request leaves only how it went', () => {
+  assert.ok(A.holdsPrivate([], { kind: 'build' }) && A.holdsPrivate([{ private: true }]) && !A.holdsPrivate([{ private: 1 }], { kind: 'board' }) && !A.holdsPrivate(null, null));
+  const out = A.withheldAudit({ requestId: 'r', question: 'q', historySnapshot: ['S3CRET'], answer: 'S3CRET', queriesRun: ['S3CRET'], errorMessage: 'near S3CRET', status: 'error',
+    diagnostics: { queries: [{ sql: 'S3CRET' }], context: { about: { id: 1 }, prompt_prefix_sha256: 'x', claim_flags: ['S3CRET'], outcome: { state: 'dead_end', reason: 'tool', error: 'S3CRET' } } } });
+  assert.ok(!JSON.stringify(out).includes('S3CRET'));
+  assert.deepEqual(out.diagnostics, { context: { withheld: true, about: { id: 1 }, prompt_prefix_sha256: 'x', outcome: { state: 'dead_end', reason: 'tool' } }, queries_run: 1 });
+  assert.equal(A.withheldAudit({ queriesRun: [], errorMessage: 'provider_busy: 529' }).errorMessage, 'provider_busy: 529');
 });
 
 test('its tables and columns say which tables a short question needs', () => {
