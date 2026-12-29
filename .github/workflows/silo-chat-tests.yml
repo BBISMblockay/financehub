@@ -172,15 +172,21 @@ on:
       - 'supabase/migrations/*affiliate_ai_research.sql'
       - 'supabase/verify_v2_schema.d/canvas_ai_usage.sql'
       - '.github/workflows/silo-chat-tests.yml'
+      - 'scripts/lib/each-guard.sh'
   pull_request:
     paths: *prompt_paths
+  # Everything, once a day, whatever changed.
+  schedule:
+    - cron: '11 9 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: silo-chat-tests-${{ github.ref }}
+  # Only a newer commit on the same pull request supersedes a run; main, the
+  # daily run and a dispatch are never cancelled.
+  group: silo-chat-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -346,13 +352,9 @@ jobs:
       - name: The click-to-connect guards, removed, must break it
         run: |
           set -u
-          for m in dialectundecided dialectpeek dialectany nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden refuserlisted refuserurl stripestilllisted newrowlogoless keyheaderany keypeek nokeyadopt keyrouteplain keyundecided stickyslug anydocsurl rederivealways; do
-            if MCP_DIRECTORY_MUTATION="$m" node --test scripts/tests/mcp-directory-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
+          bash scripts/lib/each-guard.sh MCP_DIRECTORY_MUTATION 4 300 \
+            'node --test scripts/tests/mcp-directory-database.test.mjs' -- \
+            dialectundecided dialectpeek dialectany nativetile secretgrant statepeek markup actionsread anyonewrites anyoneshares soonurl refusedtile stillactive canvapressable logopath logohidden refuserlisted refuserurl stripestilllisted newrowlogoless keyheaderany keypeek nokeyadopt keyrouteplain keyundecided stickyslug anydocsurl rederivealways
       # What a directory row may add to a server's authorize request
       # (20261208220000): never a parameter that secures the sign-in.
       - name: Run the authorize-parameter database suite
@@ -403,13 +405,9 @@ jobs:
       - name: The migration's guards, removed, must break it
         run: |
           set -u
-          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon routineclientwrites routinecadencesql rulelockedtoitem rulenodedupe rulenolease rulenocap ruleauthorityperrecord rulevaluenotoffered ruleceiling ruleownergone ruleraisegrant ruleauthoritygrant rulefindergrant rulefinderwrites rulefinderunscoped rulepinclock ruledeclaration ruleapprovecase rulededupeafterlimit rulependingafterlimit ruledbday adidealive launchfinderday bookingfinderstatus bookingfuture releasestarted startreleased sweepanykind typedanydate typedtextlong; do
-            if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
+          bash scripts/lib/each-guard.sh ASK_SILO_ACTIONS_MUTATION 4 300 \
+            'node --test scripts/tests/ask-silo-actions-database.test.mjs' -- \
+            nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon routineclientwrites routinecadencesql rulelockedtoitem rulenodedupe rulenolease rulenocap ruleauthorityperrecord rulevaluenotoffered ruleceiling ruleownergone ruleraisegrant ruleauthoritygrant rulefindergrant rulefinderwrites rulefinderunscoped rulepinclock ruledeclaration ruleapprovecase rulededupeafterlimit rulependingafterlimit ruledbday adidealive launchfinderday bookingfinderstatus bookingfuture releasestarted startreleased sweepanykind typedanydate typedtextlong
       # A PO with its lines from Beacon by PO Builder's rules (20261219041000).
       - name: Beacon PO with lines, and its guards removed
         run: |
@@ -589,13 +587,9 @@ jobs:
       - name: The workspace-application guards, removed, must break it
         run: |
           set -u
-          for m in secretgrant nogrant nopolicy noviewcompany anyonesaves anyoneforgets nobinding emptyclears keepsecret putforanyone forgetblind browserwrites twoapps anonforgets; do
-            if MCP_WS_CLIENT_MUTATION="$m" node --test scripts/tests/mcp-workspace-clients-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
+          bash scripts/lib/each-guard.sh MCP_WS_CLIENT_MUTATION 4 300 \
+            'node --test scripts/tests/mcp-workspace-clients-database.test.mjs' -- \
+            secretgrant nogrant nopolicy noviewcompany anyonesaves anyoneforgets nobinding emptyclears keepsecret putforanyone forgetblind browserwrites twoapps anonforgets
       # Affiliate Studio connects a mailbox in place (20261213010000): a sign-in
       # may return there, and which vendors send email is catalog data.
       - name: Run the outreach mailbox database suite
@@ -656,13 +650,9 @@ jobs:
       - name: The handler's found-items guards, removed, must break it
         run: |
           set -u
-          for m in foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld savingany steadylost markerlost replaywrites replaycalls replayanywhere bankprefix stopignored stoptools stopdelivers stopcharges stopcard stopslow stopretries stopfirstsend stoproutes quickthinking quickeverywhere quickacts quickreview quickweb quickdraft quickempty canvasprefix quickonerate quickunpaid quickprefix figuresunread figuresloop figuresleft figuressilent figuresnoday abouteverywhere aboutlogged aboutquoted aboutfollowed aboutunkept aboutlost; do
-            if HANDLER_MUTATION="$m" node supabase/functions/silo-chat/handler.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
+          bash scripts/lib/each-guard.sh HANDLER_MUTATION 4 300 \
+            'node supabase/functions/silo-chat/handler.test.mjs' -- \
+            foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld savingany steadylost markerlost replaywrites replaycalls replayanywhere bankprefix stopignored stoptools stopdelivers stopcharges stopcard stopslow stopretries stopfirstsend stoproutes quickthinking quickeverywhere quickacts quickreview quickweb quickdraft quickempty canvasprefix quickonerate quickunpaid quickprefix figuresunread figuresloop figuresleft figuressilent figuresnoday abouteverywhere aboutlogged aboutquoted aboutfollowed aboutunkept aboutlost
       # The ticket queue on real PostgreSQL. The function is granted to every
       # signed-in member, so what it accepts is an assertion: each mutation
       # lets a caller say something for themselves and must turn the suite red.
@@ -673,13 +663,9 @@ jobs:
       - name: The ticket queue's guards, removed, must break it
         run: |
           set -u
-          for m in anycard anystatus anyanswer saidso doublecount samplesdecide sourcesreadable memberreads browserwrites editfacts invoker anonfiles; do
-            if FAILURE_TICKETS_MUTATION="$m" node --test scripts/tests/ask-silo-failure-tickets-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
+          bash scripts/lib/each-guard.sh FAILURE_TICKETS_MUTATION 4 300 \
+            'node --test scripts/tests/ask-silo-failure-tickets-database.test.mjs' -- \
+            anycard anystatus anyanswer saidso doublecount samplesdecide sourcesreadable memberreads browserwrites editfacts invoker anonfiles
       # The keep-alive's own behaviour: that the scheduler's key is the only
       # way in, that a prefix which does not match what questions are sending
       # spends nothing, and that every company-scoped read carries its company

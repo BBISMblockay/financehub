@@ -68,58 +68,26 @@ on:
       - 'v3/dashboard.css'
       - 'v3/js/*.js'
       - '.github/workflows/v2-inventory-tests.yml'
-      - 'scripts/lib/ci-pr-merge-paths.sh'
+      - 'scripts/lib/ci-*'
+      - 'scripts/lib/each-guard.sh'
       - 'scripts/tests/ci-scope-gate.test.mjs'
+  # Every pull request, so that "Page checks passed" always answers. The list
+  # above still decides whether anything runs: the Scope job reads it.
   pull_request:
-    paths:
-      - 'v2/*.html'
-      - 'v2/*.js'
-      - 'v2/*.mjs'
-      - 'v2/*.css'
-      - 'v2/tests/**'
-      - 'v2/underwriting/**'
-      - 'v2/affiliates/**'
-      - 'supabase/functions/payment-request-extract/**'
-      # Its unit suite also holds the AI credit library's three copies identical.
-      - 'supabase/functions/silo-chat/ai-credit-lib.mjs'
-      - 'supabase/functions/affiliate-research/ai-credit-lib.mjs'
-      # onboarding-callbacks.test.js reads pages/login.html: it guards that the
-      # emailed auth callbacks keep carrying `next` (a company-creation invite
-      # lives inside it). Without this path a login-only change runs nothing,
-      # and the suite guarding it would be silent exactly when it mattered.
-      - 'pages/login.html'
-      # login-founder-invite-recovery drives a signup confirmation through it.
-      - 'pages/set-password.html'
-      # Two-step login helpers, driven by login-two-step / profile-two-step.
-      - 'pages/mfa.js'
-      # Ask SILO's save dialog offers to make a frozen date adjustable using
-      # this file's rules; v2/silo-chat.html is useless without it.
-      - 'pages/report-date-freeze.js'
-      # landed-cost-split drives the freight-bill split that /v2/po-costing.html
-      # runs on; the math lives in this shared file, so a change to it alone
-      # must still run the suite that pins a split totalling the invoice.
-      - 'pages/po-costing-lib.js'
-      # Ask SILO's saved-report rerun substitutes declared parameters through
-      # this file, so a change to it can break Refresh data on a report saved
-      # with an adjustable window. ask-silo-saved-report-refresh drives it.
-      - 'v3/js/report-params.js'
-      # A saved dashboard opens on SILO's canvas from its own page's parts
-      # (v2/silo-boards.mjs), so a change to them can break it there.
-      - 'v3/dashboard.html'
-      - 'v3/dashboard.css'
-      - 'v3/js/*.js'
-      - '.github/workflows/v2-inventory-tests.yml'
-      - 'scripts/lib/ci-pr-merge-paths.sh'
-      - 'scripts/tests/ci-scope-gate.test.mjs'
+  # Everything, once a day, whatever changed.
+  schedule:
+    - cron: '23 9 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # Supersede an in-flight run for the same branch: only the latest commit's
-  # result matters, and a queued duplicate just delays the answer.
-  group: v2-page-tests-${{ github.ref }}
+  # A newer commit on the same pull request supersedes its older run. Nothing
+  # else is ever cancelled: main, the daily run and a dispatch each get a group
+  # of their own (sharing one, 14 of main's 17 runs on 2026-12-29 were
+  # cancelled by the next merge before they finished).
+  group: v2-page-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -140,20 +108,27 @@ jobs:
   #      mounts, the stylesheets, pages/config.js, the browser-test harness,
   #      the package manifests and this workflow -- anything whose blast radius
   #      is "all of v2".
-  #   2. No diff means every area is in scope. A push to main, a manual
+  #   2. No diff means every area is in scope. The daily run, a manual
   #      dispatch, a missing base commit or a git failure all run everything.
-  #      A skip is only ever decided from a diff we actually have.
+  #      A skip is only ever decided from a diff we actually have. A push to
+  #      main is judged on what that push changed.
+  #   3. A changed script or stylesheet counts as everything that loads it
+  #      (scripts/lib/ci-scope.mjs), so an area sees its dependencies too. A
+  #      stylesheet of one page is that page's; one that many pages load, or
+  #      that nothing is seen to load, is shared.
   #
-  # The suites themselves (the Browser matrix) are NOT gated -- they are the
-  # broad regression net and stay on every run. What is gated is the mutation
-  # sweeps, which re-run a whole suite once per guard and are what the time
-  # actually goes into.
+  # The suites themselves (the Browser matrix) run whenever the path list above
+  # is touched -- they are the broad regression net. What is narrowed is the
+  # mutation sweeps, which re-run a whole suite once per guard and are what the
+  # time actually goes into.
   scope:
     name: Scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       shared: ${{ steps.areas.outputs.shared }}
+      pages: ${{ steps.areas.outputs.pages }}
+      payments: ${{ steps.areas.outputs.payments }}
       affiliates: ${{ steps.areas.outputs.affiliates }}
       billing: ${{ steps.areas.outputs.billing }}
       integrations: ${{ steps.areas.outputs.integrations }}
@@ -175,9 +150,10 @@ jobs:
         id: areas
         env:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -u
-          AREAS='shared affiliates billing integrations marketing bell asksilo margin underwriting demand board schedules'
+          AREAS='shared pages payments affiliates billing integrations marketing bell asksilo margin underwriting demand board schedules'
 
           all_in_scope() {
             echo "$1"
@@ -195,21 +171,22 @@ jobs:
           echo
 
           area() {
-            if grep -qE "$2" "${3:-/tmp/changed.txt}"; then
+            if grep -qE "$2" "${3:-/tmp/reach.txt}"; then
               echo "$1=true" >> "$GITHUB_OUTPUT"; echo "  $1: in scope"
             else
               echo "$1=false" >> "$GITHUB_OUTPUT"; echo "  $1: nothing it is built from changed"
             fi
           }
 
-          # Unknown CSS stays shared. These two exact stylesheets are mounted
-          # only by private owner review, which has its own workflow. Keep
-          # them in the original diff for all area tests and future routing.
-          awk '$0 != "v2/owner-pay-review.css" && $0 != "v2/owner-pay-letter.css"' \
-            /tmp/changed.txt > /tmp/shared-changed.txt \
-            || all_in_scope 'Could not isolate private page styles -- run all guards.'
-          area shared '^(v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|v2/[A-Za-z0-9_-]+\.css|pages/(config|mfa)\.js|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml|scripts/(lib/ci-pr-merge-paths\.sh|tests/ci-scope-gate\.test\.mjs))' /tmp/shared-changed.txt
+          node scripts/lib/ci-scope.mjs pages < /tmp/changed.txt > /tmp/reach.txt \
+            || all_in_scope 'Could not follow what the change reaches -- run all guards.'
+          { cat /tmp/changed.txt; grep '^shared:' /tmp/reach.txt || true; } > /tmp/shared.txt
+          pages=$(node scripts/lib/ci-scope.mjs listed .github/workflows/v2-inventory-tests.yml < /tmp/changed.txt) \
+            || all_in_scope 'Could not read the path list -- run all guards.'
+          echo "pages=$pages" >> "$GITHUB_OUTPUT"; echo "  pages: $pages"
 
+          area shared '^(shared:|v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|pages/(config|mfa)\.js|pages/(login|set-password)\.html|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml|scripts/(lib/(ci-|each-guard)|tests/ci-scope-gate\.test\.mjs))' /tmp/shared.txt
+          area payments     '^(v2/payment-request|v2/tests/draft-storage/|supabase/functions/payment-request-extract/)'
           area affiliates   '^(v2/affiliates/|v2/settings-company\.html|v2/tests/browser/affiliate-)'
           area billing      '^(v2/billing|v2/shopify-install\.html|v2/integrations\.html|v2/tasks\.html|v2/tests/browser/(pay-gate-ui|shopify-install-continue|shopify-plan-return|integrations-new-install-usable)\.)'
           area integrations '^(v2/integrations\.html|v2/tests/browser/integrations-)'
@@ -227,6 +204,8 @@ jobs:
 
   unit:
     name: Unit
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.pages == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -246,6 +225,8 @@ jobs:
 
   payment-draft-storage:
     name: Payment draft storage
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.payments == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -259,6 +240,8 @@ jobs:
 
   payment-extract-typecheck:
     name: Payment extraction Edge imports
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.payments == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -270,13 +253,12 @@ jobs:
 
   # Affiliate Studio's mutation sweep runs the whole affiliate suite once per
   # guard (~40s each), which outgrew the Browser job's 15 minutes. It runs
-  # beside it here, split into twenty shards that each take every 20th guard.
+  # beside it here, split into eight shards that each take every 8th guard.
   affiliate-guards:
-    name: Affiliate Studio guards (${{ matrix.shard }}/20)
+    name: Affiliate Studio guards (${{ matrix.shard }}/8)
     needs: scope
-    # Twenty runners for seventeen minutes each. A change that cannot reach the
-    # affiliate pages does not need any of them; a change to the shell they
-    # mount needs all twenty.
+    # A change that cannot reach the affiliate pages does not need any of these;
+    # a change to the shell they mount needs them all.
     # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
     # errors, this runs rather than being skipped. A gate that goes quiet when
     # the gate itself breaks is worse than no gate.
@@ -303,7 +285,9 @@ jobs:
         # suite stopped waiting for things that never happen (it is run once a
         # guard, so a wasted second there is five minutes of runner). Each
         # guard's seconds are in the log: look there before adding shards.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        # Eight since each shard runs three guards at once and a run ends at
+        # its first failed assertion, which is all a guard's run has to show.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -326,42 +310,16 @@ jobs:
       - name: Affiliate Studio page guards (mutations)
         run: |
           set -u
-          i=0
+          i=0; mine=''
           for m in nullzero termshtml tokenurl membergate exportlocal exportctx periodtotal logoignored logoanyurl feedhtml adnoimage pendingactive codestate calpast autocodeold todocodes todomoney photonone photoaff photobroken photopng photostuck affownphoto sillodraft silentswitch codeblame sendwhileopen sendnoaddress connflag nostalereload sandboxlabel envblock paidblocks sendallskips autocheck untargeted checkfirst checkotherenv claimany launchpushui ordersrestart ordersshut ordersgid checkfromcache qcodesall qpayanycur autopaymoney autopayearly offsetpage seednopathui seedstick seedqall seedloudfail savelate bulkunsent addlinkhidden listnophoto storepickall storeunread storedrafts chipwipe picnotitle vidblank tilefree autonothrottle paidsilent refreshwipes nocatchup norecheck qpickall contentmoney tplsetup dmexport editnomove nocontacted noinbound showempty moneyplain moneyacct moneyview explaindlg makeall resumenomake pausenocode bulkanystatus schednodates schedpastday schedbackwards schedhidden schednoarm schednorollback schednorearm endnoshopify exportall exportstale applystale endcut endmissingok moneyshown setupnext stepnoresend fixemailaff orderpending grantall grantlabel mgrhard whoeveryone whoprecheck whoended audsilent audknown whoscope affpaged personprog badgenone poststate postbulk endretry batchstuck qgrid ctilephoto ctileopen ctileone draftsent draftsentappr reachapproves dmtapsent undostamps stuckhidden custeager custgate custsuppick custcreatorpitch custmixedredraft custstale custdupeadopt custnoresume scanjoinbtn unsubemail unsubhidden consentsnap poolcopyall peoplescope peopletwice pickershown ctxprog draftownprog drafttemplate supoffer afftwice prospaged supignored supfailopen suppaged scannopoll scanfilters socialevidence nothemrpc tierpill scanprogram socialprogram pressprogram termsnotsent hiddenpage foundbaronly huntall huntnoscore huntoptout huntnolive huntrecent huntlanding onerowstatus moreall previewlock previewkey previewmatch previewrenew previewbrands previewhash moneyprog exportoneprog findbuttons findhits findlist dsortnone dfiltnone offermoney postzero statsevery statsall stats50 rowresend tileresend appliedinvited askworkflow askanyid linkuisave linkuishown strandedrow copyfailsent relinkonepress lanelist lanestuck lanenowork laneskipnoop laneappsout lanerawlink lanefiltered lanenotfitswallow lanesendcopy lanesendundo lanesendmsg laneconnectoff lanesendvia lanesendaihides lanesendqundo laneemailnomove laneemailbad editnomovehelper laneasknone laneaskmove laneaskrefused maillapsedhidden mailfrom mailreturn mailnostrip amnopaypal ampaused amunfilled amnorest amnoemail amconn impfocuslist amrestdefault amnocleanup amdupqueue amrestunnamed earlyrender blockapplynone blockapplysays blockbtnstate blockfailok homenotfirst dmmarksfirst pressnoline failnoretry lensnofilter tagnolens applyskip ovnoprog plnosort plnoemail plnoplat nextnoreturn personnoedit sentdmnoemail affemailjoined affeditlost plbulknone queuenewonly heldsaysaved copynocard copyscopeone copystoresall copytestaddr custchipscreen custchipnocount peopletoolsall emailsredrawall brandnotcounted shortchipplain fillallnone statusscrolls discnotkept custnotkept custnoundo custallnarrow keptredacted keptstalelabel reacharchive linkstarts blocksalwayson blocksnoapply blockspaidlabel blocksloudfail suggestalwayson suggestnowhy suggestloudfail adjdupe; do
-            i=$((i + 1)); [ $(( (i - 1) % 20 )) = "${{ matrix.shard }}" ] || continue
-            # A run is given a hard stop twice over: the harness's own watchdog
-            # (SILO_TEST_SUITE_TIMEOUT_MS, exit 4, and it names the last
-            # assertion in the log) and `timeout` under it in case the process
-            # is wedged past answering. A browser that hangs used to run the
-            # whole job into its 30-minute cap, which reports as CANCELLED and
-            # names nothing; a hang is retried once and then reported by name.
-            attempt=1; began=$SECONDS
-            while :; do
-              SILO_TEST_SUITE_TIMEOUT_MS=360000 AFFILIATE_UI_MUTATION="$m" \
-                timeout -k 10 420 node v2/tests/browser/affiliate-studio.test.js >"/tmp/$m.log" 2>&1 && code=0 || code=$?
-              # 4 is the watchdog; 124 is `timeout` having to do it instead;
-              # 137 is the SIGKILL that follows -k. All three mean it hung.
-              case "$code" in
-                4|124|137)
-                  if [ "$attempt" = "1" ]; then
-                    echo "mutation $m hung; one retry"; attempt=2; continue
-                  fi
-                  echo "::error::mutation $m hung twice -- the suite never finished, so the guard is untested"
-                  tail -20 "/tmp/$m.log"; exit 1;;
-              esac
-              break
-            done
-            if [ "$code" = "0" ]; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
-            fi
-            # Exit 3 is the suite saying the mutation no longer matches its
-            # source: it fails, but for the wrong reason, so the guard is just
-            # as untested as if it had passed.
-            if [ "$code" = "3" ]; then
-              echo "::error::mutation $m is stale -- its pattern is no longer in the source"; exit 1
-            fi
-            echo "guard $m $((SECONDS - began))s"
+            i=$((i + 1)); [ $(( (i - 1) % 8 )) = "${{ matrix.shard }}" ] || continue
+            mine="$mine $m"
           done
+          # Several at once, after the untouched suite has passed at the same
+          # load. What each run must prove, a hang and a stale pattern
+          # included, is each-guard.sh's.
+          SILO_TEST_SUITE_TIMEOUT_MS=360000 bash scripts/lib/each-guard.sh AFFILIATE_UI_MUTATION 3 420 \
+            'node v2/tests/browser/affiliate-studio.test.js' -- $mine
 
       # A post sent as a link is drawn by its own platform: its own small suite.
       - name: Affiliate post embeds guards (mutations)
@@ -393,13 +351,9 @@ jobs:
 
   browser:
     name: Browser (${{ matrix.shard }}/5)
-    # No `needs: scope`. These shards are not gated -- they are the broad
-    # regression net and run on every trigger -- so making them wait for the
-    # Scope job only costs them a second trip through the runner queue.
-    # Measured on main 2026-12-04 (run 47289082940): with several merges
-    # landing at once the Scope job itself sat queued for thirteen minutes, and
-    # every job behind it, gated or not, sat with it. A job that reads no scope
-    # output must not declare the dependency; ci-scope-gate.test.mjs holds that.
+    # The broad net: every suite, whenever the path list above is touched.
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.pages == 'true') }}
     runs-on: ubuntu-latest
     # Measured serial on main 2026-12-04 (run 47278906103): the suites reached
     # the last one at 14m52s and the 15-minute cap cancelled a run in which
@@ -1722,3 +1676,19 @@ jobs:
           name: underwriting-synthetic-screenshots
           path: ${{ runner.temp }}/underwriting-preview/*.png
           if-no-files-found: warn
+
+  # The one check that says this change's page tests all passed. It always
+  # runs, and it is red unless every job above either passed or was skipped
+  # because the Scope job proved the change cannot reach it.
+  passed:
+    name: Page checks passed
+    if: ${{ always() }}
+    needs: [scope, unit, payment-draft-storage, payment-extract-typecheck, affiliate-guards, browser, guards-schedules, guards-demand-plan, guards-today-board, guards-board-rows, guards-today-read, guards-billing, guards-ask-silo, guards-integrations, guards-marketing, guards-bell, guards-margin, underwriting-browser]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every job this change needs has passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/lib/ci-passed.mjs .github/workflows/v2-inventory-tests.yml passed

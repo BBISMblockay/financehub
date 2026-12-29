@@ -26,9 +26,22 @@ const LIVE = ['queued', 'in_progress', 'waiting', 'pending', 'requested', 'actio
 const IS_LIVE = new Set(LIVE);
 
 // Known test-only PR workflows, identified by repository path (not display name).
-const PR_TESTS = new Set(['.github/workflows/sync-tests.yml', '.github/workflows/v2-inventory-tests.yml', '.github/workflows/postgrest-embeds.yml']);
+const PR_TESTS = new Set([
+  '.github/workflows/sync-tests.yml',
+  '.github/workflows/v2-inventory-tests.yml',
+  '.github/workflows/postgrest-embeds.yml',
+  '.github/workflows/silo-chat-tests.yml',
+  '.github/workflows/v3-tests.yml',
+  '.github/workflows/attribution-tests.yml',
+  '.github/workflows/po-booking-tests.yml',
+  '.github/workflows/owner-pay-review-tests.yml',
+  '.github/workflows/public-landing-tests.yml',
+  '.github/workflows/publication-tests.yml',
+  '.github/workflows/migration-versions.yml',
+]);
 const fullSha = value => typeof value==='string' && /^[0-9a-f]{40}$/.test(value);
 const positiveId = n => /^[1-9][0-9]*$/.test(String(n));
+export const PR_TEST_WORKFLOWS = [...PR_TESTS];
 export function validScope(s) {
   return !!(s?.branch && s.defaultBranch && s.branch!==s.defaultBranch &&
     /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s.repo) && positiveId(s.repoId) &&
@@ -61,7 +74,7 @@ export function cancellable(runs, scope) {
     // `pull_requests: []`, while an open PR's run alongside carried its number,
     // so requiring one entry made the whole cleanup a permanent no-op. The
     // association is still exact without it: a `pull_request` run of one of the
-    // three branch test workflows, in THIS repository, on THIS branch, at the
+    // branch test workflows, in THIS repository, on THIS branch, at the
     // closed PR's exact head commit, created before it closed -- and the
     // open-sibling check above has already refused to act if any pull request
     // still owns the branch. Where the API does carry the association, it must

@@ -64,11 +64,11 @@ export function cardsIn(body) {
 
 // Database calls the page makes that change no business record: its reads, and
 // the signed-in person's own page state.
-const READS = new Set(['chat_run_readonly_query', 'silo_action_history', 'silo_action_record_write_options', 'silo_builds_shared',
+export const READS = new Set(['chat_run_readonly_query', 'silo_action_history', 'silo_action_record_write_options', 'silo_builds_shared',
   'silo_operation_catalog', 'silo_operation_on_for_me', 'silo_notification_counts', 'nav_badge_counts', 'po_builder_can_write',
   'can_manage_client_invoices', 'is_admin_user', 'silo_actions_enabled', 'silo_business_timezone', 'card_payment_match_options', 'billing_source_for_company',
   'silo_today_read_claim', 'silo_today_read_finish', 'silo_today_read_acted']);
-const OWN_STATE = new Set(['silo_builds', 'beacon_chats', 'silo_today_marks', 'silo_today_watch_mutes', 'silo_today_kept']);
+export const OWN_STATE = new Set(['silo_builds', 'beacon_chats', 'silo_today_marks', 'silo_today_watch_mutes', 'silo_today_kept']);
 // The saves a review presses. Approving, paying, sending and deleting are not here.
 const REVIEW_SAVES = new Set(['beacon_create_record', 'beacon_save_record', 'beacon_edit_record', 'beacon_call', 'beacon_save_reviewed_field',
   'beacon_set_bill_due_date', 'beacon_save_po_arrival', 'beacon_save_po_line_costs', 'beacon_save_po_line_qty']);
