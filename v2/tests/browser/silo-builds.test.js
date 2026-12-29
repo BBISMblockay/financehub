@@ -59,7 +59,7 @@ const MUTATIONS = {
   // A change SILO made to a saved build reads as saved, so it cannot be kept.
   revisesaved: ['/today-canvas.js', "      changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),", ""],
   // The chat history rides along with a change to the build.
-  withhistory: ['/today-canvas.js', "      question: asked, history: revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS),", "      question: asked, history: revision ? [] : S.askLog.slice(-ASK_TURNS),"],
+  withhistory: ['/today-canvas.js', "    var turns = revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS);", "    var turns = revision ? [] : S.askLog.slice(-ASK_TURNS);"],
   // Someone else's shared build offers Save.
   saveothers: ['/silo-builds.mjs', "  const mine = () => !st.build.id || !st.build.created_by || st.build.created_by === o.userId;", "  const mine = () => true;"],
   // A change to the build drops the person's rows when none come back.
@@ -993,8 +993,8 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
 
     R.test('nine columns and a row open beside them: nothing runs into its neighbour, and the email shows once', async () => {});
     const field = (name, f, type = 'text') => ({ name, type, field: f });
-    const WIDE = TRACK({ rows: [{ _key: 'w', _source: 'C1', Subject: 'test', 'Email content': 'It&#39;s a test -- Jo Longlastname', From: 'jo.averyveryverylongaddress@longcompanyname.example.com', Received: '2026-12-28T23:53:59Z', 'Open in Gmail': 'https://mail.google.com/mail/#all/x', 'Action Item': '', Due: '', Status: 'New', Notes: '',
-      _full: "It's a test\n--\nJo Longlastname\njo.averyveryverylongaddress@longcompanyname.example.com" }] });
+    const WIDE = TRACK({ rows: [{ _key: 'w', _source: 'C1', Subject: 'test', 'Email content': 'It&#39;s a test -- Jo Longlastname', From: 'Jo Longlastname <jo.averyveryverylongaddress@longcompanyname.example.com>', Received: '2026-12-28T23:53:59Z', 'Open in Gmail': 'https://mail.google.com/mail/#all/x', 'Action Item': '', Due: '', Status: 'New', Notes: '',
+      _full: "It's a test\nJo Longlastname\njo.averyveryverylongaddress@longcompanyname.example.com" }] });
     WIDE.rows.push({ _key: 'm', _manual: true, Subject: 'typed' });
     WIDE.spec.blocks[0].columns = [field('Subject', 'subject'), field('Email content', 'snippet'), field('From', 'from'), field('Received', 'date'), field('Open in Gmail', 'url'), ...FILLCOLS.slice(1), { name: 'Notes', type: 'text' }].slice(0, 9);
     tk = await openTrack(WIDE, { body: {} });

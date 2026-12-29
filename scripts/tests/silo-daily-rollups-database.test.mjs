@@ -68,10 +68,22 @@ const VERIFY = readFileSync('supabase/verify_v2_schema.sql', 'utf8');
 //                                  touched rather than whether a TITLE changed --
 //                                  true on every sync, so the copy is never
 //                                  incremental at all
+//   ROLLUPS_MUTATION=bylocation    the touched sales key is a location's day
+//                                  again, so a day whose sales moved to another
+//                                  location tag is counted under both
+//   ROLLUPS_MUTATION=norepair      the watermark is left alone, so days already
+//                                  counted twice stay that way until the weekly
+//                                  rebuild
 const ROLLUPS_MUT = process.env.ROLLUPS_MUTATION || '';
-const INCREMENTAL = (() => {
-  let sql = readFileSync('supabase/migrations/20261222001500_incremental_silo_rollups.sql', 'utf8')
-    + '\n' + readFileSync('supabase/migrations/20261222013000_rollup_rebuild_lock_order.sql', 'utf8');
+// 20261229160000 defines refresh_silo_daily_rollups() again, so a bound in that
+// function has a dead copy in 20261222001500 and a live one here. `swap` rewrites
+// EVERY copy; a pattern that stopped matching the live one leaves the suite
+// green, which the CI loop reports as an untested bound.
+const INCREMENTAL_BASE = readFileSync('supabase/migrations/20261222001500_incremental_silo_rollups.sql', 'utf8')
+  + '\n' + readFileSync('supabase/migrations/20261222013000_rollup_rebuild_lock_order.sql', 'utf8');
+const WHOLE_DAYS = readFileSync('supabase/migrations/20261229160000_sales_rollup_rebuilds_whole_days.sql', 'utf8');
+const mutateRollups = (source) => {
+  let sql = source;
   const must = (next, name) => {
     if (next === sql) throw new Error(`ROLLUPS_MUTATION=${name} matched nothing; the migration it rewrites was reformatted`);
     return next;
@@ -89,7 +101,7 @@ const INCREMENTAL = (() => {
     set synced_through = excluded.synced_through, rebuilt_at = excluded.rebuilt_at;`).join(''), 'nowatermark');
   }
   if (ROLLUPS_MUT === 'noemptyguard') {
-    sql = must(sql.replace(`  if exists (
+    sql = must(sql.replaceAll(`  if exists (
     select 1 from public.entities e
      where e.entity_type = 'company'
        and exists (select 1 from public.sales_by_day s where s.company_entity_id = e.id)
@@ -101,7 +113,7 @@ const INCREMENTAL = (() => {
     sql = must(sql.split("constant interval := interval '6 hours'").join("constant interval := interval '0 minutes'"), 'nolag');
   }
   if (ROLLUPS_MUT === 'ordersbyage') {
-    sql = must(sql.replace(`     and (v_orders_wm is null
+    sql = must(sql.replaceAll(`     and (v_orders_wm is null
           or o.synced_at is null
           or (o.synced_at > v_orders_wm - v_lag and o.synced_at <= v_cut));`,
       `     and (v_orders_wm is null
@@ -109,7 +121,7 @@ const INCREMENTAL = (() => {
   }
   if (ROLLUPS_MUT === 'globalempty') {
     const from = sql.split('  if exists (\n    select 1 from public.entities e\n     where e.entity_type = \'company\'\n       and exists (select 1 from public.sales_by_day s where s.company_entity_id = e.id)\n       and not exists (select 1 from public.silo_sales_day r where r.company_entity_id = e.id)\n  ) then v_sales_wm := null; end if;');
-    if (from.length !== 2) throw new Error('ROLLUPS_MUTATION=globalempty matched nothing; the guard it rewrites was reformatted');
+    if (from.length < 2) throw new Error('ROLLUPS_MUTATION=globalempty matched nothing; the guard it rewrites was reformatted');
     sql = from.join('  if not exists (select 1 from public.silo_sales_day) then v_sales_wm := null; end if;');
   }
   if (ROLLUPS_MUT === 'notitleguard') {
@@ -134,15 +146,42 @@ const INCREMENTAL = (() => {
                   and ps.product_title is not null)) then`), 'titlebytimestamp');
   }
   if (ROLLUPS_MUT === 'unboundlines') {
-    sql = must(sql.replace(`     where v_orders_wm is null
+    sql = must(sql.replaceAll(`     where v_orders_wm is null
         or exists (select 1 from scoped s
                     where s.company_entity_id = l.company_entity_id
                       and s.shop_domain       = l.shop_domain
                       and s.order_id          = l.order_id)
 `, ''), 'unboundlines');
   }
+  if (ROLLUPS_MUT === 'bylocation') {
+    sql = must(sql
+      .replace('select distinct s.company_entity_id, s.day_date\n    from public.sales_by_day s\n     -- On a FULL',
+        'select distinct s.company_entity_id, s.location_tag, s.day_date\n    from public.sales_by_day s\n     -- On a FULL')
+      .replace(`     where d.company_entity_id = t.company_entity_id
+       and d.day_date          = t.day_date;
+  end if;
+
+  insert into public.silo_sales_day (`, `     where d.company_entity_id = t.company_entity_id
+       and d.day_date          = t.day_date
+       and d.location_tag is not distinct from t.location_tag;
+  end if;
+
+  insert into public.silo_sales_day (`)
+      .replace(`      and t.day_date          = s.day_date
+   where
+     -- Unchanged`, `      and t.day_date          = s.day_date
+      and t.location_tag is not distinct from s.location_tag
+   where
+     -- Unchanged`), 'bylocation');
+  }
+  if (ROLLUPS_MUT === 'norepair') {
+    sql = must(sql.replace("delete from public.silo_rollup_watermark where rollup = 'silo_sales_day';", ''), 'norepair');
+  }
   return sql;
-})();
+};
+const INCREMENTAL = mutateRollups(`${INCREMENTAL_BASE}\n${WHOLE_DAYS}`);
+const WHOLE_DAYS_APPLIED = INCREMENTAL.slice(INCREMENTAL.indexOf('-- 20261229160000:'));
+const WHOLE_DAYS_VERIFY = readFileSync('supabase/verify_v2_schema.d/sales_rollup_whole_days.sql', 'utf8');
 
 // The verify arm for these rollups, lifted verbatim out of verify_v2_schema.sql
 // so the test runs what the drift check runs rather than a paraphrase.
@@ -1515,6 +1554,108 @@ await test('an incremental run leaves the rollups exactly where a full rebuild w
   const rebuilt = await rollupPrint();
   assert.deepEqual(incremental, rebuilt,
     'an incremental run must leave byte-identical rollups to a rebuild from scratch');
+});
+
+// What the sync does when a day is fetched again after its location was mapped:
+// shopify_commit_sales_day_rebuild() deletes the shop's rows for the day and
+// writes them back under the new tag. Nothing is left under the old one.
+const moveDay = async (dayDate, from, to) => asAdmin(`with gone as (
+    delete from sales_by_day where company_entity_id = $1 and day_date = $2 and location_tag = $3 returning *)
+  insert into sales_by_day(company_entity_id, location_tag, day_date, source, product_name, sku, product_type,
+      total_quantity_sold, total_orders, total_gross_sales, total_discounts, total_refunds,
+      total_net_sales, total_sales, taxes, shipping, shop_domain, synced_at)
+    select company_entity_id, $4, day_date, source, product_name, sku, product_type,
+      total_quantity_sold, total_orders, total_gross_sales, total_discounts, total_refunds,
+      total_net_sales, total_sales, taxes, shipping, shop_domain, now() from gone`, [CO_A, dayDate, from, to]);
+const dayNet = async (dayDate) => (await q(`select
+    (select sum(total_net_sales) from silo_sales_day where company_entity_id = $1 and day_date = $2)::numeric as rolled,
+    (select sum(total_net_sales) from sales_by_day_verification_v where company_entity_id = $1 and day_date = $2)::numeric as source,
+    (select string_agg(coalesce(location_tag, '~'), ',' order by location_tag) from silo_sales_day
+      where company_entity_id = $1 and day_date = $2) as tags`, [CO_A, dayDate]))[0];
+
+await test('a day whose sales moved to another location is counted once', async () => {
+  await db.exec(`update sales_by_day set synced_at = now() - interval '12 hours'`);
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  const moved = day(20);
+  const before = await dayNet(moved);
+  assert.equal(before.tags, 'online,tempe', 'the fixture day must have a second location that does not move');
+  const otherCompany = await q(`select * from silo_sales_day where company_entity_id = $1 order by day_date`, [CO_B]);
+
+  await moveDay(moved, 'tempe', 'tempe_marketplace');
+  await db.exec('refresh materialized view sales_by_product_title_daily_mv');
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+  await asAdmin('select public.refresh_silo_product_day()');
+
+  const after = await dayNet(moved);
+  assert.equal(after.tags, 'online,tempe_marketplace', 'the old location must leave the rollup with its sales');
+  assert.equal(after.rolled, after.source, 'the day is counted under both names');
+  assert.equal(after.rolled, before.rolled, "moving a day between locations must not change the company's total");
+  assert.deepEqual(await q(`select * from silo_sales_day where company_entity_id = $1 order by day_date`, [CO_B]),
+    otherCompany, "another company's rows must not move");
+
+  const incremental = await rollupPrint();
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  assert.deepEqual(incremental, await rollupPrint(), 'all three rollups must equal a rebuild from scratch');
+});
+
+await test('a location that keeps a few old rows is rebuilt beside the new one', async () => {
+  // Refund rows are exempt from the day swap, so the old tag can survive with
+  // only those. Its rollup row must shrink to them, not keep the whole day.
+  const moved = day(21);
+  await db.exec(`update sales_by_day set synced_at = now() - interval '12 hours'`);
+  await asAdmin(`insert into sales_by_day(company_entity_id, location_tag, day_date, source, total_quantity_sold,
+      total_orders, total_gross_sales, total_discounts, total_refunds, total_net_sales, total_sales, taxes, shipping,
+      synced_at) values($1, 'tempe_marketplace', $2, 'shopify_api', -1, 0, 0, 0, 7, -7, -7, 0, 0, now() - interval '12 hours')`,
+    [CO_A, moved]);
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  await moveDay(moved, 'online', 'online_store');
+  await asAdmin(`insert into sales_by_day(company_entity_id, location_tag, day_date, source, total_quantity_sold,
+      total_orders, total_gross_sales, total_discounts, total_refunds, total_net_sales, total_sales, taxes, shipping,
+      synced_at) values($1, 'online', $2, 'shopify_api', -1, 0, 0, 0, 5, -5, -5, 0, 0, now() - interval '12 hours')`,
+    [CO_A, moved]);
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+  const [{ net }] = await q(`select total_net_sales::numeric net from silo_sales_day
+    where company_entity_id = $1 and day_date = $2 and location_tag = 'online'`, [CO_A, moved]);
+  assert.equal(Number(net), -5, 'the old location must hold only what its source still holds');
+  const after = await dayNet(moved);
+  assert.equal(after.rolled, after.source);
+});
+
+await test('days already counted twice are repaired by the first sync after the migration', async () => {
+  // Production's state: the old function ran, the day moved, both rows stayed,
+  // and the day then left the six-hour window, so no later run would touch it.
+  const moved = day(22);
+  await db.exec(`update sales_by_day set synced_at = now() - interval '12 hours'`);
+  await db.exec(INCREMENTAL_BASE);
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  await moveDay(moved, 'tempe', 'tempe_marketplace');
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+  const doubled = await dayNet(moved);
+  assert.equal(doubled.tags, 'online,tempe,tempe_marketplace', 'the old function must reproduce the fault, or this proves nothing');
+  assert.notEqual(doubled.rolled, doubled.source);
+  await db.exec(`update sales_by_day set synced_at = now() - interval '12 hours'`);
+
+  await db.exec(WHOLE_DAYS_APPLIED);
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+  const repaired = await dayNet(moved);
+  assert.equal(repaired.tags, 'online,tempe_marketplace');
+  assert.equal(repaired.rolled, repaired.source, 'a day doubled before the migration must be repaired by the next sync');
+
+  // And applying it again is harmless, which is what apply_all_post_merge does.
+  const settled = await rollupPrint();
+  await db.exec(WHOLE_DAYS_APPLIED);
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+  assert.deepEqual(await rollupPrint(), settled);
+  // INCREMENTAL_BASE above is unmutated; put back what every later test judges.
+  await db.exec(INCREMENTAL);
+});
+
+await test('the drift check reports whole-day rebuilds as ok, and names the break', async () => {
+  assert.equal((await q(WHOLE_DAYS_VERIFY))[0].status, 'ok');
+  await db.exec('begin');
+  await db.exec(INCREMENTAL_BASE);
+  assert.match((await q(WHOLE_DAYS_VERIFY))[0].status, /^BROKEN/);
+  await db.exec('rollback');
 });
 
 await test('an untouched day is not rebuilt, which is the whole point', async () => {

@@ -1,4 +1,5 @@
 import { TILES_TOOL, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
+import { cleanAbout, aboutMessage, aboutWords, aboutLog, holdsPrivate, withheldAudit } from './about-lib.mjs';
 import { BUILD_TOOL, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, beaconSkillUnfilled, readBeaconSkillChoice, scrubInternalNames } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
@@ -1042,6 +1043,7 @@ const edgeRuntime = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unk
 // instead. Keyed by the Request object, which the wrapper passes to both the
 // handler and this function, so nothing outlives the request.
 const COMPANY_AT_START = new WeakMap<Request, string>();
+const WITHHELD = new WeakSet<Request>();
 async function storeFinishedResponse(req: Request, requestId: string, status: number, body: unknown) {
   const auth = req.headers.get('Authorization') || '';
   if (!/^Bearer\s+\S+/i.test(auth)) return;
@@ -1148,6 +1150,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
   let creditFailOutcome: 'failed' | 'timed_out' | 'cancelled' = 'failed';
   let history: { role: string; content: string; action_id?: string; imageUrls?: string[]; conceptId?: string }[] = [];
   let queriesRun: string[] = [];
+  // Set where the question, or a turn before it, was about a person's own build
+  // (about-lib.mjs): the log then keeps what happened, not what was said.
+  let withheld = false;
+  const audit = (client: Parameters<typeof logAudit>[0], params: Parameters<typeof logAudit>[1]) => logAudit(client, withheld ? withheldAudit(params) as typeof params : params);
   // Ends the live list of sources (silo_chat_progress), whatever the exit.
   let endProgress: (() => Promise<void>) | null = null;
   // What the request had done when a provider refusal ended it: rounds used and
@@ -1195,6 +1201,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
 
     const body = await req.json();
     ({ history } = body);
+    withheld = holdsPrivate(history, body?.canvas_about);
+    if (withheld) WITHHELD.add(req);
 
     // ONE request, ONE id, minted by the browser. The client's crash-recovery
     // path (a gateway 504 on a long draft, a backgrounded mobile tab) reads
@@ -1364,6 +1372,16 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     } : null)) : null;
     if (isBeaconCanvas && body?.canvas_build_context != null && !cleanBuildContext(body?.canvas_build_context)) {
       return reply({ error: 'This build could not be read. Open it again before changing it.', retryable: false }, 400);
+    }
+    // What the person picked, or has open, on the canvas (about-lib.mjs). Its
+    // own switch per workspace; a page opened before it was turned off is told
+    // so rather than answered about something else.
+    const about = isBeaconCanvas && body?.canvas_about != null ? cleanAbout(body.canvas_about) : null;
+    if (isBeaconCanvas && body?.canvas_about != null) {
+      if ((workspaceMeta as { ask_about?: unknown } | null | undefined)?.ask_about !== 'on') {
+        return reply({ error: 'Asking about a selection is turned off here. Reload the page and ask again.', retryable: false }, 409);
+      }
+      if (!about) return reply({ error: 'What this question is about could not be read. Pick it again and ask.', retryable: false }, 400);
     }
     const contextKind = buildContext?.spec?.kind;
     const artifactKind = buildContext ? (typeof contextKind === 'string' && contextKind ? contextKind : 'build')
@@ -1902,6 +1920,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }
       return { role, content: text };
     });
+    if (about) messages.push({ role: 'user', content: aboutMessage(about) });
     if (artifactKind) {
       messages.push({ role: 'user', content: buildContextMessage(buildContext, artifactKind) });
     }
@@ -2348,7 +2367,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     let onQuick = start.quick;
     let handedOver: { why: string; round: number } | null = null;
     let requestModel = actionMode ? ACTION_MODEL : onQuick ? QUICK_MODEL : fullModel;
-    const schemaSlice = buildSchemaSection(question, (catalogRows ?? []) as CatalogRow[], { include: indexInclude });
+    const schemaSlice = buildSchemaSection(about ? `${question} ${aboutWords(about)}` : question, (catalogRows ?? []) as CatalogRow[], { include: indexInclude });
     // Which specialised guidance (marketing/launch, SEO) this request carries.
     // Chosen once, from the conversation, before the tool loop -- so the system
     // prompt is byte-identical across rounds. It selects TEXT only: the tool
@@ -2549,6 +2568,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }
       } catch { /* a result that will not serialise tells us nothing; not worth failing over */ }
     };
+    if (about) harvestDates([about.rows, about.blocks, about.sql, about.filters]);
     // Concepts created/updated/approved during THIS request, keyed by id so
     // a concept revised twice in one turn is returned once, in its final
     // state. Returned alongside the answer so the client can render the
@@ -2607,6 +2627,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // so it always reflects the finished request.
     let investigationCheckpointSent = false;
     const contextLog = () => ({
+      ...(about ? { about: aboutLog(about) } : {}),
       schema_detail_relations: schemaSlice.detailRelations,
       relations_described_mid_request: describedRelations,
       describe_calls_used: describeCallsUsed,
@@ -2785,7 +2806,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       });
       // The button is the way through, so this is no longer a dead end.
       const outcome = signIn && classified.state === 'dead_end' ? { state: 'fix', reason: 'one_press' } : classified;
-      const audited = await logAudit(callerClient!, {
+      const audited = await audit(callerClient!, {
         requestId,
         question,
         historySnapshot: history,
@@ -4635,7 +4656,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
       : sawTimeout
       ? "This question needed to read more data than it could get through in time, even after a few attempts at it. Narrowing it usually works -- a shorter date range, one product or one product type rather than all of them. Retrying the same wording will hit the same wall; if a narrower version still fails, flag it to an admin."
       : "Couldn't land on an answer after several attempts. Try rephrasing it, or narrowing it to a shorter date range or a single product or product type.";
-    await logAudit(callerClient!, {
+    await audit(callerClient!, {
       requestId,
       question,
       historySnapshot: history,
@@ -4658,7 +4679,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
     if (err instanceof StoppedError) {
       creditFailOutcome = 'cancelled';
       if (callerClient && question) {
-        await logAudit(callerClient, {
+        await audit(callerClient, {
           requestId,
           question,
           historySnapshot: history,
@@ -4678,7 +4699,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
       // the page is told not to offer Try again.
       const spendMessage = "Ask SILO has reached its AI usage limit, so it can't answer questions right now. This is an account setting, not a problem with your question -- an admin needs to raise the limit (or wait for it to reset). Trying again before then will not work.";
       if (callerClient && question) {
-        await logAudit(callerClient, {
+        await audit(callerClient, {
           requestId,
           question,
           historySnapshot: history,
@@ -4700,7 +4721,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
       const waitS = err.retryAfterMs != null ? Math.max(1, Math.ceil(err.retryAfterMs / 1000)) : 60;
       const busyMessage = "Ask SILO is handling a lot of questions right now and the AI service asked it to slow down. Nothing is wrong with your question -- try it again in about a minute.";
       if (callerClient && question) {
-        await logAudit(callerClient, {
+        await audit(callerClient, {
           requestId,
           question,
           historySnapshot: history,
@@ -4718,7 +4739,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
     // Only attributable if we got far enough to have a real caller client
     // and a parsed question -- an early auth/validation failure has neither.
     if (callerClient && question) {
-      await logAudit(callerClient, {
+      await audit(callerClient, {
         requestId,
         question,
         historySnapshot: history,
@@ -4747,4 +4768,6 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
   headers: CORS,
   waitUntil: edgeRuntime?.waitUntil ? (p: Promise<unknown>) => edgeRuntime.waitUntil!(p) : null,
   storeResponse: storeFinishedResponse,
+  // The log keeps no answer for these, so this row is the only one there is.
+  alsoStore: (req: Request, status: number) => status < 300 && WITHHELD.has(req),
 }));

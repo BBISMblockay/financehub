@@ -302,6 +302,36 @@ const { startSuite, fakeSupabaseScript } = require('../lib/harness');
       await missing.waitForFunction(() => /not available to you/.test(document.getElementById('statusText')?.textContent || ''));
       assert.equal(await missing.locator('#workbenchDrawer').isVisible(), false);
     });
+    // A notice about a request goes to the person who raised it, in any department.
+    await check('outside finance, a link to your own request opens it alone, to read', async () => {
+      const mine = rows.map((r, i) => ({ ...r, created_by: i === 1 || i === 2 ? 'test-user' : 'someone-else', internal_notes: 'finance only' }));
+      const world = { ...fixture, profiles: [{ ...fixture.profiles[0], role: 'member', department: 'marketing' }], payment_requests_v: mine, payment_requests: mine,
+        payment_request_files: ['request-1', 'request-2'].map((id) => ({ id: 'file-' + id, payment_request_id: id, file_name: id + '.txt', file_path: id + '/a.txt', sort_order: 1 })) };
+      const own = await suite.open('/v2/request_manager.html?request=request-1', world, { ready: () => document.getElementById('drawerTitle')?.textContent === 'Harbor Freight' });
+      assert.match(own.url(), /request_manager\.html\?request=request-1$/);
+      assert.equal(await own.evaluate(() => document.getElementById('rowCount').textContent), '1', 'no other request is loaded');
+      // They raised request-2 as well: it is not what the link is to, so nothing of it is read.
+      const reads = await own.evaluate(() => window.__QUERIES__.filter((q) => q._op === 'select' && /^payment_request/.test(q.table)).map((q) => ({ table: q.table, columns: q.columns, filters: JSON.stringify(q.filters) })));
+      assert.deepEqual([...new Set(reads.map((q) => q.table))].sort(), ['payment_request_files', 'payment_requests', 'payment_requests_v'], 'no activity is read');
+      for (const q of reads) {
+        assert.ok(q.filters.includes('"request-1"'), `${q.table} is read for this request alone: ${q.filters}`);
+        assert.ok(!/\*|internal_notes|payment_detail|assigned_to|melio/.test(q.columns), `${q.table}: ${q.columns}`);
+      }
+      assert.match(await own.locator('#documentPane').innerText(), /request-1\.txt/);
+      assert.ok(!(await own.content()).includes('finance only'));
+      for (const sel of ['.rm-queue-pane', '#requestTabs', '.rm-search-toolbar', '#summaryCards', '#saveDrawerBtn', '#markPaidBtn', '#forwardMelioBtn', '[data-detail-tab="processing"]', '#fInternalNotes', '#closeDrawerBtn'])
+        assert.equal(await own.locator(sel).first().isVisible(), false, sel);
+      assert.equal(await own.locator('#fAmountDue').evaluate((e) => e.readOnly), true);
+      assert.equal(await own.locator('#drawerStatusRow').isVisible(), true);
+      await own.keyboard.press('Escape');
+      assert.equal(await own.locator('#workbenchDrawer').isVisible(), true, 'there is no queue to go back to');
+      await own.close();
+      for (const url of ['/v2/request_manager.html?request=request-0', '/v2/request_manager.html']) {
+        const away = await suite.open(url, world, { ready: () => /finance\.html/.test(location.pathname) });
+        assert.match(away.url(), /\/v2\/finance\.html/, url);
+        await away.close();
+      }
+    });
     console.log(`${passed} Request Manager checks passed`);
   } finally { await suite.close(); }
 })().catch(err=>{ console.error(err); process.exit(1); });

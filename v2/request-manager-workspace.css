@@ -157,3 +157,8 @@
 .rm-review-page #markPaidBtn { background:transparent; border-color:transparent; color:var(--bcn-ink-2); }
 /* Shared chrome classifies payment actions as primary; this workspace has one primary Save. */
 .rm-review-page #workbenchDrawer #markPaidBtn { background:transparent !important; border:1px solid var(--bcn-border) !important; color:var(--bcn-ink-2) !important; }
+
+/* One request, opened by the person who raised it: nothing to work, only to read. */
+.rm-own-record :is(#requestTabs, .rm-search-toolbar, #requestFilters, #summaryCards, .rm-queue-pane, #closeDrawerBtn, .rm-detail-tabs, .drawer-foot, .rm-document-tools, .rm-upload-hint, #reviewEmpty) { display:none !important; }
+.rm-review-page.rm-own-record .rm-review-layout { grid-template-columns:minmax(0,1fr); }
+.rm-review-page.rm-own-record #fAmountDue { padding:0; border:0; background:none; box-shadow:none; }

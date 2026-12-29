@@ -451,6 +451,8 @@ on:
       - 'scripts/tests/silo-daily-rollups-database.test.mjs'
       - 'supabase/migrations/20261222001500_incremental_silo_rollups.sql'
       - 'supabase/migrations/20261222013000_rollup_rebuild_lock_order.sql'
+      - 'supabase/migrations/20261229160000_sales_rollup_rebuilds_whole_days.sql'
+      - 'supabase/verify_v2_schema.d/sales_rollup_whole_days.sql'
       - 'supabase/migrations/20261222014500_service_role_statement_timeout.sql'
       - 'scripts/tests/service-role-timeout-database.test.mjs'
       - 'supabase/verify_v2_schema.d/service_role_statement_timeout.sql'
@@ -2839,7 +2841,7 @@ jobs:
       - name: The notification bell's guards, removed, must break it
         run: |
           set -u
-          for m in noidem selfnotify leakexec hardfail lifetimeuq noassignee grantexec; do
+          for m in noidem selfnotify leakexec hardfail lifetimeuq noassignee grantexec noswitch reopened nobody approveelse; do
             if BELL_DB_MUTATION="$m" node scripts/tests/notification-bell-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
@@ -5201,7 +5203,7 @@ jobs:
       # a check here rather than trusted to review.
       - name: SILO rollup increment regressions
         run: |
-          for m in nowatermark noemptyguard nolag unboundlines ordersbyage globalempty notitleguard titlebytimestamp lockafterdelete; do
+          for m in nowatermark noemptyguard nolag unboundlines ordersbyage globalempty notitleguard titlebytimestamp lockafterdelete bylocation norepair; do
             out="$(ROLLUPS_MUTATION="$m" node scripts/tests/silo-daily-rollups-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the bound it removes is untested"

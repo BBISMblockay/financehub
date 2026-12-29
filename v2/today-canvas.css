@@ -1417,3 +1417,40 @@ a.tc-src-name { color: var(--bcn-accent); margin-inline-start: 24px; }
 .tc-setup-arrow { margin-left: auto; color: var(--bcn-accent); }
 .tc-preview-beacon .tc-setup-row:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 2px; }
 @media (max-width: 1040px) { .tc-setup .ac-log { max-height: none; } }
+
+/* ------------------------------------------- asking about what is open (ask-about.mjs) */
+.tc-cmd--about { flex-wrap: wrap; }
+.tc-about:not([hidden]) { flex: 0 1 100%; display: flex; align-items: center; width: fit-content; max-width: 100%; margin-right: auto; }
+.tc-about > span { min-width: 0; padding: 0 2px 0 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/30px var(--bcn-font); color: var(--bcn-ink); background: var(--bcn-accent-soft); border-radius: 4px 0 0 4px; }
+.tc-about > button { flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 0 4px 4px 0; background: var(--bcn-accent-soft); color: var(--bcn-ink-2); font-size: 16px; line-height: 1; cursor: pointer; }
+.tc-about > button:hover { color: var(--bcn-ink); }
+:is(#silo-app, .v3-fs) :is(.dw-table, .sb-table) .tc-askrow.tc-askrow { width: 34px; min-width: 34px; max-width: 34px; padding: 0; text-align: center; vertical-align: middle; }
+.tc-askrow label { display: grid; place-items: center; min-height: 34px; cursor: pointer; }
+.tc-askrow input { width: 17px; height: 17px; margin: 0; accent-color: var(--bcn-accent); cursor: pointer; }
+.is-editing-dashboard .tc-askrow { display: none; }
+:is(#silo-app, .v3-fs) :is(.dw-table, .sb-table) tr.is-asked > td { background: var(--bcn-accent-soft); }
+:is(#silo-app, .v3-fs) :is(.dw-table, .sb-table) tr.is-asked > td.tc-askrow { box-shadow: inset 3px 0 var(--bcn-accent); }
+.dw.is-asked { outline: 2px solid var(--bcn-accent); outline-offset: -2px; }
+.cl-press { cursor: pointer; }
+.cl-press:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 2px; }
+.tc-beside { min-width: 0; box-sizing: border-box; padding: 14px 16px; background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: calc(var(--bcn-radius) * 2); }
+.tc-focus-ask--beside { position: relative; display: block; width: 100%; }
+.tc-focus-ask--beside > .tc-ctx { padding-right: 34px; }
+.tc-beside-x { position: absolute; top: -6px; right: -8px; width: 34px; height: 34px; border: 0; background: none; color: var(--bcn-ink-2); font-size: 18px; cursor: pointer; }
+.tc-beside-x:hover { color: var(--bcn-ink); }
+.tc-about-of { margin: 6px 0 10px; font: 600 13px var(--bcn-font); color: var(--bcn-ink-2); overflow-wrap: anywhere; }
+.tc-about-moved { margin: 0 0 12px; padding: 6px 9px; font-size: 13px; color: var(--bcn-ink); background: color-mix(in srgb, var(--bcn-warn) 16%, transparent); border-radius: 4px; overflow-wrap: anywhere; }
+.tc-beside-host.tc-beside-on { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, 36%); gap: 16px; align-items: start; }
+.tc-beside-host.tc-beside-on > .tc-beside { position: sticky; top: 0; max-height: calc(100vh - 210px); overflow-y: auto; margin-block: 12px 20px; }
+.tc-board.tc-beside-on { grid-template-columns: minmax(0, 1fr) minmax(290px, 36%); grid-template-rows: auto minmax(0, 1fr); column-gap: 16px; }
+.tc-board-on .tc-board.tc-beside-on { display: grid; }
+.tc-board.tc-beside-on > .tc-board-nav { grid-column: 1 / -1; }
+.tc-board.tc-beside-on > .tc-beside { overflow-y: auto; align-self: start; max-height: 100%; }
+@media (max-width: 900px) {
+  .tc-beside-host.tc-beside-on, .tc-board-on .tc-board.tc-beside-on { display: flex; flex-direction: column; align-items: stretch; }
+  .tc-beside-host.tc-beside-on > .tc-beside, .tc-board.tc-beside-on > .tc-beside { order: -1; position: static; flex: none; align-self: stretch; max-height: none; margin-block: 0 12px; }
+  .tc-board.tc-beside-on > .tc-board-nav { order: -2; }
+  .tc-askrow label { min-height: 44px; }
+  :is(#silo-app, .v3-fs) :is(.dw-table, .sb-table) .tc-askrow.tc-askrow { width: 44px; min-width: 44px; max-width: 44px; }
+  .tc-about > button { width: 44px; height: 44px; } .tc-about > span { line-height: 44px; }
+}

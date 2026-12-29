@@ -53,8 +53,9 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 }
 /* A browser gives a button its own letters; a heading that sorts keeps the heading's. */
 #silo-app .tc-preview-beacon :is(table.sb-table, table.sb-list-table, .dw-table) th button { font-family: inherit; letter-spacing: inherit; text-transform: inherit; }
-#silo-app .tc-preview-beacon table.sb-table td:first-child:not(.tc-row-cell) :is(.sb-cell, .tc-row-open),
-#silo-app .tc-preview-beacon table.sb-table td:first-child:not(.tc-row-cell) { font-weight: 600; }
+/* A row's name leads it, also where a box to tick stands before it. */
+#silo-app .tc-preview-beacon table.sb-table :is(td:first-child, td.tc-askrow + td):not(.tc-row-cell) :is(.sb-cell, .tc-row-open),
+#silo-app .tc-preview-beacon table.sb-table :is(td:first-child, td.tc-askrow + td):not(.tc-row-cell) { font-weight: 600; }
 @media (min-width: 761px) {
   #silo-app .tc-preview-beacon table.sb-table td:not(.tc-row-cell) { height: 44px; font-size: 14px; }
   #silo-app .tc-preview-beacon table.sb-table td:not(.tc-row-cell) :is(.sb-cell, .bcn-mono, .bcn-num) { font-size: 14px; }

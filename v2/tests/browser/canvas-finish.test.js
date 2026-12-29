@@ -40,6 +40,9 @@ const MUTATIONS = {
   // An answer's link is the browser's own blue, and its table breaks words.
   rawlink: [CSS, '.tc-beacon-answer a:not([class]) { color:', '.tc-beacon-answer a.none { color:'],
   brokenwords: [CSS, '.tc-beacon-answer :is(th, td) { overflow-wrap: break-word; }', '.tc-beacon-answer :is(th, td) { }'],
+  // A box to tick takes the lead from the row's name.
+  boxleads: [CSS, `:is(td:first-child, td.tc-askrow + td):not(.tc-row-cell) :is(.sb-cell, .tc-row-open),
+#silo-app .tc-preview-beacon table.sb-table :is(td:first-child, td.tc-askrow + td):not(.tc-row-cell) {`, 'td:first-child:not(.tc-row-cell) {'],
   // It fetches something.
   loads: [CSS, '#silo-app .tc-preview-beacon .sf-pic--photo > .sf-thumb { background: none; }', '#silo-app .tc-preview-beacon .sf-pic--photo > .sf-thumb { background: url(//x.test/a.png); }'],
 };
@@ -121,6 +124,10 @@ const VIEWS = [['desktop', 1440, 900], ['laptop', 1120, 720], ['narrow', 800, 90
     await p.waitForSelector('[data-build-grid] tbody tr');
     await both(p, 'tracker');
     R.eq([await style(p, '.sb-title', 'fontSize'), await style(p, 'table.sb-table thead th', 'textTransform')].join(), '28px,uppercase', "a tracker's name and headings");
+    R.eq(await p.evaluate(() => {
+      const tr = document.querySelector('[data-build-grid] tbody tr'), box = document.createElement('td'); box.className = 'tc-askrow'; tr.prepend(box);
+      const w = [1, 2].map((i) => getComputedStyle(tr.children[i].querySelector('.sb-cell') || tr.children[i]).fontWeight); box.remove(); return w.join();
+    }), '600,400', 'a row is led by its name, also behind a box to tick');
     await p.close();
     const b = await open('?canvas=beacon&board=' + D);
     await b.waitForSelector('#grid .dw-table tbody tr');
