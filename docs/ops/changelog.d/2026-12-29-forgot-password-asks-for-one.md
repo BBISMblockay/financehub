@@ -7,4 +7,4 @@ Supabase client can use it, so links already in inboxes work too. That page says
 for the two-step code first where it is on, and returns the person to the page they were heading for; the login page
 still decides whether that page is safe.
 
-Tests: `login-founder-invite-recovery` (10 new). Static files only; nothing applies or deploys but the pages.
+Tests: `login-founder-invite-recovery` (11 new, one through a refresh). Static files only; nothing applies or deploys but the pages.

@@ -225,13 +225,16 @@ const CONFIG = `window.__SILO_CONFIG__ = {
       R.eq(await page.textContent('h1').catch(() => ''), 'Choose a new password', '...in words about a reset, not an invite');
       R.ok('...and does not call it an invite', !/invite/i.test(await page.textContent('.card').catch(() => 'invite')));
       R.ok('...with the link gone from the address', !page.url().includes('access_token'), page.url());
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(400);
+      R.eq(await page.textContent('h1').catch(() => ''), 'Choose a new password', '...and a refresh still asks for the new password');
       await page.fill('#password', 'A-long-enough-passphrase-1!').catch(() => {});
       await page.fill('#confirmPassword', 'A-long-enough-passphrase-1!').catch(() => {});
       await page.click('#saveBtn', { timeout: 2000 }).catch(() => {});
       const saved = await page.evaluate(() => window.__AUTH_CALLS__.filter((c) => c.name === 'updateUser').map((c) => c.args.password));
       R.eq(saved, ['A-long-enough-passphrase-1!'], '...and saves it');
       await page.waitForURL('**/v2/reports.html', { timeout: 4000 }).catch(() => {});
-      R.ok('...then goes on to the page they were heading for', where(page) === '/v2/reports.html', where(page));
+      R.ok('...then goes on to the page they were heading for, refresh and all', where(page) === '/v2/reports.html', where(page));
       await page.close();
 
       const away = await open('/pages/set-password.html?next=' + encodeURIComponent('https://evil.example/') + LINK);
