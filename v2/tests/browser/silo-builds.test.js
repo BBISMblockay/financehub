@@ -42,6 +42,12 @@ const MUTATIONS = {
   replystale: ['/silo-builds.mjs', "build.rows = R.applyReplies(build.rows, grid.replies, looked).rows;", "if (looked) build.rows = R.applyReplies(build.rows, grid.replies, looked).rows;"],
   // A save from another tab loses which rows were just looked for.
   replyturns: ['/silo-reply-match.mjs', "  if (later) row._look = mine._look;", ""],
+  // A long reply is one cut line.
+  replycut: ['/silo-builds.mjs', "!!(grid.replies && grid.replies.words === c.name)", "false"],
+  // The email a reply came in is an address to read, not a link to open.
+  replyurl: ['/silo-builds.mjs', "if (by && canEdit && grid.replies && grid.replies.link === c.name) {", "if (0) {"],
+  // The email SILO linked can be opened and never changed.
+  replyfixed: ['/silo-builds.mjs', "cell.replaceWith(field); field.focus();", ""],
   // A renamed column is no longer the one replies go in.
   replyrename: ['/silo-builds.mjs', "keepReplies(g, was.name, col.name)", "keepReplies(g)"],
   // A mailbox that could not be searched reads as checked.
@@ -1351,6 +1357,35 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.ok('it says one changed', /1 changed/.test(await text(tk, '[data-build-checked]')));
     await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version > 1);
     R.eq([(await stored(tk)).rows[0]['New date'], (await stored(tk)).spec.blocks[0].replies.words], ['2027-01-19', 'Vendor said']);
+    await tk.close();
+
+    R.test('a long reply is read in full where it stands, and its email opens from the row', async () => {});
+    const SAID = 'Got it. PO-7 was held at the port and is cleared now, so PO-7 will arrive January 19, 2027', MAILED = 'https://mail.google.com/mail/#all/m7';
+    const linked = LATE(); linked.spec.blocks[0].columns.push({ name: 'Reply email', type: 'link' }); linked.spec.blocks[0].replies.link = 'Reply email'; linked.rows[0]['Reply email'] = '';
+    tk = await openLate(linked, { body: { ok: true, structured: { threads: [{ messages: [{ subject: 'Re: PO-7', snippet: SAID + ' Mia Stone mia@harbor.example 555 010 9499 (cell)', sender: 'mia@harbor.example', addressDisplayNames: [{ displayName: 'Mia Stone', emailAddress: 'mia@harbor.example' }], date: '2026-12-22T10:00:00Z', viewUrl: MAILED }] }] } } });
+    R.eq(await tk.locator('[data-row="PO-7"] input[aria-label="Reply email"]').count(), 1, 'a blank one is still the person\'s to fill');
+    await tk.click('[data-build-run]');
+    await until(tk, () => /Got it/.test((document.querySelector('[data-row="PO-7"] [aria-label="Vendor said"]') || {}).value || ''));
+    R.eq(await tk.locator('[data-row="PO-7"] [aria-label="Vendor said"]').evaluate((n) => [n.value, n.scrollHeight <= n.clientHeight + 1 && n.scrollWidth <= n.clientWidth + 1]), [SAID, true]);
+    R.eq(await tk.locator('[data-row="PO-7"] a.sb-link').evaluateAll((all) => all.map((a) => [a.href, a.target, a.textContent])), [[MAILED, '_blank', 'mail.google.com']]);
+    // The wrong message: its link is taken out, or another put in, and stays so.
+    for (const mine of ['https://mail.google.com/mail/#all/other', '']) {
+      const at = (await stored(tk)).version;
+      if (await tk.locator('[data-link-change]').count()) await tk.click('[data-link-change]');
+      const field = tk.locator('[data-row="PO-7"] input[aria-label="Reply email"]');
+      await field.fill(mine); await field.blur();
+      await until(tk, (v) => window.__FIXTURE_TABLES__.silo_builds[0].version > v, at);
+      await tk.click('[data-build-run]');
+      await until(tk, () => /nothing new/.test((document.querySelector('[data-build-checked]') || {}).textContent || ''));
+      await tk.waitForTimeout(1200);
+      const kept = (await stored(tk)).rows[0];
+      R.eq([kept['Reply email'], await field.inputValue(), kept['Vendor said']], [mine, mine, SAID]);
+      await tk.getByRole('button', { name: 'Workflows', exact: true }).click(); await tk.getByRole('button', { name: 'Boards', exact: true }).click();
+      await tk.getByRole('button', { name: 'Late orders', exact: true }).first().click();
+      await until(tk, () => !!document.querySelector('[data-build-grid] tbody tr') && !!document.querySelector('[data-build-run]:not(:disabled)'));
+      if (process.env.SHOT) await tk.screenshot({ path: process.env.SHOT });
+      R.eq(await field.inputValue(), mine);
+    }
     await tk.close();
 
     R.test('an order sent again loses the answer to the earlier email as soon as it is read, for whoever opens it', async () => {});

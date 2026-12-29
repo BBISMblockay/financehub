@@ -10,11 +10,12 @@
 // holds.
 // Bundles _shared/silo-build-core.mjs: a merge that changes only the shared
 // file deploys nothing, so a change there touches this folder too (last:
-// 2026-12-29, builds that look for replies).
+// 2026-12-29, blocks made from a tracker's rows, signatures left out of replies).
 import { REPLY_TOOL } from '../_shared/silo-reply-match.mjs';
 import {
   BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, ROWS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, cleanReplies, cleanWords, LINES, LINE_MAX, detailText, newRow, rowsFromSource, findRows, appResultRows, pick,
 } from '../_shared/silo-build-core.mjs';
+import { VIEW_TYPES, cleanView, withIds } from '../_shared/silo-build-views.mjs';
 import { checkCalculation, calculationSchema, ARTIFACT_KINDS } from './canvas-tracker-lib.mjs';
 import { isDiagnosticSql } from './canvas-tiles-lib.mjs';
 
@@ -22,6 +23,8 @@ const COL = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 const text = (v, n) => typeof v === 'string' ? Array.from(v.trim()).slice(0, n).join('') : '';
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const FORMATS = ['money', 'number', 'percent', 'ratio'];
+// Cards are only ever made from a tracker's rows, so they are offered with views.
+const PLAIN_TYPES = BLOCK_TYPES.filter((t) => t !== 'cards');
 const CHART = new Set(['kpi', 'line', 'bars', 'table']);
 /** Whether an app's answer says there is more than it sent. */
 const morePages = (v, depth = 0) => !!v && typeof v === 'object' && !Array.isArray(v) && depth < 3
@@ -64,7 +67,7 @@ export const BUILD_TOOL = {
       blocks: { type: 'array', minItems: 1, maxItems: BLOCKS_MAX, items: {
         type: 'object', additionalProperties: false, required: ['type'],
         properties: {
-          type: { type: 'string', enum: BLOCK_TYPES },
+          type: { type: 'string', enum: PLAIN_TYPES },
           title: { type: 'string', maxLength: 80 },
           source: { type: 'string', pattern: '^[RCS][1-9][0-9]{0,2}$' },
           value: { type: 'string', maxLength: 63 },
@@ -102,6 +105,33 @@ export const BUILD_TOOL = {
     },
   },
 };
+
+const COLUMN_NAME = { type: 'string', maxLength: 40 };
+const VIEW_FIELDS = {
+  id: { type: 'string', pattern: '^b[1-9][0-9]{0,3}$' },
+  view: { type: 'object', additionalProperties: false, properties: {
+    of: { type: 'string', enum: ['count', 'sum', 'average'] }, column: COLUMN_NAME, by: COLUMN_NAME, per: { type: 'string', enum: ['day', 'week', 'month'] },
+    open: { type: 'boolean' }, once: { type: 'array', maxItems: 4, items: COLUMN_NAME },
+    where: { type: 'array', maxItems: 6, items: { type: 'object', additionalProperties: false, required: ['column'], properties: {
+      column: COLUMN_NAME, is: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 120 } }, not: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 120 } },
+      blank: { type: 'boolean' }, due: { type: ['string', 'integer'] }, min: { type: 'number' }, max: { type: 'number' } } } } } },
+  show: { type: 'array', maxItems: 4, items: COLUMN_NAME },
+};
+const VIEW_WORDS = 'A tracker is more than its table: kpi, bars, line, table and cards blocks can be made from the GRID\'s own rows, whatever it reads, by giving `view` in place of `source` (columns by the names the grid gives them). SILO works them out from the rows on screen, they follow every edit and refresh, and pressing one shows the rows behind it. '
+  + '`view`: `of` count (rows), or sum or average of a money or number `column`; `by`, the column bars, a line or a table is grouped by (a line needs a date column, with `per` day, week or month); `open` true for rows not finished; `where`, conditions that must all hold: `is` or `not` (a list of values), `blank`, `due` on a date column ("past", or a number of days from today, 7 for this week), `min`, `max`; `once`, the columns that make two rows the same thing said twice (a forwarded invoice: sender, amount), so a total counts it once. '
+  + '`cards` shows the rows that need a person, one card each, with up to 4 columns in `show`; give it a `view` that picks them. '
+  + 'When a tracker holds things to act on, lead it with 2 to 4 of these figures, one chart by the column that sorts the work, and cards for what needs an answer, each on columns the grid has. What a figure needs and the rows only say in words (an amount, a due date, a kind) becomes its own typed column with a `fill`, named in `fill_blank` when rows are already there. '
+  + 'An amount read out of messages is what they state, so title it that way ("Amount stated"), never as owed or paid. You are not shown what these figures come to: never state one. On a revision keep each block\'s `id` and `view`. ';
+/** The tool where a build may also be made from its own rows. */
+const VIEW_TOOL = { ...BUILD_TOOL,
+  description: BUILD_TOOL.description.replace('Lead with 2 to 4 kpi blocks', VIEW_WORDS + 'Lead with 2 to 4 kpi blocks'),
+  input_schema: { ...BUILD_TOOL.input_schema, properties: { ...BUILD_TOOL.input_schema.properties, blocks: { ...BUILD_TOOL.input_schema.properties.blocks,
+    items: { ...BUILD_TOOL.input_schema.properties.blocks.items, properties: { ...BUILD_TOOL.input_schema.properties.blocks.items.properties, type: { type: 'string', enum: BLOCK_TYPES }, ...VIEW_FIELDS } } } } } };
+/** Whether this answer may make blocks from the tracker's rows: switched on for
+ *  the workspace (entities.meta.tracker_views), or the build already has some. */
+export const viewsOn = (meta, context) => meta?.tracker_views === 'on'
+  || (Array.isArray(context?.spec?.blocks) ? context.spec.blocks : []).some((b) => !!b?.view);
+export const buildToolFor = (views) => (views ? VIEW_TOOL : BUILD_TOOL);
 
 export const BUILD_RULE = `BUILDS ON THE CANVAS. Anything the person asks to see together, keep, track, revisit or have happen on its own (a dashboard, report, tracker, list, board, checklist, plan, what-if, "every morning…") is ONE build, made with compose_silo_build. Read first (SILO's reports or rollups, one statement per figure; a connected app with call_connected_tool), then compose from what ran. A tracker is a build with an editable grid: source columns from the read, plus the person's own columns (Status, Owner, Notes) that survive every refresh, with a starting value, or an instruction SILO fills them by, where the person wants that done for them. A connected app's rows belong in a grid whose source is that read (C1) with its id as key. \`instructions\` is the build in the person's own terms, one short plain line each, in their language: purpose (what it is for), reads, shows, writes (each column SILO fills, and with what), order, runs. Write every line that applies, so that together they say exactly what this build does and nothing it does not: never a query, a tool or a field name. On a change, a line it does not touch stays as it is. Ask for a schedule only when the person said when. Never say you cannot build, save, schedule or share something, never send them to another page or builder, and never mention the buttons: the person can see them.`;
 
@@ -265,9 +295,10 @@ function provenReplies(raw, columns, was, appReads, key) {
  * @param appReads     [{ id: 'C1', connection, tool, arguments, structured }]
  * @param context      cleanBuildContext() of the build being revised, or null
  * @param skills       Set of review skills a grid row may open
+ * @param views        whether a block may be made from the grid's rows (viewsOn)
  * @param leftOut      filled with { title, type, why } for each block asked for and not made
  */
-export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [], context = null, skills = new Set(), leftOut = [] } = {}) {
+export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [], context = null, skills = new Set(), leftOut = [], views = false } = {}) {
   if (!input || typeof input !== 'object' || !Array.isArray(input.blocks)) return null;
   const title = text(input.title, 100);
   if (!title) return null;
@@ -290,20 +321,44 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
   let blanks = null;
   let kpis = 0;
   let gridSeen = false;
-  for (const raw of input.blocks.slice(0, 40)) {
+  const had = (Array.isArray(context?.spec?.blocks) ? context.spec.blocks : []).filter((b) => b && typeof b === 'object');
+  const types = views ? BLOCK_TYPES : PLAIN_TYPES;
+  const claimed = new Set();
+  /** The block of the build being changed that this one is: by its id, or its name. */
+  const wasOf = (raw, title) => {
+    const free = had.filter((b) => b.type === raw.type && !claimed.has(b));
+    const one = raw.type === 'grid' ? free[0] : free.find((b) => b.id && b.id === raw.id) || free.find((b) => b.title === title && !input.blocks.some((x) => x?.id && x.id === b.id));
+    if (one) claimed.add(one);
+    return one;
+  };
+  let asked = input.blocks.slice(0, 40);
+  // What is made from the grid's rows needs its columns known first.
+  const ofRows = (b) => views && !!b && (b.type === 'cards' || !!b.view || (CHART.has(b.type) && !b.source));
+  if (asked.some(ofRows)) asked = [...asked.filter((b) => b?.type === 'grid'), ...asked.filter((b) => b?.type !== 'grid')];
+  for (const raw of asked) {
     if (!raw || typeof raw !== 'object') continue;
     const bt = text(raw.title, 80);
     const type = text(raw.type, 40) || 'block';
     const skip = (why) => { leftOut.push({ title: bt || type.replace(/_/g, ' '), type, why }); };
-    if (!BLOCK_TYPES.includes(raw.type)) { skip(`type must be one of ${BLOCK_TYPES.join(', ')}`); continue; }
+    if (!types.includes(raw.type)) { skip(`type must be one of ${types.join(', ')}`); continue; }
     if (blocks.length >= BLOCKS_MAX) { skip(`at most ${BLOCKS_MAX} blocks in a build`); continue; }
-    if (CHART.has(raw.type)) {
+    const old = wasOf(raw, bt);
+    const kept = old && /^b[1-9]\d{0,3}$/.test(old.id) ? { id: old.id } : {};
+    if (ofRows(raw) && VIEW_TYPES.includes(raw.type) && (raw.view || raw.type === 'cards' || old?.view)) {
+      const grid = blocks.find((b) => b.type === 'grid');
+      if (!grid) { skip('it is made from the rows of a grid, and this build has none'); continue; }
+      if (!bt) { skip('it needs a title'); continue; }
+      if (raw.type === 'kpi' && ++kpis > 4) { skip('at most 4 kpi blocks'); continue; }
+      const made = cleanView({ view: raw.view || old?.view || (raw.type === 'cards' ? { open: true } : null), show: raw.show || old?.show }, grid.columns, raw.type);
+      if (made.why) { skip(made.why); continue; }
+      blocks.push({ type: raw.type, title: bt, ...kept, view: made.view, ...(made.show ? { show: made.show } : {}) });
+    } else if (CHART.has(raw.type)) {
       const s = ran.get(String(raw.source || ''));
       if (!s || s.kind !== 'sql') { skip('its source must be a SILO statement that ran clean in this answer'); continue; }
       if (!bt) { skip('it needs a title'); continue; }
       if (raw.type === 'kpi' && ++kpis > 4) { skip('at most 4 kpi blocks'); continue; }
       use(s.id);
-      const b = { type: raw.type, title: bt, source: s.id };
+      const b = { type: raw.type, title: bt, ...kept, source: s.id };
       for (const k of ['value', 'compare', 'label']) if (typeof raw[k] === 'string' && COL.test(raw[k])) b[k] = raw[k];
       if (FORMATS.includes(raw.format)) b.format = raw.format;
       blocks.push(b);
@@ -318,7 +373,7 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
       if (!s) for (const c of columns) delete c.field;
       columns = carriedColumns(raw, columns, wasGrid);
       gridSeen = true;
-      const b = { type: 'grid', title: bt || title, columns };
+      const b = { type: 'grid', title: bt || title, ...kept, columns };
       if (s) { use(s.id); b.source = s.id; }
       const key = text(raw.key, 120);
       if (key) b.key = key;
@@ -363,20 +418,26 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
     } else if (raw.type === 'checklist') {
       const items = (Array.isArray(raw.items) ? raw.items : []).map((i) => ({ text: text(i?.text, 200), done: i?.done === true })).filter((i) => i.text).slice(0, 40);
       if (!items.length) skip('it needs at least one item with text');
-      else blocks.push({ type: 'checklist', title: bt || 'Checklist', items });
+      else blocks.push({ type: 'checklist', title: bt || 'Checklist', ...kept, items });
     } else if (raw.type === 'notes') {
       const t = text(raw.text, 4000);
       if (!t) skip('it needs text');
-      else blocks.push({ type: 'notes', title: bt || 'Notes', text: t });
+      else blocks.push({ type: 'notes', title: bt || 'Notes', ...kept, text: t });
     } else if (raw.type === 'what_if') {
       const { calculation, problem } = checkCalculation(raw.calculation);
       if (!calculation) skip(problem);
-      else blocks.push({ type: 'what_if', title: bt || 'What if', calculation });
+      else blocks.push({ type: 'what_if', title: bt || 'What if', ...kept, calculation });
     }
   }
   if (!blocks.length) return null;
-  const order = { kpi: 0, line: 1, bars: 1, what_if: 1, grid: 2, table: 2, checklist: 3, notes: 4 };
+  const order = { kpi: 0, line: 1, bars: 1, what_if: 1, cards: 1.5, grid: 2, table: 2, checklist: 3, notes: 4 };
   blocks.sort((a, b) => order[a.type] - order[b.type]);
+  if (views || had.some((b) => b.id)) {
+    // A new block never takes the id of one that left: it is not that one renamed.
+    let n = Math.max(0, ...had.map((b) => Number(/^b(\d{1,4})$/.exec(b.id || '')?.[1] || 0)));
+    blocks.forEach((b, i) => { if (!b.id && n < 9999) blocks[i] = { ...b, id: 'b' + (n += 1) }; });
+    blocks.splice(0, blocks.length, ...withIds(blocks));
+  }
   const sources = [...used.values()].map((s) => s.kind === 'sql'
     ? { id: s.id, kind: 'sql', sql: s.sql }
     : { id: s.id, kind: 'app', connection: s.connection, tool: s.tool, arguments: s.arguments || {}, ...(s.rows_path ? { rows_path: s.rows_path } : {}) });

@@ -101,6 +101,14 @@ test('a refresh re-reads as the owner and keeps the person\'s own column on the 
   assert.ok(db.calls.some(([n, a]) => n === 'silo_build_read_as_owner' && a.p_sql === SQL && a.p_build === 'b1'));
 });
 
+test('a run stores rows only: blocks it does not know, and ids, are never written over', async () => {
+  const base = build(), spec = { ...base.spec, blocks: [{ type: 'kpi', id: 'b2', title: 'Open', view: { of: 'count' } }, { type: 'from_a_newer_page', id: 'b3' }, { ...base.spec.blocks[0], id: 'b1' }] };
+  const db = fakeDb({ reads: { [SQL]: [{ id: 1, title: 'Creytex', amount: 50 }] } });
+  assert.equal(await H.runBuild({ db, build: build({ spec }) }), 'ok');
+  assert.equal(JSON.stringify(stored(db)[0]).includes('spec'), false);
+  assert.equal(stored(db)[0].p_rows[0].Bill, 'Creytex');
+});
+
 test('append adds only rows never seen, newest first, and says how many', async () => {
   const db = fakeDb({ reads: { [SQL]: [{ id: 1, title: 'x', amount: 1 }, { id: 3, title: 'New', amount: 2 }] } });
   await H.runBuild({ db, build: build({ schedule: { cadence: 'daily', at: '07:00', mode: 'append' } }) });

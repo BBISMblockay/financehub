@@ -1,0 +1,21 @@
+/* Figures and cards made from a tracker's own rows (silo-builds.mjs,
+ * silo-boards.mjs): pressing one narrows the rows below it. */
+.sv-note { flex: none; margin: 0; padding: 0 14px 10px; font-size: 12px; line-height: 1.35; color: var(--bcn-ink-3); }
+.sv-view :is(.dw-kpi, .dw-table tbody tr)[role="button"] { cursor: pointer; }
+.sv-view :is(.dw-kpi, .dw-table tbody tr)[role="button"]:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 2px; border-radius: 4px; }
+#silo-app .sv-view.is-picked { border-color: var(--bcn-accent); box-shadow: inset 0 0 0 1px var(--bcn-accent); }
+.sv-view tr.is-picked td { background: var(--bcn-sunken); font-weight: 600; }
+.sv-view :is([data-act="reload"], .dw-table-tools) { display: none; }
+.sv-filter { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#silo-app .sv-cards { border-color: var(--bcn-border); border-radius: calc(var(--bcn-radius) * 2); }
+.sv-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 8px; padding: 10px 12px 12px; }
+.sv-card { appearance: none; display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--bcn-border); border-radius: 8px; background: var(--bcn-surface); color: var(--bcn-ink); font: 13px/1.4 var(--bcn-font); text-align: left; cursor: pointer; }
+.sv-card:hover { border-color: var(--bcn-ink-3); }
+.sv-card:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 1px; }
+.sv-card.is-open { border-color: var(--bcn-accent); background: var(--bcn-sunken); }
+.sv-card b { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.sv-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--bcn-ink-2); }
+.sv-facts > span { min-width: 0; overflow-wrap: anywhere; }
+.sv-facts > .is-late { color: var(--bcn-neg); font-weight: 600; }
+.sv-more { margin: 0; padding: 0 12px 10px; }
+.sb-body > [data-build-newer] .bcn-card-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
