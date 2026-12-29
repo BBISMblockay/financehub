@@ -124,7 +124,7 @@ export const isOurs = (row, users) => users.includes(row.created_by)
 /* ------------------------------------------------------- driving the page */
 
 const READING = '[data-ask="reading"], [data-asked="reading"], .tc-focus-ask .tc-shimmer, .tc-review[data-working]';
-const visible = (page, sel) => page.locator(sel).filter({ visible: true });
+export const visible = (page, sel) => page.locator(sel).filter({ visible: true });
 
 /** Wait until SILO has stopped reading and the screen has stopped changing. */
 export async function settle(page, { ms = TURN_MS, quiet = 2500, floor = 1200 } = {}) {
@@ -297,10 +297,10 @@ export async function act(page, step, state = {}) {
 /* ----------------------------------------------------------- the records */
 
 /** What the week's own two users have in this workspace, by table. */
-const OWNED = ['silo_builds', 'payment_requests', 'launch_tasks', 'ad_ideas', 'shipment_bookings'];
-export async function owned(admin, company, users) {
+export const OWNED = ['silo_builds', 'payment_requests', 'launch_tasks', 'ad_ideas', 'shipment_bookings'];
+export async function owned(admin, company, users, tables = OWNED) {
   const out = {};
-  for (const t of OWNED) {
+  for (const t of OWNED.filter((x) => tables.includes(x))) {
     const rows = await must(admin.from(t).select('id').eq('company_entity_id', company).in('created_by', users).limit(1000), `list ${t}`);
     if (rows.length) out[t] = rows.map((r) => r.id);
   }
@@ -319,15 +319,15 @@ export async function clear(admin, company, users, rows) {
 
 /** A run starts with nothing of theirs, so what they have at the end is what
  *  it made. Records kept from before stop it, unless `reset` says to drop them. */
-export async function startClean(admin, company, users, reset) {
-  const kept = await owned(admin, company, users);
+export async function startClean(admin, company, users, reset, tables = OWNED) {
+  const kept = await owned(admin, company, users, tables);
   const names = Object.entries(kept).map(([t, ids]) => `${ids.length} ${t}`);
   if (!names.length) return;
   if (!reset) throw new Error(`week: the test users still have ${names.join(', ')}; read them, then run with --reset to delete them`);
   const left = await clear(admin, company, users, kept);
   if (left.length) throw new Error(`week: could not delete ${left.join('; ')}`);
   // A list is capped, so look again rather than trust that it held everything.
-  if (Object.keys(await owned(admin, company, users)).length) throw new Error('week: the test users still have records after the reset; run it again');
+  if (Object.keys(await owned(admin, company, users, tables)).length) throw new Error('week: the test users still have records after the reset; run it again');
 }
 
 const addDays = (iso, n) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };

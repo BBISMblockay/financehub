@@ -8,6 +8,9 @@
 # With `look` set it plays nothing: it reads each screen with and without a
 # branch's stylesheet (scripts/beacon-bank/look.mjs) and compares them.
 #
+# With `live` set it plays one feature (scripts/beacon-bank/live.mjs) on a
+# desktop and a phone, with the same limits.
+#
 # The repository is public, so what SILO answered never leaves in the open:
 # the transcript and screenshots are encrypted to the certificate given at
 # dispatch, and only the encrypted file is uploaded.
@@ -36,6 +39,10 @@ on:
         default: false
       look:
         description: 'Instead of the week: commit:v2/file.css to lay over the live canvas, reading only'
+        required: false
+        default: ''
+      live:
+        description: 'Instead of the week: the name of a play in scripts/beacon-bank/live (ask-about, tracker-views)'
         required: false
         default: ''
 
@@ -80,8 +87,21 @@ jobs:
           git fetch --quiet --depth 1 origin "${LOOK%%:*}"
           git show "$LOOK" > "$RUNNER_TEMP/look.css"
           node scripts/beacon-bank/look.mjs --company "$COMPANY" --email-domain "$EMAIL_DOMAIN" --sheet "$RUNNER_TEMP/look.css" --out "$RUNNER_TEMP/week"
+      - name: Play one feature on a desktop and a phone
+        if: inputs.look == '' && inputs.live != ''
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          COMPANY: ${{ inputs.company }}
+          EMAIL_DOMAIN: ${{ inputs.email_domain }}
+          RESET: ${{ inputs.reset }}
+          LIVE: ${{ inputs.live }}
+        run: |
+          args=(--company "$COMPANY" --email-domain "$EMAIL_DOMAIN" --play "$LIVE" --out "$RUNNER_TEMP/week")
+          [ "$RESET" = "true" ] && args+=(--reset)
+          node scripts/beacon-bank/live.mjs "${args[@]}"
       - name: Play the week
-        if: inputs.look == ''
+        if: inputs.look == '' && inputs.live == ''
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
