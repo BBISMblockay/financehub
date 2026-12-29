@@ -533,7 +533,10 @@ for (const [name, [from, to]] of Object.entries(CONTRACT_GUARDS_RECOPIED)) {
 if (MUT === 'anystep') {
   // The ai_settable filter dropped, so a step a person reserves for themselves
   // -- approve, close, cancel -- becomes one a card may set.
-  recordSql = recordSql.replace("'where_true', jsonb_build_array('ai_settable', 'is_active'),", "'where_true', jsonb_build_array('is_active'),");
+  // The declaration lives in this migration alone; no later one copies it.
+  const reserved = "'where_true', jsonb_build_array('ai_settable', 'is_active'),";
+  assert.ok(recordSql.includes(reserved), 'anystep: pattern not found in 20261207060000');
+  recordSql = recordSql.replace(reserved, "'where_true', jsonb_build_array('is_active'),");
 }
 if (MUT === 'recordnotapproved') {
   // The write runs before anybody pressed the card, so the approval -- which
@@ -638,7 +641,7 @@ const mutateLate = (from, to) => {
 // Every mutation that works on THIS file, so one whose pattern has gone stale
 // fails the suite here instead of passing it (see the assertion below).
 const BATCH_MUTATIONS = ['anyauthority', 'unknownretry', 'recordnotapproved', 'recordanyvalue',
-  'recordotherstep', 'recordclaimsdone', 'anystep', 'batchhalfapproved', 'batchclaimsall',
+  'recordotherstep', 'recordclaimsdone', 'batchhalfapproved', 'batchclaimsall',
   'openonbatch', 'undoanyvalue', 'undoovershoot', 'targetsstuck', 'undorace', 'legacyundo',
   'legacypropose'];
 
@@ -658,13 +661,10 @@ const RECORD_GUARDS_RECOPIED = {
       ) then`, '      if false then'],
   recordotherstep: ['    if p_value is distinct from v_approved then', '    if false then'],
   recordclaimsdone: ['    v_row_done := v_now is not null and v_now = v_value;', '    v_row_done := true;'],
-  anystep: ["'where_true', jsonb_build_array('ai_settable', 'is_active'),", "'where_true', jsonb_build_array('is_active'),"],
 };
 for (const [name, [from, to]] of Object.entries(RECORD_GUARDS_RECOPIED)) {
-  if (name !== 'anystep') {
-    assert.ok(batchSql.includes(from),
-      `${name}: 20261207180000 no longer carries this guard -- take it out of RECORD_GUARDS_RECOPIED`);
-  }
+  assert.ok(batchSql.includes(from),
+    `${name}: 20261207180000 no longer carries this guard -- take it out of RECORD_GUARDS_RECOPIED`);
   if (MUT === name) mutateLate(from, to);
 }
 if (MUT === 'anyauthority') {
@@ -2988,9 +2988,9 @@ await test('S: the CI loop runs exactly the mutations this suite knows', async (
   // reads as a mutation that works. `forgednote` sat in the loop that way
   // since #1554: it was implemented in this file and never added to MUTS.
   const wf = await readFile(new URL('../../.github/workflows/silo-chat-tests.yml', import.meta.url), 'utf8');
-  const line = wf.split('\n').find(l => l.includes('ASK_SILO_ACTIONS_MUTATION') ? false : l.includes('for m in') && l.includes('nogrant'));
-  assert.ok(line, 'the mutation loop is in .github/workflows/silo-chat-tests.yml');
-  const named = line.slice(line.indexOf('for m in') + 8, line.lastIndexOf(';')).trim().split(/\s+/);
+  const sweep = /each-guard\.sh ASK_SILO_ACTIONS_MUTATION .*\n(?: +'node --test scripts\/tests\/ask-silo-actions-database\.test\.mjs' -- \\\n) +(.+)\n/.exec(wf);
+  assert.ok(sweep, 'the mutation sweep is in .github/workflows/silo-chat-tests.yml');
+  const named = sweep[1].trim().split(/\s+/);
   const missing = MUTS.filter(m => !named.includes(m));
   const stale = named.filter(m => !MUTS.includes(m));
   assert.deepEqual(missing, [], `these mutations run in no workflow: ${missing.join(', ')}`);

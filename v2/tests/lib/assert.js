@@ -20,6 +20,16 @@ function createReporter(suiteName) {
      wiring between them. */
   const breadcrumb = (name) => { globalThis.__V2_LAST_ASSERT__ = name || '(unnamed)'; };
 
+  /* A mutation sweep asks one question of each run: does the suite fail? The
+     first failed assertion answers it, so the sweep sets this and the run ends
+     there with the same exit code 1. Never set for a normal run, which has to
+     report everything that is wrong. */
+  const stopAtFirstFailure = () => {
+    if (process.env.V2_TEST_STOP_AT_FIRST_FAILURE !== '1') return;
+    console.log(`\n  ${suiteName}: stopped at the first failure`);
+    process.exit(1);
+  };
+
   /** Assert a condition. `detail` is printed only on failure. */
   function ok(name, cond, detail) {
     breadcrumb(name);
@@ -30,6 +40,7 @@ function createReporter(suiteName) {
       fail += 1;
       failures.push(name);
       console.log('  FAIL ' + name + (detail ? '\n        ' + detail : ''));
+      stopAtFirstFailure();
     }
   }
 
@@ -42,6 +53,7 @@ function createReporter(suiteName) {
       fail += 1;
       failures.push(name);
       console.log('  FAIL ' + name + '\n        ' + (err && err.message ? err.message : String(err)));
+      stopAtFirstFailure();
     } finally { depth -= 1; }
   }
 
