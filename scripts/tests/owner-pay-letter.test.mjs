@@ -205,6 +205,11 @@ assert.ok(said(recorded,{linesOf:()=>lines}).includes('Total Compensation'),'the
 // A blank term takes its sentence and rows with it.
 const blank=said(recorded,{letter:{...template,medical_share:null,match_percent:null},linesOf:()=>lines});
 assert.ok(blank.every(t=>!/medical share|401\(k\)|premium|Total/i.test(t)) && blank.includes('$150.00'));
+// A blank maximum alone is unknown, so no total. A stated 0% and a known exclusion are not.
+const total=(person,percent)=>{const t=said(person,{letter:{...template,match_percent:percent},linesOf:()=>lines});return t.includes('Total Compensation')?t[t.indexOf('Employer benefits, up to')+1]:null;};
+const outOfPlan={...recorded,support:recorded.support+'\nLetter 401(k) participation: Not eligible'};
+assert.deepEqual([total(recorded,null),total(recorded,0),total(outOfPlan,null)],[null,'$527.51','$527.51']);
+assert.ok(said(recorded,{letter:{...template,match_percent:0},linesOf:()=>lines}).every(t=>!t.includes('Maximum annual')));
 assert.deepEqual(terms(null,2028),{share:null,match:null});assert.deepEqual(terms(null,2027),{share:50,match:4});
 assert.deepEqual(terms({...template,match_percent:0},2028),{share:75.5,match:0});
 assert.deepEqual(unknownFields({...DEFAULT_LETTER,closing:'[Frist name] [Year]'}),['Frist name']);
@@ -228,19 +233,27 @@ assert.equal(tab.problem(first),'');
 for(const [change,why] of [[{title:' '},'title'],[{opening:'\n'},'opening'],[{closing:'[Frist name]'},'[Frist name]'],[{medical_share:101},'0 to 100'],[{match_percent:NaN},'0 to 100'],[{match_percent:1.005},'0 to 100']])
   assert.ok(tab.problem({...first,...change}).includes(why),why);
 assert.equal(tab.problem({...first,medical_share:null,match_percent:4.35}),'');
-let kept,sent=[],answer='Someone else saved this letter.';
+let kept,sent=[],versions=[],answer='Someone else saved this letter.';
 const open=(draft=null,letter=template)=>tab.mount({letter,draft,year:2027,people:[recorded,undecided],person:'person',linesOf:()=>lines,branding:null,
-  changed:d=>{kept=d;},save:async c=>{sent.push(c);return answer;}});
+  changed:d=>{kept=d;},save:async(c,v)=>{sent.push(c);versions.push(v);return answer;}});
 let ed=open();const get=(tag,i=0)=>all(ed).filter(el=>el.tag===tag)[i];
 const buttonNamed=t=>all(ed).find(el=>el.tag==='button' && el.textContent===t);
 assert.equal(buttonNamed('Save letter').disabled,true);assert.equal(kept,null);
 const title=get('textarea');title.value='New title';title.oninput();
-assert.equal(kept.title,'New title');assert.ok(all(ed).some(el=>el.tag==='h2' && el.textContent==='New title'));
+assert.deepEqual([kept.content.title,kept.version],['New title',2]);assert.ok(all(ed).some(el=>el.tag==='h2' && el.textContent==='New title'));
 await get('form').onsubmit({preventDefault(){}});
 assert.equal(sent[0].title,'New title');assert.equal('version' in sent[0],false);
-assert.ok(all(ed).some(el=>el.textContent==='Someone else saved this letter.'));assert.equal(kept.title,'New title','a refused save keeps the draft');
+assert.ok(all(ed).some(el=>el.textContent==='Someone else saved this letter.'));assert.deepEqual(versions,[2]);assert.equal(kept.content.title,'New title','a refused save keeps the draft');
 ed=open(kept);assert.equal(get('textarea').value,'New title');
 buttonNamed('Discard changes').onclick();assert.equal(kept,null);assert.equal(get('textarea').value,template.title);
 title.value='x';const bad=get('textarea');bad.value='[Nope]';bad.oninput();
 assert.equal(buttonNamed('Save letter').disabled,true);await get('form').onsubmit({preventDefault(){}});assert.equal(sent.length,1);
+// Someone saves version 3 and the page refreshes: the version 2 draft is held, never sent as version 3.
+ed=open({version:2,content:{...tab.editable(template,2027),title:'Mine'}},{...template,version:3,title:'Theirs'});
+assert.equal(get('textarea').value,'Mine');assert.equal(buttonNamed('Save letter').disabled,true);
+assert.ok(all(ed).some(el=>el.textContent.startsWith('Someone else saved this letter')));assert.equal(kept.version,2);
+await get('form').onsubmit({preventDefault(){}});assert.equal(sent.length,1);
+const mine=get('textarea');mine.value='Mine again';mine.oninput();assert.equal(kept.version,2,'more typing does not rebase it');
+buttonNamed('Discard changes').onclick();assert.equal(get('textarea').value,'Theirs');
+mine.value='After';mine.oninput();await get('form').onsubmit({preventDefault(){}});assert.deepEqual(versions,[2,3]);
 console.log('PASS: Letter tab drafts, checks, save, refusal and discard');

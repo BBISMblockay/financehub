@@ -3,7 +3,8 @@ on:
   pull_request:
     paths:
       - 'v2/owner-pay-review.*'
-      - 'v2/owner-pay-letter*'
+      - 'v2/owner-pay-letter.*'
+      - 'v2/owner-pay-letter-tab.js'
       - 'v2/owner-pay-performance-pdf.js'
       - 'v2/owner-pay-benefits.js'
       - 'supabase/**/20261229184500_owner_pay_review_benefits.sql'
@@ -26,7 +27,8 @@ on:
     branches: [main]
     paths:
       - 'v2/owner-pay-review.*'
-      - 'v2/owner-pay-letter*'
+      - 'v2/owner-pay-letter.*'
+      - 'v2/owner-pay-letter-tab.js'
       - 'v2/owner-pay-performance-pdf.js'
       - 'v2/owner-pay-benefits.js'
       - 'supabase/**/20261229184500_owner_pay_review_benefits.sql'

@@ -51,12 +51,14 @@
     const lines=window.SiloPayBenefits?.employerLines(p), year=from?.benefits_import?.plan_year;
     if(!lines || !year || !num(base))return null;
     const status=window.SiloPayLetter?.benefitsEditorState(p)?.retirement;
-    const match=['no','ineligible'].includes(status)?null
+    const excluded=['no','ineligible'].includes(status), match=excluded?null
       :window.SiloPayLetter?.retirementEstimate({benefitYear:year,basis:p.basis,amount:base},from?.letter);
     const baseCents=Math.round(base*100)*(p.basis==='hourly'?2080:1);
     const benefits=lines.reduce((s,l)=>s+l.cents,0)+(match?.maxCents||0);
     const known=new Set(lines.map(l=>l.benefit.toLowerCase()));
     const missing=coveredBenefits(from).filter(name=>!known.has(name.toLowerCase()));
+    // A blank maximum is a term nobody has stated. Only a stated 0% is zero.
+    if(!excluded && !match)missing.push(MATCH);
     return {lines,missing,match:match?.maxCents??null,base:baseCents,benefits,total:baseCents+benefits};
   }
   // Every benefit the file has a cost for. One a person has no row for is
@@ -73,6 +75,7 @@
     }
     return cell;
   }
+  const MATCH='401(k) match';
   const decidedBase=p=>num(p.decision?.new_base)?p.decision.new_base:p.base;
   function medicalKey(p) {
     const status=p.benefits?.find(b=>/^medical$/i.test(b.benefit))?.status;
@@ -496,28 +499,33 @@
       if (session!==life) return null;
       if (error?.code==='42501') {wipe('This review is no longer available for your session.');return null;}
       if (error || !Array.isArray(data?.people))return null;
-      if ((data.letter?.version||0)!==(review.letter?.version||0)) return null;
+      if (!sameLetterContext(review,data)) return null;
       const fresh=data.people.find(row=>row.id===original.id);
       return letters.eligible(data,fresh) && letters.sameDecision(original,fresh) ? fresh : null;
     },letterBranding,{letter:review.letter,linesOf:benefitLines});
+  }
+  // A letter is built from the saved wording and the last import. Another reviewer's
+  // save or import since the page opened means it has to be built again.
+  function sameLetterContext(a, b) {
+    return (a.letter?.version||0)===(b.letter?.version||0) && (a.benefits_import?.id||0)===(b.benefits_import?.id||0);
   }
   // Costs count for the letter only when they are for its own year and none is missing.
   function benefitLines(p) {
     const year=review?.benefits_import?.plan_year;
     if(!year || !window.SiloPayLetter?.letterFacts(p).date.startsWith(year+'-'))return null;
     const all=totalComp(p,p.base);
-    return all && !all.missing.length ? all.lines : null;
+    return all && all.missing.every(name=>name===MATCH) ? all.lines : null;
   }
   function drawLetterTab(out) {
     const session=life;
     const year=Number(review.people.map(p=>window.SiloPayLetter.letterFacts(p).date.slice(0,4)).find(Boolean)) || review.benefits_import?.plan_year;
     out.append(window.SiloPayLetterTab.mount({letter:review.letter,draft:letterDraft,year,people:review.people,
       person:review.people[personIndex]?.id,linesOf:benefitLines,branding:letterBranding,changed:draft=>{letterDraft=draft;},
-      save:async content=>{
+      save:async(content,version)=>{
         if(busy || session!==life)return 'Wait for the current save to finish.';
         busy=true;
         try {
-          const {data,error}=await db.rpc('owner_pay_review_save_letter',{p_cycle:cycle,p_expected:review.letter?.version||0,p_letter:content});
+          const {data,error}=await db.rpc('owner_pay_review_save_letter',{p_cycle:cycle,p_expected:version,p_letter:content});
           if(session!==life)return;
           if(error?.code==='42501'){wipe('This review is no longer available for your session.');return;}
           if(error?.code==='40001')return 'Someone else saved this letter. Copy your changes and reload.';

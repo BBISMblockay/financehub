@@ -71,8 +71,8 @@
     const others=(lines||[]).filter(l=>l.status==='enrolled' && !/^medical$/i.test(l.benefit));
     data.others=text.show_other && others.length?{names:others.map(l=>l.benefit),cents:others.reduce((n,l)=>n+l.cents,0)}:null;
     // A total needs every part of it: an enrollment file for this person and a
-    // settled medical choice. Otherwise the letter leaves it out.
-    if(text.show_total && lines && (medical || form.noMedical)){
+    // settled medical choice and a stated 401(k) maximum. Otherwise the letter leaves it out.
+    if(text.show_total && lines && (medical || form.noMedical) && (excluded || data.match!==null)){
       const base=Math.round(data.amount*100)*(p.basis==='hourly'?HOURLY_FTE_HOURS:1);
       const benefits=(medical?.employerCents||0)+others.reduce((n,l)=>n+l.cents,0)+(data.match||0);
       data.total={base,benefits,all:base+benefits};
@@ -155,7 +155,7 @@
     benefits.append(el('h3','Benefits Participation'));
     paragraphs(benefits,data.text.benefits);paragraphs(benefits,data.text.medical);paragraphs(benefits,data.text.retirement);
     const hours=data.basis==='hourly'?' · '+HOURLY_FTE_HOURS.toLocaleString('en-US')+' hours':'';
-    if(data.medical || data.others || data.match!==null){
+    if(data.medical || data.others || data.match){
       const reference=el('table',null,'opr-letter-table');
       if(data.medical){
         row(reference,'Medical plan',data.medical.plan+' · '+data.medical.months+(data.medical.months===1?' month':' months'));
@@ -163,7 +163,7 @@
         row(reference,'Employee medical share ('+Number((100-data.share).toFixed(2))+'%)',money(data.medical.employeeCents/100));
       }
       if(data.others)row(reference,'Employer '+data.others.names.map(n=>n.toLowerCase()).join(', ').replace(/, ([^,]*)$/,' and $1'),money(data.others.cents/100));
-      if(data.match!==null)row(reference,'Maximum annual 401(k) match'+hours,money(data.match/100));
+      if(data.match)row(reference,'Maximum annual 401(k) match'+hours,money(data.match/100));
       benefits.append(reference);
     }
     if(benefits.children.length>1)out.append(benefits);

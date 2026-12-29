@@ -28,9 +28,11 @@
     }
     return '';
   }
-  // `draft` is the unsaved copy kept while the reviewer looks at other tabs.
+  // `draft` is the unsaved copy kept while the reviewer looks at other tabs, with
+  // the version it was started from. A newer letter never adopts an older draft.
   function mount({letter, draft, year, people, person, linesOf, branding, save, changed}) {
-    const start=editable(letter,year), state=draft?{...draft}:{...start};
+    const start=editable(letter,year), state=draft?{...draft.content}:{...start}, current=letter?.version||0;
+    let from=draft?draft.version:current;
     const card=el('section',null,'bcn-card opr-card opr-letter-tab');
     const band=el('div',null,'bcn-card-header bcn-card-header--dark');band.append(el('h2','Compensation letter'));
     const body=el('div',null,'opr-letter-tab-body'), form=el('form',null,'opr-letter-edit'), side=el('div',null,'opr-letter-preview');
@@ -52,11 +54,13 @@
       if(p)window.SiloPayLetter.preview(page,p,{...state,version:1},linesOf(p),logo);
     }
     function refresh(message) {
-      const dirty=!same(state,start), wrong=dirty?problem(state):'';
+      const dirty=!same(state,start);
+      if(!dirty)from=current;
+      const wrong=from!==current?'Someone else saved this letter. Copy your changes, then discard them.':dirty?problem(state):'';
       button.disabled=saving || Boolean(wrong) || (!dirty && letter?.version>0);
       undo.disabled=saving || !dirty;
       status.textContent=message || wrong || (dirty?'Unsaved changes':stamp());
-      changed(dirty?{...state}:null);
+      changed(dirty?{version:from,content:{...state}}:null);
       draw();
     }
     function field(parent, key, label, control, read) {
@@ -107,7 +111,7 @@
       if(saving || button.disabled)return;
       saving=true;controls.forEach(c=>{c.disabled=true;});refresh('Saving…');
       let message;
-      try {message=await save({...state});}
+      try {message=await save({...state},from);}
       catch (_) {message='Letter not saved. Try again.';}
       // A successful save redraws the tab; anything returned is why it did not.
       if(!card.isConnected || typeof message!=='string')return;
