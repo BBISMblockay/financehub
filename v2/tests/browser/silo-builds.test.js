@@ -1043,6 +1043,16 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq([await tk.inputValue('tr[data-row="b"] [aria-label="Action Item"]'), await tk.locator('[data-build-filling]').count()], ['', 0]);
     await tk.close();
 
+    R.test('a build not saved yet: Save pressed straight from the cell being typed in is taken', async () => {});
+    const typing = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': [{ body: ANSWER }] } });
+    await askIt(typing, 'track Brett emails');
+    await until(typing, () => !!document.querySelector('tr[data-row="t1"] [aria-label="Notes"]') && !!document.querySelector('[data-build-run]:not(:disabled)'));
+    await typing.click('tr[data-row="t1"] [aria-label="Notes"]'); await typing.keyboard.type('call him');
+    const press = await typing.locator('[data-build-save]').boundingBox();
+    await typing.mouse.click(press.x + press.width / 2, press.y + press.height / 2);
+    await until(typing, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'insert'));
+    await typing.close();
+
     R.test('leaving right after typing still saves it, and the list opens it as typed', async () => {});
     tk = await openTrack(TRACK(), { body: {} });
     await tk.fill('tr[data-row="b"] [aria-label="Action Item"]', 'last word'); await tk.dispatchEvent('tr[data-row="b"] [aria-label="Action Item"]', 'change');
