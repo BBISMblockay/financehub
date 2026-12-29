@@ -724,7 +724,7 @@
     // Blank means not on file; 0 means declined or no employer cost.
     const sum=test=>{
       const found=all.lines.filter(l=>test(l.benefit.toLowerCase()));
-      return found.length || !all.missing.some(name=>test(name.toLowerCase()))?found.reduce((s,l)=>s+l.cents,0)/100:'';
+      return found.length || !all.missing.some(name=>name!==MATCH && test(name.toLowerCase()))?found.reduce((s,l)=>s+l.cents,0)/100:'';
     };
     return [medical?.plan||(medical?'Declined':''),medical?.tier||'',...known.map(k=>sum(b=>b===k)),sum(b=>!known.includes(b)),
       all.match===null?'':all.match/100,all.benefits/100,all.total/100,all.missing.join(', ')];

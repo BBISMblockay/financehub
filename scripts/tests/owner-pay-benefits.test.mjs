@@ -108,7 +108,7 @@ page.use({benefits_import:{plan_year:2027,covered:['Medical','Dental']},people:[
 assert.equal(page.totalComp(p,100000).match,300000,'the saved match sets the total');
 const matchOf=(percent,person=p)=>{page.use({benefits_import:{plan_year:2027,covered:['Medical','Dental']},people:[p],letter:{version:1,match_percent:percent}});return page.totalComp(person,100000);};
 assert.deepEqual(matchOf(null).missing,['401(k) match'],'a blank maximum is unknown');assert.equal(page.benefitLines(dated).length,2);
-assert.deepEqual([page.benefitCells(p)[6],page.benefitCells(p)[9]],['','401(k) match']);
+assert.deepEqual(page.benefitCells(p).slice(5),[0,'',3066,113066,'401(k) match'],'an unstated match leaves the other-benefits cost alone');
 assert.deepEqual([matchOf(0).missing,matchOf(0).match],[[],0]);assert.deepEqual(matchOf(null,{...p,support:note('Not eligible')}).missing,[]);
 const seen={letter:{version:2},benefits_import:{id:5}};
 assert.equal(page.sameLetterContext(seen,structuredClone(seen)),true);assert.equal(page.sameLetterContext({},{letter:null,benefits_import:null}),true);
