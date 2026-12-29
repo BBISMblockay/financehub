@@ -12,4 +12,10 @@ Found by Blake on the live tracker the same night, fixed here:
 - A row SILO read with nothing in it to fill said "Filled on 0 of 1 row". It says "1 row read, nothing to fill in", apart from a row that could not be read.
 - With a row open beside a wide table, long addresses ran over the next column. Columns keep their room and the table scrolls. The email's preview is not repeated over its full text.
 
+Found by an independent review of 6003b75, fixed here:
+- "Remove the N you have not typed in" judged typing when the change arrived, so a row typed in after that went with the rest. It is read at the press.
+- "Write a status update…" with a tracker open was taken as a change to it. It asks which is meant.
+- A change typed while one tracker was opening was lost if another was opened first. It goes back in the line.
+- A line written for literal dates was dropped once those dates were made live, long lines were cut at 600 characters, and one page of a longer list could offer to remove rows on the next page.
+
 Files: `v2/silo-builds.mjs`, `v2/silo-build-core.mjs` and its `_shared` copy, `v2/today-canvas.js`, `v2/today-canvas.css`, `silo-chat/build-lib.mjs`, `_shared/silo-build-fill.mjs`, `silo-build-run/handler.mjs`, `silo-action-run/handler.mjs`. Three functions deploy on merge.

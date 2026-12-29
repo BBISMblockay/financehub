@@ -9,7 +9,7 @@
 // over from the build being revised keeps the statement that build already
 // holds.
 import {
-  BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, cleanWords, LINES, LINE_MAX, detailText, newRow, rowsFromSource, findRows, appResultRows, pick,
+  BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, ROWS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, cleanWords, LINES, LINE_MAX, detailText, newRow, rowsFromSource, findRows, appResultRows, pick,
 } from '../_shared/silo-build-core.mjs';
 import { checkCalculation, calculationSchema, ARTIFACT_KINDS } from './canvas-tracker-lib.mjs';
 import { isDiagnosticSql } from './canvas-tiles-lib.mjs';
@@ -19,6 +19,9 @@ const text = (v, n) => typeof v === 'string' ? Array.from(v.trim()).slice(0, n).
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const FORMATS = ['money', 'number', 'percent', 'ratio'];
 const CHART = new Set(['kpi', 'line', 'bars', 'table']);
+/** Whether an app's answer says there is more than it sent. */
+const morePages = (v, depth = 0) => !!v && typeof v === 'object' && !Array.isArray(v) && depth < 3
+  && Object.entries(v).some(([k, x]) => /^(?:next_?page(?:_?token|_?cursor)?|next_?cursor|has_?(?:more|next_?page))$/i.test(k) ? !!x : morePages(x, depth + 1));
 export const BLOCKS_MAX = 10;
 export const NEXT_MAX = 4;
 
@@ -85,7 +88,7 @@ export const BUILD_TOOL = {
         cadence: { type: 'string', enum: ['weekdays', 'daily', 'monday', 'month_first'] },
         at: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
         mode: { type: 'string', enum: ['refresh', 'append'] }, off: { type: 'boolean' } } },
-      instructions: { type: 'object', additionalProperties: false, properties: Object.fromEntries(LINES.map(([k]) => [k, { type: 'string', maxLength: LINE_MAX }])) },
+      instructions: { type: 'object', additionalProperties: false, properties: Object.fromEntries(LINES.map(([k]) => [k, { type: 'string', maxLength: 600 }])) },
       undone: { type: 'array', maxItems: LINES.length, items: { type: 'object', additionalProperties: false, required: ['line', 'why'], properties: { line: { type: 'string', enum: LINES.map(([k]) => k) }, why: { type: 'string', maxLength: 200 } } } },
       next: { type: 'array', maxItems: NEXT_MAX, items: { type: 'object', additionalProperties: false, required: ['label', 'ask'],
         properties: { label: { type: 'string', maxLength: 40 }, ask: { type: 'string', maxLength: 300 } } } },
@@ -318,8 +321,9 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
         if (by) b.key = by;
         rows = rowsFromSource(found, { columns, key: by || null, source: s.id });
         // What the read left behind may be offered for removal only where its
-        // answer is one a saved build would take: a wrong path finds none too.
-        try { appResultRows({ structured: s.structured }, rp || null, { columns, key: by || null }, { allowEmpty: true }); read = true; } catch { read = false; }
+        // answer is one a saved build would take, and all of it: a wrong path
+        // finds none too, and a row on the next page is not gone.
+        try { appResultRows({ structured: s.structured }, rp || null, { columns, key: by || null }, { allowEmpty: true }); read = !morePages(s.structured) && found.length <= ROWS_MAX; } catch { read = false; }
         // Where the build already has rows, which of these are new is known only there.
         if (!wasGrid) rows = rows.map((r) => newRow(r, columns, b.detail || null));
       } else if (!s) {

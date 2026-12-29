@@ -197,6 +197,12 @@ const MUTATIONS = {
   opentyped: ['/today-canvas.js', "if (S.opening && S.opening.latest() && window.SiloBuilds.mayChange(q)) {", "if (0) {"],
   // A second change typed while it opens replaces the first.
   typedlost: ['/today-canvas.js', "if (S.opening.q.indexOf(q) < 0) S.opening.q.push(q);", "S.opening.q = [q];"],
+  // Who typed in what is settled when the offer is made.
+  typedsince: ['/silo-builds.mjs', "if (String(ours()) !== String(own)) { draw(); return; }", ""],
+  // Words asked for are taken as a change.
+  writeschange: ['/silo-builds.mjs', "return asked[1] === 'write' ? 'maybe' : 'change';", "return 'change';"],
+  // Opening another tracker loses what was typed for the first.
+  otheropened: ['/today-canvas.js', "if (S.opening && !was) S.opening.back();", ""],
   // An answer nobody could read counts as one that found nothing.
   unreadable: ['/silo-builds.mjs', "raw.rows_read === true && ", ""],
   // What is told to SILO about the open tracker starts a new one.
@@ -1211,6 +1217,38 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq((await edges(tk, 'silo-chat')).length, 0, 'nothing is sent before the tracker is there');
     await until(tk, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat'));
     R.eq((await edges(tk, 'silo-chat')).map((b) => JSON.stringify(b).includes('"id":"b-5"')), [true]);
+    await tk.close();
+
+    R.test('a row typed in after the offer was made is not one you have not typed in', async () => {});
+    const offered = TRACK({ schedule: { cadence: 'daily', at: '07:00', mode: 'append' } }); offered.rows[0].Status = ''; offered.rows[0].Due = '';
+    tk = await openTrack(offered, { body: {} }, LINED({ spec: { kind: 'tracker', sources: [DANA], blocks: TRACK().spec.blocks }, rows: [] }));
+    await askIt(tk, 'change this tracker to read from dana');
+    await tk.waitForSelector('[data-change-drop="1"]');
+    const bare = offered.rows[0]._key;
+    await tk.fill(`tr[data-row="${bare}"] [aria-label="Action Item"]`, 'call them back');
+    await tk.click('[data-change-drop="1"]');
+    R.eq([await tk.locator('[data-build-grid] tbody tr').count(), await tk.inputValue(`tr[data-row="${bare}"] [aria-label="Action Item"]`), await text(tk, '[data-change-unmatched]'), await tk.locator('[data-change-drop="1"]').count()],
+      [3, 'call them back', '3 rows not in what it reads now, 3 with your typing', 0]);
+    await tk.click('[data-change-drop="3"]');
+    R.eq(await tk.locator('[data-build-grid] tbody tr[data-row]').count(), 0, 'all of them, once it says so');
+    await tk.close();
+
+    R.test('"write…" with a tracker open asks which is meant', async () => {});
+    tk = await openTrack(TRACK(), { body: {} }, LINED({}));
+    await askIt(tk, "Write a status update for Monday's meeting");
+    await tk.waitForTimeout(400);
+    R.eq((await edges(tk, 'silo-chat')).filter((b) => b.canvas_build_context).length, 0, 'it is not sent as a change');
+    await tk.close();
+
+    R.test('a change typed for one tracker comes back when another is opened first', async () => {});
+    tk = await openSlow([TRACK()]);
+    await askIt(tk, HAVE);
+    await tk.evaluate((b) => { window.__FIXTURE_TABLES__.silo_builds = [b]; window.__FIXTURE_RPC__.silo_builds_shared = () => []; }, { ...TRACK(), id: 'b-6', title: 'Other tracker' });
+    await tk.getByRole('button', { name: 'Workflows', exact: true }).click(); await tk.getByRole('button', { name: 'Boards', exact: true }).click();
+    await tk.getByRole('button', { name: 'Other tracker', exact: true }).click();
+    await until(tk, () => !!document.querySelector('[data-silo-build="b-6"]'));
+    await tk.waitForTimeout(3200);
+    R.eq([(await edges(tk, 'silo-chat')).length, await tk.inputValue('.tc-cmd input')], [0, HAVE]);
     await tk.close();
 
     R.test('two changes typed while it opens both go, as one; where it does not open both come back', async () => {});

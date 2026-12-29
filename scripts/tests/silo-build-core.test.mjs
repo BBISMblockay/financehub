@@ -173,9 +173,10 @@ test('which typed lines are about the open build', async () => {
   for (const q of ['open sales week', 'how did hoodies do', 'set it to what?']) assert.equal(mayChange(q), false, q);
   const b = made([SUBJ, NOTE, { name: 'Action Item' }], []);
   for (const q of ['Make Status a dropdown: New, Waiting, Done', 'please add a due date column', 'put overdue rows on top', 'add a chart of rows by owner', 'make Status a dropdown in this tracker', 'please add a column to the tracker',
-    'Have SILO fill Action Item from each email, and start Status as New.', 'SILO should write the Action Item', 'start Action Item blank']) assert.equal(changeOf(q, b), 'change', q);
-  for (const q of ['add the description or notes containing the actual email content', 'change this to weekly', 'make a tracker of open POs', 'show me a table of late shipments', 'add another tracker for Jenny']) assert.equal(changeOf(q, b), 'maybe', q);
-  for (const q of ['add a task for Jenny to call the factory', 'what is overdue in the tracker?', 'which rows are late', 'create a purchase order', 'have SILO email Jenny', 'write an email about the status']) assert.equal(changeOf(q, b), '', q);
+    'Have SILO fill Action Item from each email, and start Status as New.', 'start Action Item blank']) assert.equal(changeOf(q, b), 'change', q);
+  for (const q of ['add the description or notes containing the actual email content', 'change this to weekly', 'make a tracker of open POs', 'show me a table of late shipments', 'add another tracker for Jenny',
+    'SILO should write the Action Item', 'Write notes for the ops call']) assert.equal(changeOf(q, b), 'maybe', q);
+  for (const q of ['add a task for Jenny to call the factory', 'what is overdue in the tracker?', 'which rows are late', 'create a purchase order', 'have SILO email Jenny', 'write an email about the status', "Write an action item list for Monday's meeting"]) assert.equal(changeOf(q, b), '', q);
 });
 
 // ── Trackers that fill themselves ─────────────────────────────────────────
@@ -334,4 +335,23 @@ test('a fill counts the rows it read and found nothing in, never one it could no
   const cols = [{ name: 'A', type: 'text', fill: 'x' }], due = (k, A = '') => ({ _key: k, A, _due: { n: 0 } });
   const r = C.applyFill([due('a'), due('b'), due('c'), due('d', 'typed'), due('e')], cols, { a: { cells: { A: 'Pay' } }, b: { cells: {} }, c: { n: 1, why: 'gone' }, d: { cells: {} } });
   assert.deepEqual([r.filled, r.empty], [1, 1]);
+});
+
+test('a line with every column\'s own instruction is kept whole', () => {
+  const columns = Array.from({ length: 24 }, (_, i) => ({ name: 'Column number ' + i, type: 'text', fill: 'x'.repeat(300) }));
+  const b = { spec: { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 't' }], blocks: [{ type: 'grid', source: 'C1', columns }] } };
+  const line = C.linesOf(b).find((l) => l.key === 'writes').text;
+  assert.ok(line.length > 7000);
+  assert.equal(C.cleanWords({ writes: line }).writes.t, line);
+});
+
+test('dates made live leave a line about that read as it was written', async () => {
+  const { liveDates, normalise } = await import('../../v2/silo-builds.mjs');
+  globalThis.SiloReportDateFreeze = { forAutoSave: () => ({ plan: { queries: ['q'], parameters: [] } }) };
+  globalThis.SiloReportParams = { substitute: () => ({ sql: 'select live' }) };
+  try {
+    const b = liveDates(normalise({ title: 'S', spec: { words: { reads: 'Daily sales this month.' }, sources: [{ id: 'R1', kind: 'sql', sql: "select 1 where d > '2026-12-01'" }], blocks: [{ type: 'line', title: 'Sales', source: 'R1' }] } }), 'sales this month');
+    assert.equal(b.spec.sources[0].sql, 'select live');
+    assert.equal(C.linesOf(b).find((l) => l.key === 'reads').text, 'Daily sales this month.');
+  } finally { delete globalThis.SiloReportDateFreeze; delete globalThis.SiloReportParams; }
 });

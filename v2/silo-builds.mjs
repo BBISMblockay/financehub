@@ -15,7 +15,7 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=4';
+import * as C from './silo-build-core.mjs?v=5';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
 const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
@@ -208,6 +208,8 @@ export function fromAnswer(title, sql, kind) {
 export function liveDates(build, question) {
   const F = global().SiloReportDateFreeze, P = global().SiloReportParams;
   if (!build || !F || !P || !F.forAutoSave || !P.substitute) return build;
+  // A line that spoke of this read still does: the dates are the same question.
+  const said = C.linesOf(build).filter((l) => l.own && l.key !== 'purpose').map((l) => l.key);
   for (const s of build.spec.sources) {
     if (s.kind !== 'sql') continue;
     try {
@@ -217,7 +219,8 @@ export function liveDates(build, question) {
       if (out && typeof out.sql === 'string' && !out.error) s.sql = out.sql;
     } catch { /* stays as written */ }
   }
-  return build;
+  for (const k of said) delete build.spec.words[k].of;
+  return C.stampWords(build);
 }
 
 const typed = (v) => v !== undefined && v !== null && v !== '' && v !== false;
@@ -332,7 +335,7 @@ export function applyRevision(base, result, mode) {
   if (was && now && now.source && [out.schedule, base.schedule].some((s) => s && s.mode === 'append') && readOf(base, was) !== readOf(result, (result.spec.blocks || []).find((b) => b.type === 'grid')) && result.read_rows) {
     const found = new Set((result.rows || []).map((r) => String(r._key)));
     const over = (out.rows || []).filter((r) => !r._manual && !found.has(String(r._key)));
-    if (over.length) out.did.unmatched = { rows: over.map((r) => String(r._key)), typed: over.filter((r) => typedIn(r, now.columns)).map((r) => String(r._key)) };
+    if (over.length) out.did.unmatched = { rows: over.map((r) => String(r._key)) };
   }
   return out;
 }
@@ -424,9 +427,10 @@ export function changeOf(q, build) {
   const said = plainly(q);
   if (/\?$/.test(said)) return '';
   // Filling in, or starting, one of its columns by name is about nothing else.
+  // "Write a status update" may well be words the person wants.
   const cols = ((build.spec.blocks.find((x) => x.type === 'grid') || {}).columns || []).map((c) => c.name.toLowerCase().replace(/\s+/g, ' '));
   const asked = /^(?:(?:please|can you|could you|now|also|and|then) )*(?:(fill|write)(?: in| out| up)?|start) (?:the |every |each |a )?(.*)$/.exec(said);
-  if (asked && cols.some((n) => asked[2].startsWith(n) && (asked[1] ? !/^[\p{L}\p{N}]/u.test(asked[2].slice(n.length)) : /^ (?:as|with|at|on|blank|empty)\b/.test(asked[2].slice(n.length))))) return 'change';
+  if (asked && cols.some((n) => asked[2].startsWith(n) && (asked[1] ? !/^[\p{L}\p{N}]/u.test(asked[2].slice(n.length)) : /^ (?:as|with|at|on|blank|empty)\b/.test(asked[2].slice(n.length))))) return asked[1] === 'write' ? 'maybe' : 'change';
   if (!CHANGE.test(said)) return '';
   if (SHAPE.test(said)) return ANOTHER.test(said) ? 'maybe' : 'change';
   const g = build.spec.blocks.find((x) => x.type === 'grid');
@@ -1213,7 +1217,10 @@ export function mount(host, build, o) {
       if (d.rows) say1(d.rows, null, 'data-change-rows');
       (d.undone || []).forEach((t) => say1(t, 'sb-bad', 'data-change-undone'));
       if (d.unmatched) {
-        const { rows, typed: own } = d.unmatched, away = (keys) => () => { const gone = new Set(keys); st.build.rows = st.build.rows.filter((r) => !gone.has(String(r._key))); d.unmatched = null; d.rows = ''; st.dirty = true; st.seq++; draw(); };
+        // Who typed in which is read now, and again at the press: a row can be
+        // typed in while the offer stands. Then the offer is made again.
+        const rows = d.unmatched.rows, ours = () => (st.build.rows || []).filter((r) => rows.includes(String(r._key)) && typedIn(r, g.columns)).map((r) => String(r._key)), own = ours();
+        const away = (keys) => () => { if (String(ours()) !== String(own)) { draw(); return; } const gone = new Set(keys); st.build.rows = st.build.rows.filter((r) => !gone.has(String(r._key))); d.unmatched = null; d.rows = ''; st.dirty = true; st.seq++; draw(); };
         say1(rowsSaid(rows.length) + ' not in what it reads now' + (own.length ? ', ' + own.length + ' with your typing' : ''), null, 'data-change-unmatched');
         const bare = rows.filter((k) => !own.includes(k));
         const drop = (label, keys) => { const x = btn(label, 'bcn-btn--ghost', away(keys)); x.setAttribute('data-change-drop', String(keys.length)); box.appendChild(x); };

@@ -456,7 +456,9 @@ export function scheduleLabel(s) {
  * one thing while the build does another. The purpose describes no part: it is
  * what the build is for, and SILO reads it whenever it fills or changes it. */
 export const LINES = [['purpose', 'Purpose'], ['reads', 'Reads'], ['shows', 'Shows'], ['writes', 'SILO writes'], ['order', 'Order'], ['runs', 'Runs']];
-export const LINE_MAX = 600;
+// Room for every filled column's own instruction in one line, so what is
+// drawn, edited and sent is never cut.
+export const LINE_MAX = 8400;
 const inOrder = (v) => Array.isArray(v) ? v.map(inOrder) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, inOrder(v[k])])) : v;
 const list = (a) => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1];
 const upper = (t) => t ? t[0].toUpperCase() + t.slice(1) : '';

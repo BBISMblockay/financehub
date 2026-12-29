@@ -3267,18 +3267,23 @@
     var here = unsavedBuilds().filter(function (s) { return s.buildCtl.build.id === id; })[0];
     if (here) return resumeBuild(here);
     var was = S.opening && S.opening.id === id && S.opening.latest() ? S.opening : null;
+    // Another is opened first: what was typed for that one goes back unsent.
+    if (S.opening && !was) S.opening.back();
     var latest = isLatest(), opening = S.opening = { id: id, latest: latest, q: was ? was.q : [] };
+    opening.said = function () { return opening.q.map(function (x, i) { return i < opening.q.length - 1 && !/[.!?]$/.test(x) ? x + '.' : x; }).join(' '); };
+    opening.back = function () {
+      if (!opening.q.length) return;
+      var said = opening.said(), line = S.root.querySelector('.tc-cmd input');
+      if (line && !line.value) line.value = said;
+      status('That build did not open, so this was not sent: “' + clip(said, 60) + '”', 'warn', 6000);
+    };
     // What was typed meanwhile is about the build being opened: it goes to it
     // as one change once it is there, and back to the line if it does not come.
     var typed = function (there) {
       if (S.opening !== opening) return;
       S.opening = null;
-      if (!opening.q.length) return;
-      var said = opening.q.map(function (x, i) { return i < opening.q.length - 1 && !/[.!?]$/.test(x) ? x + '.' : x; }).join(' ');
-      if (there) { submitCanvasQuestion(said); return; }
-      var line = S.root.querySelector('.tc-cmd input');
-      if (line && !line.value) line.value = said;
-      status('That build did not open, so this was not sent: “' + clip(said, 60) + '”', 'warn', 6000);
+      if (!there) opening.back();
+      else if (opening.q.length) submitCanvasQuestion(opening.said());
     };
     void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).catch(function () { return null; }).then(function (m) {
       if (!latest() || !m) { if (latest()) status('That build could not be opened.', 'error'); typed(false); return; }

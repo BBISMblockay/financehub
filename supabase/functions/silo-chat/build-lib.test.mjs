@@ -222,5 +222,8 @@ test('only a read that answered as expected says so: an empty list does, a missi
   assert.deepEqual(of({}, null), [0, true], 'Gmail says no matches with {}');
   assert.deepEqual(of({ messages: [{ id: 'm1', subject: 'x' }] }, 'threads'), [0, false]);
   assert.deepEqual(of({ error: 'try later' }, null), [0, false]);
+  assert.deepEqual(of({ ...gmail.structured, nextPageToken: 'p2' }, 'threads'), [2, false], 'one page of several is not all of it');
+  assert.deepEqual(of({ threads: gmail.structured.threads, page_info: { has_next_page: true } }, 'threads'), [2, false]);
+  assert.deepEqual(of({ ...gmail.structured, nextPageToken: '' }, 'threads'), [2, true]);
   assert.deepEqual(of({ threads: [{ id: 't1', title: 'x' }] }, 'threads'), [1, false], 'rows without the fields asked for');
 });
