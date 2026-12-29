@@ -148,10 +148,16 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
   //   HANDLER_MUTATION=foundshared    the found list goes into the workspace block
   //   HANDLER_MUTATION=foundnoconv    a read is kept with no conversation to keep it for
   //   HANDLER_MUTATION=foundtwice     the keep drops ignoreDuplicates
+  //   HANDLER_MUTATION=savingany      any workspace chooses how it is answered
+  //   HANDLER_MUTATION=steadylost     moved instructions never reach the model
+  //   HANDLER_MUTATION=markerlost     the transcript is never cached
   const MUTATIONS = {
     foundanyone: [".eq('user_id', userData.user.id)\n          .order('found_at'", ".order('found_at'"],
     foundshared: ['      connectionsSection,\n', '      connectionsSection: connectionsSection + foundSection,\n'],
     foundnoconv: ["if (conversationId) {\n                try {\n                  const things", "if (true) {\n                try {\n                  const things"],
+    savingany: ['requestSavings(body?.bank_savings, workspaceMeta)', "requestSavings(body?.bank_savings, { scenario_bank: 'allowed' })"],
+    steadylost: ['const steadySection = keepSteady ? [', 'const steadySection = !keepSteady ? ['],
+    markerlost: ["cacheTranscript: savings.has('transcript')", 'cacheTranscript: false'],
     foundtwice: ["{ onConflict: 'user_id,conversation_id,ids_digest', ignoreDuplicates: true }", "{ onConflict: 'user_id,conversation_id,ids_digest' }"],
     //   HANDLER_MUTATION=chipsalways   next-step buttons are returned where they are off
     //   HANDLER_MUTATION=chipsintext   the block is left in the answer the person reads
@@ -3671,6 +3677,43 @@ await test('a bank ask is answered, held and logged on the model it names, only 
   installModel([say('Sales were ...')]);
   const plain = await ask(BASIC, { workspaceMeta: { scenario_bank: 'allowed' } });
   assert(!plain.client.__state.builders.some((b) => b._table === 'entities'), 'an ordinary ask paid for the read');
+});
+
+await test('savings reach a bank ask that names them, and nobody else', async () => {
+  const NAMED = { ...BASIC, bank_savings: ['transcript', 'steady', 'apps', 'index'] };
+  const connected = { connections: PILOT_CONNECTION, siloActionsEnabled: true, workspaceMeta: { scenario_bank: 'allowed' } };
+  const run = async (body, opts) => {
+    const model = installModel([say('ok')]);
+    const { client } = await ask(body, opts);
+    const [req] = model.sent;
+    const marked = JSON.stringify(req.messages).includes('cache_control');
+    return { req, marked, brief: toolNamesOf(model.sent).includes('describe_connected_tools'), context: auditRow(client).diagnostics.context };
+  };
+  const on = await run(NAMED, connected);
+  assert(on.marked, 'the transcript is cached');
+  assert(on.brief, 'connected tools are described on demand');
+  eq(on.context.savings, ['transcript', 'steady', 'apps', 'index'], 'recorded');
+  const markers = JSON.stringify(on.req).split('"cache_control"').length - 1;
+  assert(markers <= 4, `the provider allows four cache markers, sent ${markers}`);
+  // The same request without them: what everyone gets.
+  const plain = await run(BASIC, connected);
+  for (const [what, got] of [['a plain ask', plain], ['another workspace', await run(NAMED, { ...connected, workspaceMeta: { ask_silo_actions: 'on' } })]]) {
+    assert(!got.marked && !got.brief, `${what} got a saving`);
+    assert(!('savings' in got.context), `${what} recorded savings`);
+  }
+  // `steady` moves words, it never drops them.
+  const canvas = await run({ ...BASIC, surface: 'beacon' }, connected);
+  const steady = await run({ ...BASIC, surface: 'beacon', bank_savings: ['steady'] }, connected);
+  const lines = (r) => r.system.map((b) => b.text).join('\n\n').split('\n').filter(Boolean).sort();
+  eq(lines(steady.req), lines(canvas.req), 'the same instructions');
+  assert(steady.req.system[2].text.length < canvas.req.system[2].text.length, 'the per-question block did not shrink');
+});
+
+await test('describe_connected_tools answers how to call one system', async () => {
+  const model = installModel([useTool('describe_connected_tools', { connection: 'Mailbox' }), say('ok')]);
+  await ask({ ...BASIC, bank_savings: ['apps'] }, { connections: PILOT_CONNECTION, siloActionsEnabled: true, workspaceMeta: { scenario_bank: 'allowed' } });
+  const got = JSON.stringify(model.sent[1].messages);
+  assert(got.includes('### Mailbox'), 'the system was not described');
 });
 
 await test('no connected system means no action mode, whatever the question says', async () => {

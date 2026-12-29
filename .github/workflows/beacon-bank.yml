@@ -30,7 +30,15 @@ on:
       model:
         description: Answer on this model for the run (blank = the live one)
         type: choice
-        options: ['', claude-sonnet-5, claude-sonnet-5-6]
+        options: ['', claude-sonnet-5, claude-sonnet-5-6, claude-haiku-5-5]
+        default: ''
+      savings:
+        description: 'transcript,steady,apps,index or none (blank = the live setup)'
+        required: false
+        default: ''
+      replay:
+        description: 'Audit ids of past questions to ask again instead of the scenarios'
+        required: false
         default: ''
       seed:
         description: Write or reset the BANK- records first
@@ -74,6 +82,8 @@ jobs:
           PHRASINGS: ${{ inputs.phrasings }}
           NO_VARIANTS: ${{ inputs.no_variants }}
           MODEL: ${{ inputs.model }}
+          SAVINGS: ${{ inputs.savings }}
+          REPLAY: ${{ inputs.replay }}
           SEED: ${{ inputs.seed }}
           PROVISION: ${{ inputs.provision }}
           EMAIL_DOMAIN: ${{ inputs.email_domain }}
@@ -83,6 +93,8 @@ jobs:
           [ -n "$PHRASINGS" ] && args+=(--phrasings "$PHRASINGS")
           [ "$NO_VARIANTS" = "true" ] && args+=(--no-variants)
           [ -n "$MODEL" ] && args+=(--model "$MODEL")
+          [ -n "$SAVINGS" ] && args+=(--savings "$SAVINGS")
+          [ -n "$REPLAY" ] && args+=(--replay "$REPLAY")
           [ "$SEED" = "true" ] && args+=(--seed)
           # The domain names the bank's users on every run, not only when they are made.
           [ -n "$EMAIL_DOMAIN" ] && args+=(--email-domain "$EMAIL_DOMAIN")

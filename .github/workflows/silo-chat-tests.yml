@@ -277,6 +277,9 @@ jobs:
       - name: Run model request controls
         run: node supabase/functions/silo-chat/model-request.test.mjs
 
+      - name: Ways to send less with each question, off for people until switched on
+        run: node --test supabase/functions/silo-chat/savings-lib.test.mjs
+
       # The model EVALUATION is deliberately NOT run here -- it makes paid
       # Anthropic calls and its results are not deterministic, so it would be a
       # red check for reasons unrelated to the change under review (see
@@ -647,7 +650,7 @@ jobs:
       - name: The handler's found-items guards, removed, must break it
         run: |
           set -u
-          for m in foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld; do
+          for m in foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld savingany steadylost markerlost; do
             if HANDLER_MUTATION="$m" node supabase/functions/silo-chat/handler.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
