@@ -2369,7 +2369,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     let handedOver: { why: string; round: number } | null = null;
     // Every result's rows, for checking the figures in the small model's answer
     // (figures-lib.mjs), and what it was sent back over.
-    const resultsRead: unknown[] = [];
+    const resultsRead: { sql: string; rows: unknown }[] = [];
     const sentBackFor: string[] = [];
     // Turns about one draft: an answer cut off part-way and the instruction to
     // carry on with it, or what was wrong with one that was not sent.
@@ -2752,7 +2752,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // Still the small model's words: no hand-over was to be had.
       if (onQuick) {
         rawText = withoutTakeBack(rawText);
-        rawText += unconfirmedNote(misstated(rawText).figures);
+        const { figures, days } = misstated(rawText);
+        rawText += unconfirmedNote(figures, days);
       }
       if (trackerRequest) rawText = buildResultText(canvasBuild, buildContext, buildLeftOut);
       const { text: stepped, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });
@@ -2963,7 +2964,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         // ever be unsourced.
         const content = renderQueryResult(query, rows, catalogIndex, { resultId, knownDates });
         harvestDates(rows);
-        resultsRead.push(rows);
+        resultsRead.push({ sql: query, rows });
         for (const rel of relationsInStatement(query)) relationsQueried.add(rel);
         queryLog.push({
           result_id: resultId,

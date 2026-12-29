@@ -211,7 +211,9 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     figuresunread: ['if (figures.length || days.length) {', 'if (false) {'],
     figuresloop: ["if (again) why = 'figures';", 'if (false) {}'],
     figuresleft: ['cutOffTurns.add(note);', ''],
-    figuressilent: ['rawText += unconfirmedNote(', 'void ('],
+    figuressilent: ['rawText += unconfirmedNote(figures, days);', ''],
+    //   HANDLER_MUTATION=figuresnoday   ...or a wrong weekday is not
+    figuresnoday: ['unconfirmedNote(figures, days)', 'unconfirmedNote(figures)'],
     quickprefix: [': start.quick\n        ? {', ': false\n        ? {'],
     //   HANDLER_MUTATION=viewseverywhere blocks made from a tracker's rows are offered where they are off
     viewseverywhere: ['viewsOn(workspaceMeta, buildContext)', 'true'],
@@ -4102,6 +4104,16 @@ await test('a figure no result supports goes back once, then to the full model, 
   installModel([LOOKED, say('You sold 3,694 units.'), say('You sold 3,694 units.')]);
   const alone = await askMetered(BASIC, credit, SEVEN);
   assert(alone.json.answer.startsWith('You sold 3,694 units.') && alone.json.answer.includes('**Not confirmed:** 3,694'), alone.json.answer);
+
+  for (const wrong of ['You sold 3694 units.', 'Mon 21 Dec 2025 was quiet.']) {
+    installModel([LOOKED, say(wrong), say(wrong)]);
+    const { json: left } = await askMetered(BASIC, credit, SEVEN);
+    assert(left.answer.startsWith(wrong) && left.answer.includes('**Not confirmed:**'), left.answer);
+  }
+  // ...and when it was made to finish with what it had.
+  installModel([...Array.from({ length: 20 }, () => LOOKED), say('Mon 21 Dec 2025 was quiet.')]);
+  const forced = await askMetered(BASIC, credit, SEVEN);
+  assert(forced.json.answer.includes('21 Dec 2025 was a Sunday, not a Monday'), forced.json.answer);
 
   // An answer that holds is sent as it is, in as many calls as before.
   const right = installModel([LOOKED, say('You sold 2,694 units, 385 a day.')]);

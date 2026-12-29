@@ -14,13 +14,25 @@
 // wrong figure can match some difference by chance. A clean answer has passed
 // this check and nothing more.
 
-/** Columns whose sum means nothing. */
-const NOT_ADDED = /(?:^|_)(?:id|ids|year|month|week|day|dow|hour|quarter|rank|position|rate|pct|percent|percentage|ratio|share|avg|average|mean|median|aov|roas|ctr|cpc|cpa|cpm|price|min|max|number|no|per|margin|running|cumulative|balance|unit_cost|weeks|days|lat|lng|lon)(?:_|$)/i;
+import { denoise } from './evidence-scope.mjs';
+
+/** Columns whose sum means nothing, whatever else the name says. */
+const NOT_ADDED = /(?:^|_)(?:id|ids|year|month|week|day|dow|hour|quarter|rank|position|rate|pct|percent|percentage|ratio|share|avg|average|mean|median|aov|roas|ctr|cpc|cpa|cpm|price|min|max|number|no|per|margin|running|cumulative|cum|ytd|mtd|rolling|prior|previous|balance|unit_cost|weeks|days|unique|distinct)(?:_|$)/;
+/** Amounts that add across any rows that do not repeat each other. */
+const ADDED = /(?:^|_)(?:sales|revenue|units|unit|quantity|qty|pieces|spend|refunds?|returns?|discounts?|tax|taxes|shipping|amounts?|costs?|fees?|cogs|profit|debits?|credits?|clicks|impressions|conversions?|sold|net|gross|paid|due|payable)(?:_|$)/;
+/** One order, signup or visit is counted once a day but again under each product
+ *  or page, so these add down days and nothing else. */
+const ADDED_BY_DAY = /(?:^|_)(?:orders|transactions|leads|registrations|sessions)(?:_|$)/;
+/** A statement that puts a total on every row, stacks sets of rows, adds
+ *  subtotal rows or counts each thing once: its rows may overlap. */
+const MAY_OVERLAP = /\bover\s*(?:\(|\w)|\bunion\b|\brollup\b|\bcube\b|\bgrouping\s+sets\b|\bdistinct\b(?!\s+from\b)/i;
+const A_TOTAL = /^\s*(?:grand |sub-?)?(?:totals?|all|overall|combined)\b/i;
 const NUMERIC = /^-?\d+(?:\.\d+)?$/;
 const num = (v) => (typeof v === 'number' ? (Number.isFinite(v) ? v : null)
   : typeof v === 'string' && NUMERIC.test(v) && !/^-?0\d/.test(v) ? Number(v) : null);
 const isRow = (r) => Boolean(r) && typeof r === 'object' && !Array.isArray(r);
 const sum = (a) => a.reduce((x, y) => x + y, 0);
+const close = (a, b) => Math.abs(a - b) <= 0.011 + Math.abs(b) * 1e-9;
 
 /** @param {any[]} rows @param {(v: unknown) => number | null} read */
 function numericColumns(rows, read) {
@@ -31,18 +43,50 @@ function numericColumns(rows, read) {
     return has.length && has.every((v) => v !== null) ? [{ key, values: values.map((v) => v ?? 0) }] : [];
   });
 }
+const labelsOf = (rows, cols) => [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((k) => !cols.some((c) => c.key === k));
 
-/** The sum of each column that can be added, or null where there is nothing to
- *  add or the rows are only part of the result.
- *  @param {unknown} rows @param {number} cap a result this long was cut off
+/** Which columns may be added down these rows. Yes only where the column is an
+ *  amount AND nothing suggests one row already counts another; in doubt the
+ *  total is left for the query to return.
+ *  @param {any[]} rows @param {{ key: string, values: number[] }[]} cols
+ *  @param {string} sql '' for a table in an earlier answer
+ *  @param {(key: string) => boolean} [money] columns known to be money
+ *  @returns {Set<string>} */
+function additive(rows, cols, sql, money = () => false) {
+  if (rows.length < 2 || MAY_OVERLAP.test(denoise(sql).text)) return new Set();
+  const labels = labelsOf(rows, cols);
+  // A row with no name of its own, or one that calls itself a total.
+  if (labels.some((k) => rows.some((r) => r[k] == null || r[k] === '' || A_TOTAL.test(String(r[k]))))) return new Set();
+  const seen = new Set(rows.map((r) => JSON.stringify(labels.map((k) => r[k]))));
+  if (labels.length && seen.size < rows.length) return new Set();
+  const byDay = labels.length === 1 && rows.every((r) => /^\d{4}-\d{2}-\d{2}/.test(String(r[labels[0]])));
+  return new Set(cols.filter(({ key, values }) => {
+    const name = key.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+    if (NOT_ADDED.test(name) || !(ADDED.test(name) || money(key) || (byDay && ADDED_BY_DAY.test(name)))) return false;
+    // The same figure on every row, or on every row of a group, is that
+    // group's total written out again.
+    if (values[0] !== 0 && values.every((v) => v === values[0])) return false;
+    const total = sum(values);
+    if (rows.length > 2 && values.some((v) => v !== 0 && close(v, total - v))) return false;
+    return !labels.some((k) => {
+      const groups = new Map();
+      rows.forEach((r, i) => groups.set(String(r[k]), [...(groups.get(String(r[k])) ?? []), values[i]]));
+      const repeats = [...groups.values()].filter((g) => g.length > 1);
+      return repeats.some((g) => g[0] !== 0) && repeats.every((g) => g.every((v) => v === g[0]));
+    });
+  }).map((c) => c.key));
+}
+
+/** The sum of each column that can be added, or null where there is none or the
+ *  rows are only part of the result.
+ *  @param {string} sql @param {unknown} rows @param {number} cap a result this long was cut off
  *  @returns {Record<string, number> | null} */
-export function columnTotals(rows, cap = Infinity) {
+export function columnTotals(sql, rows, cap = Infinity) {
   if (!Array.isArray(rows) || rows.length < 2 || rows.length >= cap || !rows.every(isRow)) return null;
-  const out = {};
   // JSON numbers only: text made of digits is a code, not a quantity.
-  for (const { key, values } of numericColumns(rows, (v) => (typeof v === 'number' ? v : null))) {
-    if (!NOT_ADDED.test(key)) out[key] = Math.round(sum(values) * 100) / 100;
-  }
+  const cols = numericColumns(rows, (v) => (typeof v === 'number' ? v : null));
+  const adds = additive(rows, cols, sql);
+  const out = Object.fromEntries(cols.filter((c) => adds.has(c.key)).map((c) => [c.key, Math.round(sum(c.values) * 100) / 100]));
   return Object.keys(out).length ? out : null;
 }
 
@@ -77,9 +121,24 @@ export function wrongWeekdays(text, thisYear) {
   return [...out];
 }
 
-// $1,234.50, 1,234, $12.3k, $1.2M. A bare 1234 may be a year, a PO or a SKU.
+// $1,234.50, 1,234, $12.3k, $1.2M, and a bare 1234 where it counts something.
 const STATED = /(?<![\w.,-])(\$\s?)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?:\s?(k|K|M|million|thousand|B|billion)\b)?(?![\w%]|,\d|\.\d)/g;
 const SCALE = { k: 1e3, thousand: 1e3, m: 1e6, million: 1e6, b: 1e9, billion: 1e9 };
+const COUNTED = '(?:units?|orders?|pieces|items|sales|sold|customers|sessions|visits|visitors|clicks|impressions|conversions|registrations|sign-?ups|leads|refunds|returns|transactions|shipped|received|ordered|on hand|in stock)';
+const COUNTED_NEXT = new RegExp(`^[*\\s]{0,4}(?:\\w+ )?${COUNTED}\\b`, 'i');
+const COUNTED_NEAR = new RegExp(`\\b${COUNTED}\\b`, 'i');
+const A_NAME = /(?:#|\b(?:PO|SKU|order|orders|invoice|bill|id|no|number|ref|style|item))[\s#:.]*$/i;
+/** Whether digits with no comma or sign state a quantity. An id read off a
+ *  result is found there by its digits, so only years and names need leaving out.
+ *  @param {string} prose @param {number} at @param {string} digits */
+function countsSomething(prose, at, digits) {
+  const before = prose.slice(Math.max(0, at - 60), at).split(/[.;!?\n](?=\s|$)/).pop();
+  const after = prose.slice(at + digits.length, at + digits.length + 40).split(/[.;!?\n](?=\s|$)/)[0];
+  if (A_NAME.test(before.replace(/\*/g, ''))) return false;
+  if (/^(?:19|20)\d\d$/.test(digits)) return COUNTED_NEXT.test(after) && !/\b(?:in|since|during|for|of|from|to|by|vs|than|[A-Z][a-z]{2,8}\.?|\d{1,2},?)\s+$/.test(before);
+  const line = prose.slice(prose.lastIndexOf('\n', at) + 1, at);
+  return /^\s*\|/.test(line) || COUNTED_NEAR.test(before) || COUNTED_NEAR.test(after);
+}
 const A_LIMIT = /\b(?:over|under|above|below|(?:more|less|fewer) than|at least|at most|up to|between)\s+(?:about\s+)?$/i;
 
 /** The large figures an answer states, each with how far off a match may be.
@@ -88,7 +147,7 @@ export function statedFigures(text) {
   const prose = String(text || '').replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
   return [...prose.matchAll(STATED)].flatMap((m) => {
     const [said, dollar, whole, part = '', unit] = m;
-    if (!dollar && !unit && !whole.includes(',')) return [];
+    if (!dollar && !unit && !whole.includes(',') && !(whole.length > 3 && countsSomething(prose, m.index, whole))) return [];
     if (A_LIMIT.test(prose.slice(0, m.index))) return [];
     const scale = unit ? SCALE[unit.toLowerCase()] : 1;
     const value = Number(whole.replace(/,/g, '') + part) * scale;
@@ -111,31 +170,40 @@ function tablesIn(text) {
   const tables = []; let now = null;
   for (const line of String(text).split('\n')) {
     if (!/^\s*\|/.test(line)) { now = null; continue; }
-    const cells = line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.replace(/[*$+,\s]/g, ''));
+    const raw = line.trim().replace(/^\||\|$/g, '').split('|');
+    const cells = raw.map((c) => c.replace(/[*$+,]/g, '').trim());
     if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
-    if (!now) { now = []; tables.push(now); continue; }
-    now.push(Object.fromEntries(cells.map((c, i) => [`c${i}`, c])));
+    if (!now) { now = { names: cells.map((c, i) => `${c.replace(/\W+/g, '_') || 'c'}_${i}`), rows: [], money: new Set() }; tables.push(now); continue; }
+    now.rows.push(Object.fromEntries(cells.map((c, i) => [now.names[i] || `c${i}`, c])));
+    raw.forEach((c, i) => { if (/\$/.test(c)) now.money.add(now.names[i] || `c${i}`); });
   }
-  return tables.filter((t) => t.length);
+  return tables.filter((t) => t.rows.length);
 }
 
 /** Every value the answer could fairly have taken from this.
- *  @param {{ results?: unknown[], texts?: string[] }} o results are rows as
- *    returned; texts are whatever else the model was shown, figures and all */
+ *  @param {{ results?: { sql?: string, rows: unknown }[], texts?: string[] }} o results
+ *    are rows as returned and what was asked; texts are whatever else the model was shown, figures and all */
 function knownValues({ results = [], texts = [] }) {
   const known = [];
   const add = (v) => { if (Number.isFinite(v)) known.push(Math.abs(v)); };
   const totals = []; const pools = new Map();
   for (const t of texts) for (const m of String(t).matchAll(/\d[\d,]*(?:\.\d+)?/g)) add(Number(m[0].replace(/,/g, '')));
-  const tables = [...results, ...texts.flatMap(tablesIn)];
-  for (const raw of tables) {
+  const tables = [...results, ...texts.flatMap(tablesIn).map((t) => ({ sql: '', ...t }))];
+  for (const { sql = '', rows: raw, money } of tables) {
     const rows = Array.isArray(raw) ? raw.filter(isRow) : isRow(raw) ? [raw] : [];
     const cols = numericColumns(rows, num);
-    const labels = rows.length > 1 ? [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((k) => !cols.some((c) => c.key === k)) : [];
+    const labels = labelsOf(rows, cols);
+    const adds = additive(rows, cols, sql, (k) => Boolean(money?.has(k)));
     for (const { key, values } of cols) {
       const total = sum(values);
+      values.forEach(add); add(total / rows.length); add(rows.length);
+      const pool = pools.get(key) ?? { adds: true, values: [] };
+      pools.set(key, pool);
+      if (rows.length <= SHORT) pool.values.push(...values);
+      // Sums only of what adds; a difference between two rows is always fair.
+      if (!adds.has(key)) { if (rows.length > 1) pool.adds = false; continue; }
       const headline = [total];
-      values.forEach(add); add(total); add(total / rows.length); add(rows.length);
+      add(total);
       let head = 0;
       for (const v of values) { head += v; add(head); add(total - head); add(total - v); }
       for (const label of labels) {
@@ -144,26 +212,25 @@ function knownValues({ results = [], texts = [] }) {
         if (groups.size < rows.length && groups.size <= SHORT) for (const g of groups.values()) { add(g); headline.push(g); }
       }
       if (rows.length <= SHORT) {
-        headline.push(...values);
         for (let i = 0; i < values.length; i += 1) for (let j = i, s = 0; j < values.length; j += 1) { s += values[j]; add(s); }
       }
       totals.push(total);
-      pools.set(key, [...(pools.get(key) ?? []), ...headline]);
+      pool.values.push(...headline);
     }
     // Net of a refund, a price less its cost: two columns of one row.
     if (rows.length <= 200 && cols.length <= 12) for (let i = 0; i < cols.length; i += 1) for (let j = i + 1; j < cols.length; j += 1) {
-      rows.forEach((_, r) => { add(cols[i].values[r] - cols[j].values[r]); add(cols[i].values[r] + cols[j].values[r]); });
+      rows.forEach((_, r) => { add(cols[i].values[r] - cols[j].values[r]); if (ADDED.test(cols[i].key) && ADDED.test(cols[j].key)) add(cols[i].values[r] + cols[j].values[r]); });
     }
   }
-  for (const list of [totals, ...pools.values()]) {
-    const some = list.slice(0, 120);
-    for (let i = 0; i < some.length; i += 1) for (let j = i + 1; j < some.length; j += 1) { add(some[i] - some[j]); add(some[i] + some[j]); }
+  for (const { adds, values } of [{ adds: true, values: totals }, ...pools.values()]) {
+    const some = values.slice(0, 120);
+    for (let i = 0; i < some.length; i += 1) for (let j = i + 1; j < some.length; j += 1) { add(some[i] - some[j]); if (adds) add(some[i] + some[j]); }
   }
   return known.sort((a, b) => a - b);
 }
 
 /** The large figures an answer states that nothing it was given supports.
- *  @param {string} text @param {{ results?: unknown[], texts?: string[] }} given
+ *  @param {string} text @param {{ results?: { sql?: string, rows: unknown }[], texts?: string[] }} given
  *  @returns {string[]} */
 export function unmatchedFigures(text, given) {
   const stated = statedFigures(text);
@@ -185,6 +252,9 @@ export const redoNote = (figures, days) => `Your answer was not sent. ${[
   ...days.slice(0, 8).map((d) => `${d}.`),
 ].join(' ')} Write the whole answer again. Take each figure from a result or its column_totals, and where a figure needs working out any other way, run a query that returns it. The person has seen nothing yet, so say nothing about this note, a check or an earlier draft.`;
 
-/** The line under an answer that could not be written again. @param {string[]} figures */
-export const unconfirmedNote = (figures) => (figures.length
-  ? `\n\n**Not confirmed:** ${figures.slice(0, 8).join(', ')} could not be matched to the data. Check before using.` : '');
+/** The line under an answer that could not be written again.
+ *  @param {string[]} figures @param {string[]} days */
+export const unconfirmedNote = (figures, days = []) => (figures.length || days.length ? `\n\n**Not confirmed:** ${[
+  ...(figures.length ? [`${figures.slice(0, 8).join(', ')} could not be matched to the data. Check before using.`] : []),
+  ...days.slice(0, 8).map((d) => `${d}.`),
+].join(' ')}` : '');
