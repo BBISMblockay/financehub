@@ -513,7 +513,12 @@ export function laidOver(base, mine, now) {
     }
     if (sameAsk && m._full && !row._full) row._full = m._full;
     // The record a person chose here, over what the row held when it was read.
-    if (!same(m._pick, w._pick)) { if (m._pick) row._pick = m._pick; else delete row._pick; }
+    // The bill and the PO each by itself: another tab may have chosen the other.
+    if (!same(m._pick, w._pick)) {
+      const next = { ...r._pick };
+      for (const t of ['bill', 'po']) if (!same((m._pick || {})[t], (w._pick || {})[t])) { if ((m._pick || {})[t]) next[t] = m._pick[t]; else delete next[t]; }
+      if (Object.keys(next).length) row._pick = next; else delete row._pick;
+    }
     // A wait that ended or began here, unless the row's own changed there too.
     if (sameAsk && !same(m._due, w._due) && same(r._due, w._due)) for (const k of ['_due', '_miss']) { if (k in m) row[k] = m[k]; else delete row[k]; }
     return row;
@@ -832,6 +837,7 @@ function drawSide(row, grid, ctl) {
   return box;
 }
 
+function saysAbout(td, x) { td.replaceChildren(...(x ? [x.words ? el('span', 'bcn-mono', x.words) : el('span', 'bcn-pill', x.possible + ' possible')] : [])); }
 function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
   const grid = build.spec.blocks.find((b) => b.type === 'grid');
   const card = el('section', 'bcn-card sb-grid');
@@ -879,7 +885,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
   const rows = build.rows || [];
   // The bill or PO each email is about; an open row says it beside the table.
   const about = open == null && ctl.about();
-  if (about) { const th = el('th', 'bcn-th-left rl-col', 'Record'); th.style.width = '150px'; hr.appendChild(th); }
+  if (about) { const th = el('th', 'bcn-th-left rl-col', about.failed ? 'Record, not read' : 'Record'); th.style.width = '150px'; hr.appendChild(th); }
   // The last column holds row actions and a manual row's remove: only drawn
   // when a row has one, so an empty or read-only grid has no blank column.
   const actCol = rows.length > 0 && (actions.length > 0 || (canEdit && rows.some((r) => r._manual)));
@@ -920,9 +926,8 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
       tr.appendChild(td);
     });
     if (about) {
-      const td = el('td', 'rl-col'), x = about.get(String(r._key)); td.setAttribute('data-row-about', '');
-      if (x) td.appendChild(x.words ? el('span', 'bcn-mono', x.words) : el('span', 'bcn-pill', x.possible + ' possible'));
-      tr.appendChild(td);
+      const td = el('td', 'rl-col'); td.setAttribute('data-row-about', ''); td.dataset.key = String(r._key);
+      saysAbout(td, about.get(String(r._key))); tr.appendChild(td);
     }
     if (actCol) {
       const td = el('td', 'sb-td-act');
@@ -1161,10 +1166,18 @@ export function mount(host, build, o) {
       const list = (st.build.rows || []).filter((r) => !r._manual).slice(0, 200), sig = JSON.stringify(list.map((r) => [r._key, (r._full || '').length, r._pick]));
       if (st.aboutSig !== sig) {
         st.aboutSig = sig;
-        // Where it cannot be read the table says nothing; the open row does.
-        records.all(list, grid().columns).catch(() => null).then((m) => { if (st.aboutSig !== sig) return; st.about = m; if (m && m.size && st.open == null && !root.contains(document.activeElement)) draw(); });
+        records.all(list, grid().columns).catch(() => Object.assign(new Map(), { failed: true })).then((m) => {
+          if (st.aboutSig !== sig) return;
+          st.about = m;
+          // The column that is there says what was read now, also where that is
+          // nothing or could not be; a new one waits until nobody is typing.
+          const cells = [...root.querySelectorAll('[data-row-about]')], th = root.querySelector('th.rl-col');
+          cells.forEach((td) => saysAbout(td, m.get(td.dataset.key)));
+          if (th) th.textContent = m.failed ? 'Record, not read' : 'Record';
+          else if ((m.size || m.failed) && st.open == null && !root.contains(document.activeElement)) draw();
+        });
       }
-      return st.about && st.about.size ? st.about : null;
+      return st.about && (st.about.size || st.about.failed) ? st.about : null;
     },
     async readRow(key) {
       const k = String(key), g = grid(), src = g && st.build.spec.sources.find((s) => s.id === g.source);
@@ -1361,7 +1374,7 @@ export function mount(host, build, o) {
     st.data = out.data; st.readError = out.gridError; st.reading = false;
     showFigures();
     if (st.build.id && JSON.stringify(st.build.rows || []) !== before) { st.dirty = true; st.seq++; }
-    st.aboutSig = null;
+    st.aboutSig = null; st.about = null;
     const got = readWords(rows, out, st.build);
     st.checked = { at: new Date(), ...got };
     if (got.ok && st.build.id && st.build.created_by === o.userId && reads && reads === whatItReads(st.build)) { try { global().localStorage.setItem(checkedKey(st.build.id), JSON.stringify({ at: st.checked.at.toISOString(), reads })); } catch { /* this device keeps nothing */ } }

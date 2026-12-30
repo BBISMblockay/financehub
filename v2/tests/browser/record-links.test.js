@@ -29,10 +29,25 @@ const MUTATIONS = {
   anynumber: [L, "sure: hits.some((n) => n.led === led.kind || /\\p{L}/u.test(of(n.raw)))", 'sure: true'],
   // A PO's number links a bill.
   ponumber: [L, "numbers.filter((n) => n.led !== 'po'), core, bills", 'numbers, core, bills'],
+  // Only the spellings somebody thought of are asked for, so one of two is missed.
+  fewspellings: [L, "'^(\\\\W|_)*((invoice|inv|bill)(\\\\W|_)*)*'", "'^((invoice|inv)(\\\\W|_)*)*'"],
+  // A credit is money owed.
+  creditowed: [L, 'if (/[-\\u2212\\u2013]$/.test(before)', 'if (false && /[-\\u2212\\u2013]$/.test(before)'],
+  // Closed is taken for paid.
+  closedispaid: [L, "text(b.workflow_status).replace(/_/g, ' ').trim() ||", "(b.completed ? 'paid' : text(b.workflow_status)) ||"],
+  // What SILO linked stays beside the person's correction, there or in the table.
+  bothstay: [L, 'found.linked.filter((x) => !over(x))', 'found.linked.filter((x) => !chosen.some((c) => c.rec.id === x.rec.id))'],
+  // A correction takes the email's other bills away too.
+  alltaken: [L, '(num(c.rec) === num(x.rec) || !', '(true || !'],
+  // The other tab's choice goes with this one's.
+  otherpick: [B, 'const next = { ...r._pick };\n      for', 'const next = {};\n      for'],
+  // The table goes on naming a record that has gone, or could not be read.
+  oldabout: [B, 'cells.forEach((td) => saysAbout(td, m.get(td.dataset.key)));', ''],
+  unreadunsaid: [B, '(m.size || m.failed) && st.open == null', 'm.size && st.open == null'],
   // Part of a company's name is enough.
   partname: [L, "includes(' ' + n + ' ')) return true;\n  if (!said.sender)", "includes(n)) return true;\n  if (!said.sender)"],
   // An amount written inside a longer one is taken for it.
-  partamount: [L, "if (/[\\d.,-]$/.test(text(words).slice(0, m.index)) && !m[1]) continue;", ''],
+  partamount: [L, "if (/[\\d.,-]$/.test(before) && !m[1]) continue;", ''],
   // Earlier replies under the message count as what it says.
   quoted: [L, 'splitMessage(row._full, rowSender(row, columns)).body', 'row._full'],
   // Another company's bills are asked for.
@@ -42,7 +57,7 @@ const MUTATIONS = {
   // A person's choice is lost on the next refresh.
   pickgone: [K, "'_look', '_pick']) if", "'_look']) if"],
   // And on a save that met another session's.
-  pickovertaken: [B, 'if (m._pick) row._pick = m._pick; else delete row._pick;', ''],
+  pickovertaken: [B, 'if (Object.keys(next).length) row._pick = next; else delete row._pick;', ''],
   // The choice goes to SILO with the rows.
   picksent: [B, '_miss, _look, _pick, ...r }) => r)', '_miss, _look, ...r }) => r)'],
   // It is there for every company.
@@ -109,6 +124,14 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
   is(goes(say('Invoice 1042', 'Al <al@gmail.com>', 'From Harbor Millworks'), [bill(1, '1042', 'Harbor Mill', 1)]), [], [id(1)], 'part of a name is another company');
   is(goes(say('Invoice 1042', 'Al <al@gmail.com>', 'All of it'), [bill(1, '1042', 'Gmail', 1)]), [], [id(1)], 'a public mailbox is nobody\'s name');
   is(goes(say('Invoice 1042', 'Al <al@x.example>', 'Total 9918,420.00'), [bill(1, '1042', 'Zed', 918420), bill(2, '1042', 'Zed', 420)]), [], [id(1), id(2)], 'an amount inside a longer one is not it');
+  const owes = (words) => S.saysAmount(50, words);
+  R.eq(['credit -$50.00', 'a credit of $50.00', 'refund: $50.00', '($50.00)', '$50.00 CR', '$50.00-', '-$50.00', '\u2212$50.00'].filter(owes).join('|'), '', 'money the other way is no sign of a bill');
+  R.eq(['Invoice 1042 - $50.00', 'Invoice 1042 \u2013 $50.00', '(total $50.00)', '$50.00 due', 'USD 50.00'].filter((w) => !owes(w)).join('|'), '', 'a dash or a bracket beside it is not');
+  R.eq(['INV-1042', 'INV 1042', 'Bill #1042', 'bill inv.1042', '#1042', 'invoice1042', ' 1042 '].map(S.core).join(), Array(7).fill('1042').join(), 'one number, however it is written');
+  R.eq(S.core('INVERNESS-12'), 'INVERNESS-12', 'and a name that starts like one is not');
+  const at = (rec, by = ['vendor']) => ({ rec, by }), left = (found, own) => { const c = S.chose({ linked: [], possible: [], ...found }, own.map((rec) => ({ rec, own: true }))); return [c.done, c.possible].map((l) => l.map((x) => x.rec.id.slice(-1)).join('')).join('/'); };
+  R.eq(left({ linked: [at(bill(1, '1042', 'A', 1)), at(bill(2, '1043', 'A', 1)), at(PO)] }, [bill(3, 'INV-1042', 'B', 1)]), '329/', 'a correction stands in for the bill of its own number');
+  R.eq(left({ linked: [at(bill(1, '1042', 'A', 1)), at(PO)] }, [bill(5, 'A-77', 'B', 1)]), '59/', 'one the email does not name, for the bill it linked');
   is(goes(S.saidBy(ROWS[0], COLS), [BILLS[1]]), [], [], 'what an earlier reply quoted is not what this one is about');
   is(goes(say('Invoice 5', H, 'due 2026-12-31, 12/31/2026, https://x.example/20418 and $1,042.00'), [bill(1, '2026', 'Harbor Mill Textiles', 1), bill(2, '20418', 'Harbor Mill Textiles', 1), bill(3, '1042', 'Harbor Mill Textiles', 1)]), [], [], 'dates, links and money are no numbers');
   is(goes(one, [], [{ ...PO, factories: { factory_name: 'Other' } }]), [], [id(9)], 'a PO whose supplier is not in it is only possible');
@@ -154,8 +177,9 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
     const sent = await page.evaluate(async () => { const m = await import(document.querySelector('script[src*="silo-builds.mjs"]').src);
       const g = { title: 't', version: 1, spec: { kind: 'tracker', sources: [], blocks: [{ type: 'grid', columns: [{ name: 'Subject', type: 'text' }] }] } }, at = (Subject, _pick) => ({ ...g, rows: [{ _key: 'b', Subject, ...(_pick ? { _pick } : {}) }] });
       const met = (a, b, c) => JSON.stringify((m.laidOver(a, b, c).rows[0] || {})._pick || null);
-      return { mine: met(at('x'), at('x', { bill: '1' }), at('y')), theirs: met(at('x'), at('x'), at('y', { bill: '2' })), gone: met(at('x', { bill: '1' }), at('x'), at('x', { bill: '1' })), ctx: JSON.stringify(m.contextOf({ title: 't', spec: { blocks: [], sources: [] }, rows: [{ _key: 'b', _pick: { bill: 'x' } }] }, 'revise')) }; });
+      return { mine: met(at('x'), at('x', { bill: '1' }), at('y')), theirs: met(at('x'), at('x'), at('y', { bill: '2' })), gone: met(at('x', { bill: '1' }), at('x'), at('x', { bill: '1' })), both: met(at('x'), at('x', { po: '9' }), at('x', { bill: '1' })), half: met(at('x', { bill: '1' }), at('x'), at('x', { bill: '1', po: '9' })), ctx: JSON.stringify(m.contextOf({ title: 't', spec: { blocks: [], sources: [] }, rows: [{ _key: 'b', _pick: { bill: 'x' } }] }, 'revise')) }; });
     R.eq([sent.mine, sent.theirs, sent.gone].join(), '{"bill":"1"},{"bill":"2"},null', 'saved from two places, each keeps what was chosen, or taken back');
+    R.eq([sent.both, sent.half].join(), '{"bill":"1","po":"9"},{"po":"9"}', 'a bill chosen in one tab and a PO in another are both kept');
     R.eq(sent.ctx.includes('_pick'), false, 'it does not go to SILO with a change');
     await openRow(page, 'b'); await page.click('[data-link-unpick]'); await until(page, () => /none chosen/.test(document.querySelector('[data-row-links]').innerText));
     R.has(await side(page), '2 possible bills, none chosen', 'and can be taken back');
@@ -180,6 +204,37 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
     await page.click(`[data-link-pick="${id(5)}"]`); await until(page, () => /Chosen by you/.test(document.querySelector('[data-row-links]').innerText));
     R.has(await side(page), 'Quiet Dye House');
     R.eq(errors.join(), '', 'no page errors');
+
+    R.test('6b. as the records stand', () => {});
+    const about = (p) => p.$$eval('[data-row-about]', (es) => es.map((e) => e.textContent)), said = (p, want) => until(p, (w) => JSON.stringify([...document.querySelectorAll('[data-row-about]')].map((e) => e.textContent)) === w, JSON.stringify(want));
+    const kept = tables(); kept.payment_requests = [bill(1, '20418', 'Harbor Mill Textiles LLC', 18420, { workflow_status: 'rejected', completed: true }), bill(2, '1042', 'Beam Packaging', 2310, { workflow_status: 'in_review' }),
+      bill(3, 'BILL-1042', 'Beam Packaging', 1180, { workflow_status: 'paid', completed: true }), bill(5, 'A-77', 'Quiet Dye House', 50, { workflow_status: 'cancelled', completed: true })];
+    const two = await open(kept); await said(two, ['20418, PO-1187', '2 possible', '']);
+    R.eq((await about(two)).join('|'), '20418, PO-1187|2 possible|', 'one written BILL-1042 is another 1042, in the table');
+    await openRow(two, 'b');
+    R.has(await side(two), '2 possible bills, none chosen', 'and in the row');
+    R.eq(await two.$$eval('[data-link-record] .bcn-pill', (es) => es.map((e) => e.textContent).sort().join()), 'In review,Paid', 'each by its own status');
+    await openRow(two, 'a');
+    R.eq(await two.$$eval('[data-link-record="bill|' + id(1) + '"] .bcn-pill', (es) => es.map((e) => e.textContent).join()), 'Rejected', 'a rejected bill is not a paid one');
+
+    R.test('6c. a correction', () => {});
+    await two.click('[data-link-find]'); await two.fill('.rl-find input', 'quiet'); await two.click('.rl-find button');
+    await until(two, () => document.querySelector('.rl-find + div [data-link-pick]'));
+    await two.click(`[data-link-pick="${id(5)}"]`); await until(two, () => /Chosen by you/.test(document.querySelector('[data-row-links]').innerText));
+    R.eq(await two.$$eval('[data-link-record]', (es) => es.map((e) => e.dataset.linkRecord).join()), `bill|${id(5)},po|${id(9)}`, 'the bill SILO linked is out of the way, the PO is not');
+    await two.click('[data-side-close]'); await said(two, ['A-77, PO-1187', '2 possible', '']);
+    R.eq((await about(two))[0], 'A-77, PO-1187', 'in the table too');
+
+    R.test('6d. the table after a refresh', () => {});
+    const gone = await open(tables()); await said(gone, ['INV-20418, PO-1187', '2 possible', '']);
+    await gone.evaluate(() => { window.__FIXTURE_TABLES__.payment_requests = []; window.__FIXTURE_TABLES__.po_headers = []; });
+    await gone.click('[data-build-run]'); await until(gone, () => ![...document.querySelectorAll('[data-row-about]')].some((e) => e.textContent), null, 5000); await gone.waitForTimeout(500);
+    R.eq((await about(gone)).join(''), '', 'what has gone is not named');
+    const broke = await open(tables()); await said(broke, ['INV-20418, PO-1187', '2 possible', '']);
+    await broke.evaluate(() => { window.__FIXTURE_BROKEN__ = ['payment_requests']; });
+    await broke.click('[data-build-run]'); await until(broke, () => /not read/.test((document.querySelector('th.rl-col') || {}).textContent || ''), null, 5000);
+    R.eq(await broke.$$eval('th.rl-col', (es) => es.map((e) => e.textContent).join()), 'Record, not read', 'a failed read says so');
+    R.eq((await about(broke)).join(''), '', 'and names nothing');
 
     R.test('7. off, and on a phone', () => {});
     const off = await open(tables({ ask_about: 'on' })); await off.waitForTimeout(600);

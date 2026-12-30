@@ -32,7 +32,7 @@ export function saidBy(row, columns) {
 
 const LEAD_BILL = /(?:\b(?:invoices?|inv|bills?)\b[\s.:#-]*(?:\b(?:no|nr|num|number|numbers)\b[\s.:#-]*)?|#\s*)$/i;
 const LEAD_PO = /\b(?:p\.?\s?o\.?|purchase\s+orders?)[\s.:#-]*(?:\b(?:no|nr|num|number|numbers)\b[\s.:#-]*)?$/i;
-const PREFIX = /^(?:INVOICE|INV|BILL)[-_.#]*(?=.*\d)/;
+const PREFIX = /^(?:INVOICE|INV|BILL)(?:[-_.#\s]+|(?=\d))(?=.*\d)/;
 /** The numbers written in it, each whole: { at, raw, led: 'bill' | 'po' | '' }.
  *  Money, dates and links are not numbers of anything. */
 export function numbersIn(words) {
@@ -56,10 +56,14 @@ export function numbersIn(words) {
   return out.sort((a, b) => !!b.led - !!a.led || a.at - b.at).slice(0, NUMBERS_MOST);
 }
 /** A number without what only says what it is, so INV-20418 is 20418. */
-export const core = (n) => upper(n).replace(/^#\s*/, '').replace(PREFIX, '').replace(/^(?:INVOICE|INV|BILL)\s+(?=.*\d)/, '');
+export const core = (n) => { let c = upper(n).replace(/^[#\s]+/, ''); while (PREFIX.test(c)) c = c.replace(PREFIX, ''); return c; };
 const poCore = (n) => upper(n).replace(/^PO[-_#\s]*(?=\d)/, '');
-const spelled = (n) => { const c = core(n), all = [upper(n), text(n), c, '#' + c, 'INV-' + c, 'INV' + c, 'INV ' + c, 'Inv-' + c, 'inv-' + c]; return [...new Set(all)]; };
-const poSpelled = (n) => { const c = poCore(n); return [...new Set([text(n), upper(n), c, 'PO-' + c, 'PO' + c, 'PO ' + c, 'PO#' + c])]; };
+// Every way of writing it that `core` calls the same, asked of the database at
+// once: a number that also sits there as BILL-1042 is never taken for the only
+// one. It may bring back more than that; `settle` compares again.
+const oneOf = (list) => '(' + list.map((c) => c.replace(/[^\p{L}\p{N}]/gu, '\\$&')).join('|') + ')\\W*$';
+const asBill = (cores) => '^(\\W|_)*((invoice|inv|bill)(\\W|_)*)*' + oneOf(cores), asPo = (cores) => '^\\W*(po(\\W|_)*)?' + oneOf(cores);
+const cores = (numbers, not, of) => [...new Set(numbers.filter((n) => n.led !== not).map((n) => of(n.raw)))];
 
 const SUFFIX = new Set(['inc', 'llc', 'ltd', 'co', 'corp', 'corporation', 'company', 'limited', 'the', 'gmbh', 'lp', 'llp', 'plc', 'sa', 'srl', 'bv']);
 const nameOf = (v) => { const w = flat(v).split(' ').filter(Boolean); while (w.length > 1 && SUFFIX.has(w[w.length - 1])) w.pop(); while (w.length > 1 && w[0] === 'the') w.shift(); return w.join(' '); };
@@ -80,7 +84,10 @@ export function saysAmount(amount, words) {
   const c = cents(amount);
   if (!c) return false;
   for (const m of text(words).matchAll(/([$€£]|\b(?:USD|CAD|EUR|GBP)\b)?\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?(?![\d,.]*\d)\s?(USD|CAD|EUR|GBP)?/g)) {
-    if (/[\d.,-]$/.test(text(words).slice(0, m.index)) && !m[1]) continue;
+    const before = text(words).slice(Math.max(0, m.index - 40), m.index), after = text(words).slice(m.index + m[0].length, m.index + m[0].length + 12);
+    if (/[\d.,-]$/.test(before) && !m[1]) continue;
+    // Money the other way, a credit or a refund, is no sign of a bill.
+    if (/[-\u2212\u2013]$/.test(before) || (/\($/.test(before) && /^\s?\)/.test(after)) || /^\s?(?:-(?!\w)|cr\b|credit)/i.test(after) || /\b(?:credit(?:ed)?|refund(?:ed)?)\b[^.;\n]{0,24}$/i.test(before)) continue;
     if ((m[1] || m[3] || m[4]) && cents((m[2] + (m[3] || '')).replace(/,/g, '')) === c) return true;
   }
   return false;
@@ -111,6 +118,15 @@ export function settle(said, numbers, bills, pos, whole = true) {
   return { linked, possible };
 }
 
+/** What a row is about once a person has chosen: theirs stands in for what
+ *  SILO linked by the same number, or, where theirs has no number the email
+ *  says, for all it linked of that kind. */
+export function chose(found, chosen) {
+  const num = (rec) => (typeOf(rec) === 'po' ? poCore(rec.po_name) : core(rec.invoice_number)), types = new Set(chosen.map((x) => typeOf(x.rec)));
+  const over = (x) => chosen.some((c) => typeOf(c.rec) === typeOf(x.rec) && (num(c.rec) === num(x.rec) || ![...found.linked, ...found.possible].some((f) => typeOf(f.rec) === typeOf(c.rec) && num(f.rec) === num(c.rec))));
+  return { done: [...chosen, ...found.linked.filter((x) => !over(x))], possible: found.possible.filter((x) => !types.has(typeOf(x.rec))) };
+}
+
 export const typeOf = (rec) => ('po_name' in rec ? 'po' : 'bill');
 export const keyOf = (rec) => (typeOf(rec) === 'po' ? rec.po_name : rec.id);
 const wordsBy = { vendor: 'vendor', amount: 'amount', supplier: 'supplier' };
@@ -119,6 +135,8 @@ export function reason(x) {
   return by.length ? [n, ...by].join(', ').replace(/, ([^,]*)$/, ' and $1') + ' verified' : n + ' only';
 }
 
+/** How it stands, by its own status: one that is closed may be rejected or cancelled. */
+const billState = (b) => { const w = text(b.workflow_status).replace(/_/g, ' ').trim() || (b.completed ? 'closed' : 'new'); return w[0].toUpperCase() + w.slice(1); };
 const el = (tag, cls, words) => { const n = document.createElement(tag); if (cls) n.className = cls; if (words !== undefined && words !== null) n.textContent = String(words); return n; };
 const btn = (label, cls, on) => { const b = el('button', 'bcn-btn ' + cls, label); b.type = 'button'; b.addEventListener('click', on); return b; };
 const money = (v) => (cents(v) === null || v === null ? '' : Number(v).toLocaleString('en-US', { style: 'currency', currency: 'USD' }));
@@ -132,10 +150,10 @@ export function create(o) {
   const table = (t, cols) => o.db.from(t).select(cols).eq('company_entity_id', o.companyId);
 
   async function find(said) {
-    const numbers = numbersIn(said.words), forBills = numbers.filter((n) => n.led !== 'po'), forPos = numbers.filter((n) => n.led !== 'bill');
+    const numbers = numbersIn(said.words), forBills = cores(numbers, 'po', core), forPos = cores(numbers, 'bill', poCore);
     const [bills, pos] = await Promise.all([
-      forBills.length ? read(table('payment_requests', BILL).in('invoice_number', [...new Set(forBills.flatMap((n) => spelled(n.raw)))]).order('due_date', { ascending: false }).limit(FOUND_MOST)) : [],
-      forPos.length ? read(table('po_headers', PO).in('po_name', [...new Set(forPos.flatMap((n) => poSpelled(n.raw)))]).limit(FOUND_MOST)) : [],
+      forBills.length ? read(table('payment_requests', BILL).filter('invoice_number', 'imatch', asBill(forBills)).order('due_date', { ascending: false }).limit(FOUND_MOST)) : [],
+      forPos.length ? read(table('po_headers', PO).filter('po_name', 'imatch', asPo(forPos)).limit(FOUND_MOST)) : [],
     ]);
     return settle(said, numbers, bills, pos, bills.length < FOUND_MOST && pos.length < FOUND_MOST);
   }
@@ -149,7 +167,7 @@ export function create(o) {
   function line(x, act) {
     const r = x.rec, po = typeOf(r) === 'po', n = el('div', 'rl-rec'); n.setAttribute('data-link-record', typeOf(r) + '|' + r.id);
     const name = el('b', null, po ? r.po_name : r.vendor_name || 'No vendor');
-    n.append(name, el('span', 'bcn-mono', po ? (r.factories || {}).factory_name : r.invoice_number), el('span', 'bcn-pill', po ? r.status : r.completed ? 'Paid' : r.workflow_status || 'New'),
+    n.append(name, el('span', 'bcn-mono', po ? (r.factories || {}).factory_name : r.invoice_number), el('span', 'bcn-pill', po ? r.status : billState(r)),
       el('span', 'rl-facts', [po ? '' : money(r.amount_due), po ? day(r.expected_arrival_date) && 'arrives ' + day(r.expected_arrival_date) : day(r.due_date) && 'due ' + day(r.due_date)].filter(Boolean).join(' · ')), act);
     return n;
   }
@@ -159,8 +177,7 @@ export function create(o) {
     const box = p.box; box.replaceChildren(); marked(p);
     if (p.busy) { box.append(el('p', 'sb-muted', 'Looking for its bill or PO…')); return; }
     if (p.error) { const e = el('p', 'sb-error', 'Its bill or PO could not be read'); box.append(e, btn('Try again', 'bcn-btn--ghost', () => void load(p))); return; }
-    const own = new Set(p.chosen.map((x) => typeOf(x.rec) + x.rec.id)), types = new Set(p.chosen.map((x) => typeOf(x.rec)));
-    const done = [...p.chosen, ...p.found.linked.filter((x) => !own.has(typeOf(x.rec) + x.rec.id))];
+    const { done, possible } = chose(p.found, p.chosen);
     for (const x of done) {
       const holder = el('div', 'rl-open'), name = typeOf(x.rec) === 'po' ? 'PO' : 'bill';
       const open = btn('Open ' + name, 'bcn-btn--primary', async () => {
@@ -177,7 +194,7 @@ export function create(o) {
       box.append(why, line(x, act), holder);
     }
     for (const [t, one, many] of [['bill', 'possible bill', 'possible bills'], ['po', 'possible PO', 'possible POs']]) {
-      const list = types.has(t) ? [] : p.found.possible.filter((x) => typeOf(x.rec) === t);
+      const list = possible.filter((x) => typeOf(x.rec) === t);
       if (!list.length) continue;
       const why = el('p', 'rl-why', list.length + ' ' + (list.length === 1 ? one : many) + ', none chosen'); why.setAttribute('data-link-possible', t); box.append(why);
       choices(p, box, list.slice(0, p.all ? undefined : SHOWN));
@@ -255,17 +272,16 @@ export function create(o) {
      *  Rows are read together, and settled one by one. */
     async all(rows, columns) {
       const out = new Map(), said = rows.map((r) => ({ key: String(r._key), pick: r._pick || {}, said: saidBy(r, columns) })).map((x) => ({ ...x, numbers: numbersIn(x.said.words) }));
-      const wanted = (led, spell) => [...new Set(said.flatMap((x) => x.numbers.filter((n) => n.led !== led).flatMap((n) => spell(n.raw))))];
-      const inLists = async (t, cols, by, values) => {
+      const wanted = (not, of) => cores(said.flatMap((x) => x.numbers), not, of);
+      const inLists = async (t, cols, by, as, values) => {
         const lists = []; for (let i = 0; i < values.length; i += 120) lists.push(values.slice(i, i + 120));
-        const got = await Promise.all(lists.map((l) => read(table(t, cols).in(by, l).limit(500))));
+        const got = await Promise.all(lists.map((l) => read(table(t, cols).filter(by, 'imatch', as(l)).limit(500))));
         return { recs: [...new Map(got.flat().map((r) => [r.id, r])).values()], whole: got.every((g) => g.length < 500) };
       };
-      const [bills, pos, own] = await Promise.all([inLists('payment_requests', BILL, 'invoice_number', wanted('po', spelled)), inLists('po_headers', PO, 'po_name', wanted('bill', poSpelled)),
+      const [bills, pos, own] = await Promise.all([inLists('payment_requests', BILL, 'invoice_number', asBill, wanted('po', core)), inLists('po_headers', PO, 'po_name', asPo, wanted('bill', poCore)),
         chosen(said.flatMap((x) => Object.entries(x.pick).map(([type, id]) => ({ type, id }))))]);
       for (const x of said) {
-        const s = settle(x.said, x.numbers, bills.recs, pos.recs, bills.whole && pos.whole), mine = own.filter((c) => x.pick[typeOf(c.rec)] === c.rec.id), types = new Set(mine.map((c) => typeOf(c.rec)));
-        const done = [...mine, ...s.linked.filter((l) => !mine.some((c) => c.rec.id === l.rec.id))], left = s.possible.filter((c) => !types.has(typeOf(c.rec))).length;
+        const { done, possible } = chose(settle(x.said, x.numbers, bills.recs, pos.recs, bills.whole && pos.whole), own.filter((c) => x.pick[typeOf(c.rec)] === c.rec.id)), left = possible.length;
         if (done.length) out.set(x.key, { words: done.map((c) => c.rec.po_name || c.rec.invoice_number || c.rec.vendor_name).join(', ') });
         else if (left) out.set(x.key, { possible: left });
       }
