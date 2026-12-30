@@ -30,6 +30,18 @@ export function variantKey(variant, product) {
   return title ? { sku: title, standIn: true } : null;
 }
 
+/** Whether this store's no-SKU products are listed and stocked.
+ *
+ *  A store connected before this existed has totals people already rely on, so
+ *  it keeps them until its connection says otherwise (meta.include_no_sku);
+ *  runInventorySnapshot reports what including them would add. */
+export const NO_SKU_INCLUDED_SINCE = '2026-12-29T00:00:00Z';
+export function includesNoSku(connection) {
+  const set = connection?.meta?.include_no_sku;
+  if (typeof set === 'boolean') return set;
+  return Date.parse(connection?.created_at) >= Date.parse(NO_SKU_INCLUDED_SINCE);
+}
+
 export function hashRow(parts) {
   return crypto
     .createHash('sha256')
@@ -2433,6 +2445,9 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
   // keeps each variant's own correct title/type instead of both variants
   // racing to overwrite one SKU-keyed lookup.
   const invItemById = new Map();
+  const withNoSku = includesNoSku(connection);
+  const noSkuTitles = new Set();
+  const noSkuStock = { included: withNoSku, products: 0, units: 0, value: 0 };
 
   for (const v of variants) {
     const p = productById.get(String(v?.product_id)) || {};
@@ -2447,6 +2462,7 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
 
     invItemById.set(String(v.inventory_item_id), {
       sku: key.sku,
+      stand_in: key.standIn,
       // Demand for a no-SKU product is recorded per title, and attaches to
       // every stock row carrying it, so two products sharing a title are one row.
       product_id: !key.standIn && v.product_id != null ? String(v.product_id) : null,
@@ -2541,6 +2557,12 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
       const { sku, product_id: productId, unit_price: unitPrice } = invItem;
       const qty = Number(lvl.available ?? 0);
       const lineRetail = Math.round(qty * unitPrice * 100) / 100;
+      if (invItem.stand_in) {
+        noSkuTitles.add(sku);
+        noSkuStock.units += qty;
+        noSkuStock.value += lineRetail;
+        if (!withNoSku) continue;
+      }
 
       // The grain: the physical location when it is mapped, the fallback tag
       // when it is not (see the comment above the map).
@@ -2590,6 +2612,7 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
     locations_unmapped: locationsUnmapped,
     locations_skipped: locationsSkipped,
     inventory_rows_upserted: upserted,
+    no_sku_stock: { ...noSkuStock, products: noSkuTitles.size, value: Math.round(noSkuStock.value * 100) / 100 },
     snapshot_at: snapshotAt,
   };
 }
@@ -2811,7 +2834,8 @@ export async function runCatalogSync(supabase, connection, { batchId } = {}) {
 
   // Variants that carry a SKU go first, so a real SKU that happens to read like
   // another product's title keeps its own row.
-  const bySkuFirst = [...variants.filter((v) => v?.sku), ...variants.filter((v) => v && !v.sku)];
+  const noSku = includesNoSku(connection) ? variants.filter((v) => v && !v.sku) : [];
+  const bySkuFirst = [...variants.filter((v) => v?.sku), ...noSku];
   for (const v of bySkuFirst) {
     const p = productById.get(String(v.product_id)) || {};
     const key = variantKey(v, p);

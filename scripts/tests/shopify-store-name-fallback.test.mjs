@@ -358,7 +358,7 @@ for (const [label, run] of [['core', runInventorySnapshot], ['edge', edge.runInv
     const supabase = createFakeSupabase();
     const restore = stubShopify(noSkuFixture);
     try {
-      await run(supabase, { ...invConn }, { batchId: 'b7' });
+      const res = await run(supabase, { ...invConn, created_at: '2026-12-30T00:00:00Z' }, { batchId: 'b7' });
       const rows = supabase.calls.upserts.filter((u) => u.table === 'inventory_on_hand').flatMap((u) => u.rows);
       const board = rows.filter((r) => r.variant_sku === 'Complete Snowboard');
       deepEq(board.map((r) => [r.product_title, r.total_available_quantity, r.total_available_inventory_value, r.variant_title, r.variant_barcode]),
@@ -367,7 +367,25 @@ for (const [label, run] of [['core', runInventorySnapshot], ['edge', edge.runInv
       deepEq(rows.filter((r) => r.product_title === 'Steelhead Tee').map((r) => [r.variant_sku, r.total_available_quantity]),
         [['SKU-1', 1]], 'a product with a SKU is untouched');
       deepEq(rows.some((r) => !r.variant_sku), false, 'no row without a name');
+      deepEq(res.no_sku_stock, { included: true, products: 2, units: 16, value: 112 }, 'and the run says what they hold');
     } finally { restore(); }
+  });
+  await test(`${label}: a store connected earlier keeps its totals, and the run says what would be added`, async () => {
+    for (const [over, included] of [
+      [{ created_at: '2026-12-28T23:59:59Z' }, false],
+      [{}, false],
+      [{ created_at: '2026-12-01T00:00:00Z', meta: { include_no_sku: true } }, true],
+      [{ created_at: '2026-12-30T00:00:00Z', meta: { include_no_sku: false } }, false],
+    ]) {
+      const supabase = createFakeSupabase();
+      const restore = stubShopify(noSkuFixture);
+      try {
+        const res = await run(supabase, { ...invConn, ...over }, { batchId: 'b9' });
+        const rows = supabase.calls.upserts.filter((u) => u.table === 'inventory_on_hand').flatMap((u) => u.rows);
+        deepEq(res.no_sku_stock, { included, products: 2, units: 16, value: 112 }, 'measured either way');
+        deepEq(rows.length, included ? 3 : 1, `rows written when ${JSON.stringify(over)}`);
+      } finally { restore(); }
+    }
   });
 }
 
@@ -375,7 +393,7 @@ await test('a product with no SKU is in the catalog once, under its title', asyn
   const supabase = createFakeSupabase();
   const restore = stubShopify(noSkuFixture);
   try {
-    await runCatalogSync(supabase, { ...invConn, scopes_granted: ['read_products'] }, { batchId: 'b8' });
+    await runCatalogSync(supabase, { ...invConn, created_at: '2026-12-30T00:00:00Z', scopes_granted: ['read_products'] }, { batchId: 'b8' });
     const rows = supabase.calls.upserts.filter((u) => u.table === 'products_master').flatMap((u) => u.rows);
     deepEq(rows.map((r) => [r.sku, r.product_title, r.variant_title, r.barcode]).sort(), [
       ['Complete Snowboard', 'Complete Snowboard', null, null],
@@ -384,6 +402,9 @@ await test('a product with no SKU is in the catalog once, under its title', asyn
     ], 'one row each, and a real SKU keeps its own row');
     const map = supabase.calls.upserts.filter((u) => u.table === 'shopify_product_skus').flatMap((u) => u.rows);
     deepEq(map.filter((r) => r.sku === null).length, 6, 'the variant map still says there is no SKU');
+    const older = createFakeSupabase();
+    await runCatalogSync(older, { ...invConn, created_at: '2026-01-01T00:00:00Z', scopes_granted: ['read_products'] }, { batchId: 'b8' });
+    deepEq(older.calls.upserts.filter((u) => u.table === 'products_master').flatMap((u) => u.rows).map((r) => r.sku), ['SKU-1'], 'a store connected earlier keeps its catalog');
   } finally { restore(); }
 });
 

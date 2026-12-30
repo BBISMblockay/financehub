@@ -352,7 +352,10 @@ async function syncInventory(connection, results) {
   try {
     const result = await runInventorySnapshot(supabase, connection, { batchId: BATCH_ID });
     await finishJob(jobId, 'success', result);
-    results.jobs.push(result);
+    // `results` is printed at the end of the run and this repository's logs are
+    // public. A company's units and their value stay in its own sync_jobs row.
+    const { no_sku_stock: _private, ...printable } = result;
+    results.jobs.push(printable);
     record(connection, 'inventory_snapshot', 'success');
     console.log(`[ok] ${connection.shop_domain} inventory_snapshot: ${result.inventory_rows_upserted} rows`);
   } catch (err) {
