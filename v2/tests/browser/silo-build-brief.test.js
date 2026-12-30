@@ -39,7 +39,7 @@ const MUTATIONS = {
   // A catalog that could not be read lets everything through.
   blindok: ['/silo-builds.mjs', 'if (!catalog) { void learn(); return true; }', 'if (!catalog) { void learn(); return false; }'],
   // The open row goes on saying Verified.
-  stalepanel: ['/silo-builds.mjs', 'if (next) old.replaceWith(next);', ''],
+  stalepanel: ['/silo-builds.mjs', 'if (old) sayChecks(old, row, g);', ''],
   // A brief whose rows are all done still reads as true.
   donebrief: ['/silo-builds.mjs', "(state === 'none' ? [] : b.lines || [])", '(b.lines || [])'],
   // The filters leave the brief alone.
@@ -51,7 +51,7 @@ const MUTATIONS = {
   // Everybody sees it.
   taskopen: ['/silo-builds.mjs', 'created_by: o.userId, is_private: true })', 'created_by: o.userId })'],
   // The checks are not asked for.
-  nochecks: ['/silo-builds.mjs', 'const pay = B.checksOf(row, grid.pay, grid.columns);', 'const pay = null;'],
+  nochecks: ['/silo-builds.mjs', 'if (!B.checksOf(row, grid.pay, grid.columns)) return null;', 'return null;'],
   // A tick is not kept by another tab's save.
   lostticks: ['/silo-builds.mjs', 'if (hereT[k]) ticks[k] = hereT[k]; else delete ticks[k];', ''],
 };
@@ -191,6 +191,8 @@ const brief = (page) => page.evaluate(() => window.__FIXTURE_TABLES__.silo_build
     const all = async () => { for (const k of ['bill', 'sender', 'number']) await v.check(`[data-check="${k}"]`); }, cell = (n) => v.locator(`[data-build-grid] tr[data-row="m2"] [aria-label="${n}"]`);
     await v.click('[data-card-row="m2"]'); await v.waitForSelector('[data-row-checks]'); await all(); R.eq(await panel(), ['verified', 'Verified', true, true, true]);
     await cell('Amount').fill('9999'); await cell('Amount').press('Tab'); await v.waitForTimeout(300); R.eq(await panel(), ['open', 'Verify before paying', false, false, false], 'another amount');
+    // Straight from a cell to a box: the press is not lost.
+    await cell('Amount').fill('8888'); const box = await v.locator('[data-check="bill"]').boundingBox(); await v.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { delay: 60 }); await v.waitForTimeout(300); R.eq((await panel()).slice(2), [true, false, false]);
     await all(); R.eq((await panel())[0], 'verified'); await cell('Bank changed').click(); await v.waitForTimeout(300); R.eq(await panel(), ['open', 'Bank details changed. Verify before paying', false, false, false], 'other bank details');
     await cell('Bank changed').click(); await v.waitForTimeout(300); R.eq((await panel())[0], 'open', 'and back again is not checked'); R.eq(v.errors, []); await v.close();
     // Written, then narrowed, then every row finished.

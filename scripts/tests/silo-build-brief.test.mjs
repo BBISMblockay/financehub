@@ -33,7 +33,7 @@ const MUTS = {
   // Ticks from before the bank details changed still count.
   staleticks: ['isTick(held[k]) && held[k].of === of', 'isTick(held[k])'],
   // Only what a source gave is a detail.
-  typedloose: ["(['text', 'number', 'money'].includes(c.type) && !NOTES.test(c.name))", "c.type === 'money'"],
+  typedloose: ["(!['date', 'checkbox'].includes(c.type) && !NOTES.test(c.name) && !STATUS_NAME.test(plain(c.name)))", "c.type === 'money'"],
   // Details that changed and changed back are still checked.
   tickback: [' && t.of === detailsOf(r, grid.pay, grid.columns)', ''],
   // Changed bank details show nothing where the row is of another kind.
@@ -149,6 +149,7 @@ test('a check is about the details it was made on, and one that changed back is 
   let t = { _key: 'x', Vendor: 'Mill', Account: '12', Notes: '', Kind: 'Bill', Amount: 5 }; for (const [k] of B.CHECKS) t = B.ticking(t, p2, k, true, 'u1', 'now', own);
   const okay = (x, cols2 = own) => B.checksOf(x, p2, cols2).verified;
   assert.deepEqual([okay(t), okay({ ...t, Notes: 'Called them' }), okay({ ...t, Vendor: 'Other' }), okay({ ...t, Account: '999' })], [true, true, false, false]);
+  for (const type of ['choice', 'record', 'link', 'person', 'percent']) { const c2 = [...own, { name: 'Payee', type }, { name: 'Status', type: 'choice' }], x = B.CHECKS.reduce((r2, [k]) => B.ticking(r2, p2, k, true, 'u1', 'now', c2), { ...t, Payee: '1', Status: 'New' }); assert.deepEqual([okay(x, c2), okay({ ...x, Status: 'Done' }, c2), okay({ ...x, Payee: '2' }, c2)], [true, true, false], type); }
   assert.equal(okay({ ...t, Tax: '' }, [...own, { name: 'Tax', type: 'money' }]), true, 'a new empty column says nothing');
   const renamed = cols.map((c) => (c.name === 'From' ? { ...c, name: 'Sender' } : c)); assert.equal(B.checksOf({ ...r, Sender: r.From, From: undefined }, pay, renamed).verified, true, 'the same source under another name');
   assert.equal(B.heldChecks([r], g)[0], r, 'and nothing else is touched'); assert.ok(!('_checks' in B.heldChecks([r], { columns: cols })[0]));

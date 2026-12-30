@@ -847,16 +847,24 @@ function columnBar(col, i, ctl) {
 
 /** What a person ticks before a payment, on the details as they are now. */
 function drawChecks(row, grid, ctl) {
-  const pay = B.checksOf(row, grid.pay, grid.columns);
-  if (!pay) return null;
-  const f = el('fieldset', 'sb-pay' + (pay.changed ? ' is-changed' : '')); f.setAttribute('data-row-checks', pay.verified ? 'verified' : 'open');
-  f.appendChild(el('legend', null, pay.verified ? 'Verified' : (pay.changed ? 'Bank details changed. ' : '') + 'Verify before paying'));
+  if (!B.checksOf(row, grid.pay, grid.columns)) return null;
+  const f = el('fieldset'); f.appendChild(el('legend'));
   for (const [k, label] of B.CHECKS) {
-    const l = el('label'), t = el('input'); t.type = 'checkbox'; t.checked = pay.done[k]; t.disabled = !ctl.mine(); t.setAttribute('data-check', k);
+    const l = el('label'), t = el('input'); t.type = 'checkbox'; t.disabled = !ctl.mine(); t.setAttribute('data-check', k);
     t.addEventListener('change', () => ctl.tick(row._key, k, t.checked));
     l.append(t, el('span', null, label)); f.appendChild(l);
   }
+  sayChecks(f, row, grid);
   return f;
+}
+/** The same checks as the row is now. They stay the same boxes, so a press that
+ *  is what ended an edit still lands. */
+function sayChecks(f, row, grid) {
+  const pay = B.checksOf(row, grid.pay, grid.columns);
+  if (!pay) { f.remove(); return; }
+  f.className = 'sb-pay' + (pay.changed ? ' is-changed' : ''); f.setAttribute('data-row-checks', pay.verified ? 'verified' : 'open');
+  f.querySelector('legend').textContent = pay.verified ? 'Verified' : (pay.changed ? 'Bank details changed. ' : '') + 'Verify before paying';
+  for (const t of f.querySelectorAll('[data-check]')) t.checked = pay.done[t.getAttribute('data-check')];
 }
 /** One row in full, beside the grid: what its source gave, then its words with
  *  the signature and earlier replies folded. */
@@ -1261,8 +1269,8 @@ export function mount(host, build, o) {
       const moved = among !== members();
       if (moved && !pick) refilter();
       // The checks beside the table are about what the row says now.
-      const old = g.pay && root.querySelector('[data-row-side="' + CSS.escape(String(row._key)) + '"] [data-row-checks]'), next = old && drawChecks(row, g, ctl);
-      if (next) old.replaceWith(next);
+      const old = g.pay && root.querySelector('[data-row-side="' + CSS.escape(String(row._key)) + '"] [data-row-checks]');
+      if (old) sayChecks(old, row, g);
       typedNow(pick && (moved || (g.pay && [g.pay.changed, g.pay.column].includes(name)) || over !== settled(row, g.columns) || (g.sort && g.sort.column === name)));
       if (pick && !root.contains(document.activeElement)) { const at = root.querySelector('tr[data-row="' + CSS.escape(String(row._key)) + '"] [aria-label="' + CSS.escape(name) + '"]'); if (at) at.focus({ preventScroll: true }); }
     },
