@@ -390,6 +390,10 @@ export function tokenNeedsRefresh(connection, now = Date.now()) {
   return !Number.isFinite(exp) || exp - now < tokenRefreshMargin(connection);
 }
 
+/** Everything that says how a store is signed in to. Read together or not at
+ *  all: a token from one app cannot be renewed with another app's keys. */
+const STORED_AUTHORIZATION = 'auth_method, oauth_app, access_token, token_expires_at, refresh_token, refresh_token_expires_at';
+
 /**
  * The token to use for this connection, minting a fresh one first when it is
  * near expiry. Two kinds qualify:
@@ -425,31 +429,28 @@ export async function ensureShopifyAccessToken(admin, connection, { fetchImpl = 
         `This store's token needs refreshing, but the ${which} app's credentials are not configured on the server `
         + `(${which === 'public' ? 'SHOPIFY_PUBLIC_CLIENT_ID / SHOPIFY_PUBLIC_CLIENT_SECRET' : 'SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET'}).`);
     }
-    const refresh = () => refreshOAuthToken({
-      shop: connection.shop_domain,
-      clientId: creds.clientId,
-      clientSecret: creds.clientSecret,
-      refreshToken: connection.refresh_token,
-      fetchImpl,
-      now,
-    });
     let minted;
     try {
-      minted = await refresh();
+      minted = await refreshOAuthToken({
+        shop: connection.shop_domain,
+        clientId: creds.clientId,
+        clientSecret: creds.clientSecret,
+        refreshToken: connection.refresh_token,
+        fetchImpl,
+        now,
+      });
     } catch (refusal) {
       // A sync reads every store when it starts and can reach this one an hour
-      // later. Opening SILO from the store's admin meanwhile issues a new pair,
-      // and Shopify retires ours at once. The row holds the live one.
+      // later. Connecting the store again meanwhile retires the token we hold
+      // at once, and the row has the live one. Start over from the whole
+      // row, only if it has changed: the store may have come back through
+      // another app, or with a token that never expires.
       if (!(refusal instanceof ShopifyTokenError)) throw refusal;
       const { data: current } = await admin
-        .from('shopify_connections')
-        .select('access_token, token_expires_at, refresh_token, refresh_token_expires_at')
-        .eq('id', connection.id)
-        .maybeSingle();
-      if (!current?.refresh_token || current.refresh_token === connection.refresh_token) throw refusal;
+        .from('shopify_connections').select(STORED_AUTHORIZATION).eq('id', connection.id).maybeSingle();
+      if (!current?.access_token || current.access_token === connection.access_token) throw refusal;
       Object.assign(connection, current);
-      if (!tokenNeedsRefresh(connection, now)) return connection.access_token;
-      minted = await refresh();
+      return ensureShopifyAccessToken(admin, connection, { fetchImpl, now, env });
     }
     const patch = {
       access_token: minted.accessToken,
@@ -480,7 +481,7 @@ export async function ensureShopifyAccessToken(admin, connection, { fetchImpl = 
       // either way, so take theirs rather than overwrite it.
       const { data: fresh, error: readErr } = await admin
         .from('shopify_connections')
-        .select('access_token, token_expires_at, refresh_token, refresh_token_expires_at')
+        .select(STORED_AUTHORIZATION)
         .eq('id', connection.id)
         .maybeSingle();
       if (readErr || !fresh?.access_token) {

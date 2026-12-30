@@ -18,7 +18,7 @@ const brokenStore = (company, name) => ({
   auth_method: 'oauth', oauth_app: 'public', refresh_token: 'r', token_expires_at: '2026-01-01T00:00:00Z',
 });
 
-async function runSync({ stores, demo = [DEMO], failSettings = false, env = {}, now = (store) => store }) {
+async function runSync({ stores, demo = [DEMO], failSettings = false, env = {}, now = (store) => store, failTurn = false }) {
   const seen = [];
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://x');
@@ -36,6 +36,7 @@ async function runSync({ stores, demo = [DEMO], failSettings = false, env = {}, 
     // One store asked for by id is read as it is by then, not as it was listed.
     const id = url.searchParams.get('id')?.replace(/^eq\./, '');
     const isTurn = id && !url.searchParams.has('order');
+    if (isTurn && failTurn) return json(400, { code: '57014', message: 'statement timeout' });
     return json(200, isTurn ? stores.filter((s) => s.id === id).map(now).filter(Boolean) : stores);
   });
   await new Promise((ok) => { server.listen(0, '127.0.0.1', ok); });
@@ -109,4 +110,11 @@ test('a store reconnected since the run listed it is synced as it is now', async
   // Reconnected through the other app: which app's keys it asks for says which row was used.
   const { out } = await runSync({ stores: [brokenStore(REAL, 'shop')], now: (s) => ({ ...s, oauth_app: 'legacy' }) });
   assert.match(out, /the legacy app's credentials are not configured/);
+});
+
+test('a store whose state cannot be checked is not synced, and the run says so', async () => {
+  const { code, out, seen } = await runSync({ stores: [brokenStore(REAL, 'shop')], failTurn: true });
+  assert.equal(code, 1);
+  assert.match(out, /\[error\] shop\.myshopify\.com: could not check that the store is still connected: statement timeout/);
+  assert.ok(!seen.includes('shopify_orders'), 'nothing starts for a store that may have been paused');
 });

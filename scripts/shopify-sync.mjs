@@ -338,12 +338,12 @@ async function loadConnections() {
 
 // The list can be an hour old when a store's turn comes. One removed, paused or
 // reconnected since is synced as it is now: its old tokens stop working the
-// moment it is connected again. Null = nothing to sync any more; a read that
-// failed falls back to the row the run listed.
+// moment it is connected again. Null = nothing to sync any more. A read that
+// failed throws: the store may have been paused, so it is not synced.
 async function currentConnection(listed) {
   const { data, error } = await supabase
     .from('shopify_connections').select('*').eq('id', listed.id).maybeSingle();
-  if (error) return listed;
+  if (error) throw new Error(`could not check that the store is still connected: ${error.message}`);
   return data?.is_active && data.sync_enabled && connectionReadyForSync(data) ? data : null;
 }
 
@@ -872,7 +872,14 @@ async function main() {
 
   for (const listed of connections) {
     console.log(`[shopify-sync] → ${listed.shop_domain}`);
-    const connection = await currentConnection(listed);
+    let connection;
+    try {
+      connection = await currentConnection(listed);
+    } catch (err) {
+      if (storeFailureFailsRun(listed, `${listed.shop_domain}: ${err.message || err}`)) hadError = true;
+      allResults.push({ shop_domain: listed.shop_domain, error: String(err) });
+      continue;
+    }
     if (!connection) {
       console.log(`[skip] ${listed.shop_domain}: no longer connected with sync on`);
       allResults.push({ shop_domain: listed.shop_domain, skipped: 'no_longer_connected' });

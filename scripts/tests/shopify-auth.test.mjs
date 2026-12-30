@@ -387,10 +387,10 @@ await test('a store reopened while a sync held its old token uses the pair the r
     refresh_token: 'ref-old', token_expires_at: new Date(NOW - 60e3).toISOString(),
   });
   // Shopify retires every earlier token of the app when a new one is issued.
-  const sent = [];
+  const sent = [], keys = [];
   const retired = async (_url, init) => {
-    const { refresh_token: used } = Object.fromEntries(new URLSearchParams(init.body));
-    sent.push(used);
+    const { refresh_token: used, client_id: key } = Object.fromEntries(new URLSearchParams(init.body));
+    sent.push(used); keys.push(key);
     if (used === 'ref-old') return new Response(JSON.stringify({ error: 'This request requires an active refresh_token' }), { status: 401 });
     return new Response(JSON.stringify({ access_token: 'renewed', refresh_token: 'ref-next', expires_in: 3600 }));
   };
@@ -402,10 +402,18 @@ await test('a store reopened while a sync held its old token uses the pair the r
   assert.deepEqual(sent.splice(0), ['ref-old']);
   assert.equal(await go(row(2)), 'renewed', 'one about to expire is renewed from the stored pair');
   assert.deepEqual(sent.splice(0), ['ref-old', 'ref-live']);
+  // Reconnected through the other app: its token never expires, or is renewed with ITS keys.
+  assert.equal(await go({ ...row(55), oauth_app: 'legacy', refresh_token: null, token_expires_at: null }), 'reopened');
+  sent.length = 0; keys.length = 0;
+  assert.equal(await go({ ...row(2), oauth_app: 'legacy' }), 'renewed');
+  assert.deepEqual(keys, ['pub-id', L.appCredentials(BOTH_ENV, 'legacy').clientId]);
+  sent.length = 0;
   // Nothing newer stored: the refusal is real, and is not retried.
-  await assert.rejects(go({ ...row(55), refresh_token: 'ref-old' }), /active refresh_token/);
+  await assert.rejects(go({ ...row(55), access_token: 'old', refresh_token: 'ref-old' }), /active refresh_token/);
   await assert.rejects(go(null), /active refresh_token/);
-  assert.deepEqual(sent, ['ref-old', 'ref-old']);
+  // The stored pair is refused too: one more try, never a loop.
+  await assert.rejects(go({ ...row(2), refresh_token: 'ref-old' }), /active refresh_token/);
+  assert.deepEqual(sent, ['ref-old', 'ref-old', 'ref-old', 'ref-old']);
 });
 
 await test('ensureShopifyAccessToken: a refresh with no server credentials names the real problem', async () => {
