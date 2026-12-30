@@ -103,11 +103,11 @@ export async function play({ page, visit, admin, company, userId, view, check, s
   const bell = (await must(other.from('silo_notifications_v').select('kind, title, url, source_id').eq('source_id', task.id), 'read their bell'));
   check('their bell names the sender, once', bell.length === 1 && bell[0].title.includes(inBell(me)) && bell[0].url.includes(`item=${task.id}`), bell);
   const old = await other.rpc('silo_handoff_change', { p_id: task.id, p_action: 'done', p_rev: task.handoff_rev + 1, p_to: null });
-  check('finishing it from an old view is refused', !!old.error, old.error?.message);
+  check('finishing it from an old view is refused, at once', /changed since you opened it/.test(old.error?.message || ''), old.error?.message);
   const done = await other.rpc('silo_handoff_change', { p_id: task.id, p_action: 'done', p_rev: got?.rev, p_to: null });
   check('they finish it', !done.error, done.error?.message);
   const again = await other.rpc('silo_handoff_change', { p_id: task.id, p_action: 'done', p_rev: got?.rev, p_to: null });
-  check('and only once', !!again.error, again.error?.message);
+  check('and only once', /changed since you opened it/.test(again.error?.message || ''), again.error?.message);
 
   // 5. the sender hears, and the bill is as it was
   const heard = (await notices(userId, 'task.done')).filter((n) => n.source_id === task.id);

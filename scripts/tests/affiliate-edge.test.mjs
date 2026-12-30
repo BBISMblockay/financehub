@@ -523,7 +523,7 @@ await test('portal: the platform terms version is recorded, an older one is refu
 await test('portal: changed terms are a 409 the page can act on', async () => {
   const svc = fakeService({ rpc: {
     affiliate_portal_resolve: { data: [resolvedRow()], error: null },
-    affiliate_portal_accept_terms: { data: null, error: { code: '40001', message: 'affiliate_portal_accept_terms: these terms have been updated (version 1 is now 2). Reload and read them again.' } } } });
+    affiliate_portal_accept_terms: { data: null, error: { code: 'PT409', message: 'affiliate_portal_accept_terms: these terms have been updated (version 1 is now 2). Reload and read them again.' } } } });
   const h = createPortalHandler({ service: svc, siteUrl: 'https://app.test', resendKey: '' });
   const res = await h(post({ action: 'accept', token: TOKEN, signed_name: 'Pat', terms_version: 1 }));
   assert.equal(res.status, 409);
