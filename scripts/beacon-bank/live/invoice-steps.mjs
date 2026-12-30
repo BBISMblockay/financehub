@@ -6,7 +6,8 @@
 import { must } from '../run.mjs';
 import { visible as shown } from '../week-run.mjs';
 
-export const who = 'brand';
+// The marketing test user keeps a trial bill of its own, so finance raises this one.
+export const who = 'finance';
 export const makes = ['silo_builds', 'payment_requests'];
 export const raises = true;
 
