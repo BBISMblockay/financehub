@@ -1,4 +1,4 @@
--- 20261230090000: reconnecting a Shopify store clears its order-webhook stamp.
+-- ── Reconnecting a Shopify store clears its order-webhook stamp (20261230090000) ──
 select 'Reconnecting a Shopify store registers its order webhooks again' as check_name,
        case
          when not exists (select 1 from pg_trigger t where t.tgname = 'shopify_connections_forget_webhooks'
