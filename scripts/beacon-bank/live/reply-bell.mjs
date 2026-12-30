@@ -25,7 +25,9 @@ export async function play({ page, visit, admin, company, userId, view, check, s
   const read = async () => (await must(admin.from('silo_builds').select('id, version, rows, last_run_outcome').eq('company_entity_id', company).eq('created_by', userId).eq('title', title(view)), 'read the tracker'))[0];
   const saved = await read(), id = (n) => `${view}-m${n}`;
   const run = async (rows, outcome = 'ok') => {
-    const stored = await must(admin.rpc('silo_build_store_run_v2', { p_build: saved.id, p_version: saved.version, p_rows: rows, p_outcome: outcome, p_note: null, p_added: 0 }), 'store a run');
+    // Each stored run is a new version, and one for an older version is refused.
+    const { version } = await read();
+    const stored = await must(admin.rpc('silo_build_store_run_v2', { p_build: saved.id, p_version: version, p_rows: rows, p_outcome: outcome, p_note: null, p_added: 0 }), 'store a run');
     if (stored !== true) throw new Error('the run was not stored');
     return must(admin.from('silo_notifications').select('id, title, detail, target_user_id').eq('company_entity_id', company).eq('kind', 'tracker.found').eq('source_id', saved.id).order('created_at'), 'read the bell');
   };
