@@ -496,6 +496,12 @@ await test('people are provisioned before the seed, and the seed is given the AP
   log.length = 0;
   await R.prepare(fakeAdmin, { company: 'c', seed: false, emailDomain: 'example.com' }, runs, { roleUser, seed });
   assert.deepEqual(log, ['user:marketing', 'seed:false:null'], 'no seed, no AP lookup');
+  log.length = 0;
+  const asks = S.expand({ only: ['Q2.clear'] });
+  assert.deepEqual((await R.prepare(fakeAdmin, { company: 'c', seed: false, provision: true, emailDomain: 'example.com' }, asks, { roleUser, seed })).values, {});
+  assert.deepEqual(log, ['user:owner'], 'a question that names no record needs no product');
+  await R.prepare(fakeAdmin, { company: 'c', seed: false, provision: true, emailDomain: 'example.com' }, [...asks, ...runs], { roleUser, seed });
+  assert.ok(log.includes('seed:false:null'), 'one that does still reads it');
 });
 await test('a catalog action review counts as that action, not as some other card', () => {
   const m05 = S.SCENARIOS.find((x) => x.id === 'M05').expect;
