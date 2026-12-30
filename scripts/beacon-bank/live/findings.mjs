@@ -13,7 +13,7 @@ const day = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 
 const bill = (n, vendor_name, amount_due) => ({ invoice_number: `WEEK-${n}`, vendor_name, amount_due, due_date: day(6), workflow_status: 'new', completed: false, request_type: 'invoice_vendor_payment' });
 const FIRST = [bill(811, 'WEEK Harbor Mill', 1250.4), bill(812, 'WEEK Slate Print', 86.25)];
 export const ARRIVES = { desktop: bill(813, 'WEEK Northline Freight', 2310.7), phone: bill(814, 'WEEK Quiet Dye House', 640.15) };
-export const build = () => ({ title: TITLE, notify: { when: 'any' }, schedule: { cadence: 'daily', time: '07:00', mode: 'refresh' },
+export const build = () => ({ title: TITLE, notify: { when: 'any' }, schedule: { cadence: 'daily', at: '07:00', mode: 'refresh' },
   spec: { kind: 'tracker', sources: [{ id: 'R1', kind: 'sql', sql: "select id as bill_id, vendor_name, invoice_number, amount_due, due_date from payment_requests where invoice_number like 'WEEK-81%' and completed = false order by invoice_number" }],
     blocks: [{ id: 'bills', type: 'grid', title: 'Open bills', source: 'R1', key: 'bill_id', columns: [{ name: 'Invoice', type: 'text', field: 'invoice_number' }, { name: 'Vendor', type: 'text', field: 'vendor_name' },
       { name: 'Amount', type: 'money', field: 'amount_due' }, { name: 'Due', type: 'date', field: 'due_date' }, { name: 'Bill', type: 'record', field: 'bill_id' }] }] } });
@@ -36,8 +36,10 @@ export async function seed({ admin, company, userId }) {
 export async function play({ page, visit, admin, company, userId, view, check, shot, other, otherId }) {
   const [saved] = await must(admin.from('silo_builds').select('id').eq('company_entity_id', company).eq('created_by', userId).eq('title', TITLE), 'read the tracker');
   const colleague = { id: otherId };
-  const [me] = await must(admin.from('profiles').select('name').eq('id', userId), 'read the name');
-  const [mate] = await must(admin.from('profiles').select('name').eq('id', colleague.id), 'read the colleague\'s name');
+  const [me] = await must(admin.from('profiles').select('name, email').eq('id', userId), 'read the name');
+  const [mate] = await must(admin.from('profiles').select('name, email').eq('id', colleague.id), 'read the colleague\'s name');
+  // Someone with no name yet is their address where they are picked, and never in a notice.
+  const inBell = (p) => String(p.name || '').trim() || 'A teammate';
   const notices = (user, kind) => must(admin.from('silo_notifications').select('id, title, detail, url, source_id, target_user_id, resolved_at').eq('company_entity_id', company).eq('target_user_id', user).eq('kind', kind).order('created_at', { ascending: false }).limit(20), `read ${kind}`);
 
   // 1. the real schedule, due now
@@ -87,7 +89,7 @@ export async function play({ page, visit, admin, company, userId, view, check, s
   await shot('hand-over');
   await send.click();
   await page.waitForFunction(() => /Sent to /.test(document.querySelector('.tc-row-detail')?.innerText || ''), null, { timeout: 20_000 }).catch(() => {});
-  check('the page says who it was sent to', (await page.locator('.tc-row-detail').first().innerText()).includes(`Sent to ${mate.name}`));
+  check('the page says who it was sent to', (await page.locator('.tc-row-detail').first().innerText()).includes(`Sent to ${mate.name || mate.email}`));
   await shot('sent');
   const tasks = await must(admin.from('launch_tasks').select('id, task_title, status, assigned_to_user_id, created_by, record_type, record_key, is_private, handoff_rev').eq('company_entity_id', company).eq('created_by', userId).eq('record_key', arrived.id), 'read the task');
   const task = tasks[0];
@@ -98,7 +100,7 @@ export async function play({ page, visit, admin, company, userId, view, check, s
   const theirs = await must(other.rpc('silo_my_items'), 'read their items'), got = theirs.find((x) => x.id === task.id);
   check('the colleague has it, with who sent it and the bill', got?.side === 'mine' && got.who_id === userId && got.record_key === arrived.id, got);
   const bell = (await must(other.from('silo_notifications_v').select('kind, title, url, source_id').eq('source_id', task.id), 'read their bell'));
-  check('their bell names the sender, once', bell.length === 1 && bell[0].title.includes(me.name) && bell[0].url.includes(`item=${task.id}`), bell);
+  check('their bell names the sender, once', bell.length === 1 && bell[0].title.includes(inBell(me)) && bell[0].url.includes(`item=${task.id}`), bell);
   const old = await other.rpc('silo_handoff_change', { p_id: task.id, p_action: 'done', p_rev: task.handoff_rev + 1, p_to: null });
   check('finishing it from an old view is refused', !!old.error, old.error?.message);
   const done = await other.rpc('silo_handoff_change', { p_id: task.id, p_action: 'done', p_rev: got?.rev, p_to: null });
@@ -108,7 +110,7 @@ export async function play({ page, visit, admin, company, userId, view, check, s
 
   // 5. the sender hears, and the bill is as it was
   const heard = (await notices(userId, 'task.done')).filter((n) => n.source_id === task.id);
-  check('the sender is told it is done, once', heard.length === 1 && heard[0].title.includes(mate.name), heard);
+  check('the sender is told it is done, once', heard.length === 1 && heard[0].title.includes(inBell(mate)), heard);
   await visit(`&item=${task.id}`);
   await page.waitForFunction((id) => /^Done/.test(document.querySelector(`[data-my-items] [data-item="${id}"] .bcn-pill`)?.textContent || ''), task.id, { timeout: 30_000 }).catch(() => {});
   check('My items says who finished it', /^Done/.test(await page.locator(`[data-my-items] [data-item="${task.id}"] .bcn-pill`).first().innerText().catch(() => '')));

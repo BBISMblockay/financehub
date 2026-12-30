@@ -454,6 +454,7 @@ test('a play\'s own calls stay between the two test users and on the test\'s own
   assert.equal(await at({}, 'POST', 'silo_handoff_send', send), false, 'a play that names no calls has none');
   const upsert = (prefer) => V.mayAlso(F, db, 'co', ['u1', 'u2'], 'POST', 'https://x.supabase.co/rest/v1/rpc/silo_handoff_send', JSON.stringify(send), prefer);
   assert.equal(await upsert('return=representation'), true); assert.equal(await upsert('resolution=merge-duplicates'), false, 'a row already there is not a new one');
+  assert.match(F.build().schedule.at, /^([01][0-9]|2[0-3]):[0-5][0-9]$/, 'the table takes no schedule without a time');
   await assert.rejects(V.mayAlso(F, db, 'co', ['u1', 'u2'], 'POST', 'https://x.supabase.co/rest/v1/rpc/silo_handoff_send', '{'));
 });
 

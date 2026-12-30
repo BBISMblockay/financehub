@@ -2390,12 +2390,16 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',finance-database-1,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Steps are written as usual and run four at a time by the last one
+    # (scripts/lib/at-once.sh), each in its own copy of the checkout.
+    defaults: { run: { shell: 'bash scripts/lib/at-once.sh keep {0}' } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
+        shell: bash
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
       - name: Beacon recurring review ownership and one receipt per occurrence
         run: node --test scripts/tests/beacon-recurring-reviews-database.test.mjs
@@ -2686,9 +2690,6 @@ jobs:
       # entitles or bills, a stale one does neither, and both rails bill the
       # same cents. (This is the suite that caught min(uuid), which no mocked
       # test could: the whole mirror write path would have failed at runtime.)
-      - name: Install the embedded Postgres for the App Pricing rail suite
-        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
-
       - name: Each App Pricing guard, removed one at a time, must break it
         run: |
           set -u
@@ -2961,6 +2962,10 @@ jobs:
             out="$(BOARDS_MUTATION=$m node scripts/tests/built-in-dashboards-rebuilt-database.test.mjs 2>&1)" && { echo "mutation $m passed"; exit 1; }
             if grep -q 'could not find its target' <<<"$out"; then echo "mutation $m is stale"; exit 1; fi
           done
+      - name: Every step above has passed
+        if: always()
+        shell: bash
+        run: bash scripts/lib/at-once.sh run 4
 
   finance-database-2:
     name: Finance database regressions (2/4)
@@ -2971,12 +2976,16 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',finance-database-2,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Steps are written as usual and run four at a time by the last one
+    # (scripts/lib/at-once.sh), each in its own copy of the checkout.
+    defaults: { run: { shell: 'bash scripts/lib/at-once.sh keep {0}' } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
+        shell: bash
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
       - name: Resolved product cost cache regressions
         run: |
@@ -3616,7 +3625,10 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
-
+      - name: Every step above has passed
+        if: always()
+        shell: bash
+        run: bash scripts/lib/at-once.sh run 4
 
   finance-database-3:
     name: Finance database regressions (3/4)
@@ -3635,12 +3647,16 @@ jobs:
     # was never the diff. The cap is there to stop a hang, not to race a
     # suite that legitimately takes this long; nothing is skipped to fit it.
     timeout-minutes: 45
+    # Steps are written as usual and run four at a time by the last one
+    # (scripts/lib/at-once.sh), each in its own copy of the checkout.
+    defaults: { run: { shell: 'bash scripts/lib/at-once.sh keep {0}' } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
+        shell: bash
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
       - name: Execute product workflow draft and handoff regressions
         run: node scripts/tests/product-workflow-database.test.mjs
@@ -4287,6 +4303,10 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      - name: Every step above has passed
+        if: always()
+        shell: bash
+        run: bash scripts/lib/at-once.sh run 4
 
   suite-board-database:
     name: Board regressions
@@ -4304,12 +4324,16 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',suite-board-database,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Steps are written as usual and run four at a time by the last one
+    # (scripts/lib/at-once.sh), each in its own copy of the checkout.
+    defaults: { run: { shell: 'bash scripts/lib/at-once.sh keep {0}' } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
+        shell: bash
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
       # The board (20261211090000, 20261211120000, 20261211200000): only a
       # migration can put SQL on a board (no write policy, no write grant, and
@@ -4472,6 +4496,10 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      - name: Every step above has passed
+        if: always()
+        shell: bash
+        run: bash scripts/lib/at-once.sh run 4
 
   suite-today-watch-database:
     name: Today watch regressions
@@ -4482,12 +4510,16 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',suite-today-watch-database,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Steps are written as usual and run four at a time by the last one
+    # (scripts/lib/at-once.sh), each in its own copy of the checkout.
+    defaults: { run: { shell: 'bash scripts/lib/at-once.sh keep {0}' } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
+        shell: bash
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
       # Today, watch or not: only an admin starts or stops a workspace watch,
       # only a watch started on Today can be stopped, and a pause is the
@@ -4651,6 +4683,11 @@ jobs:
             if printf '%s' "$out" | grep -q 'could not find its target'; then echo "::error::mutation $m no longer matches the source"; exit 1; fi
             echo "$m failed the fill suite, as it must"
           done
+      - name: Every step above has passed
+        if: always()
+        shell: bash
+        run: bash scripts/lib/at-once.sh run 4
+
   operation-catalog-database:
     name: Operation catalog regressions
     needs: scope
@@ -4660,12 +4697,16 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',operation-catalog-database,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Steps are written as usual and run four at a time by the last one
+    # (scripts/lib/at-once.sh), each in its own copy of the checkout.
+    defaults: { run: { shell: 'bash scripts/lib/at-once.sh keep {0}' } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
+        shell: bash
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
       # The operation catalog: one row per SILO operation; a declared row or a
       # row owing a safeguard runs nowhere, and money is a person's press.
@@ -4723,6 +4764,10 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      - name: Every step above has passed
+        if: always()
+        shell: bash
+        run: bash scripts/lib/at-once.sh run 4
 
   finance-database-4:
     name: Finance database regressions (4/4)
@@ -4733,12 +4778,16 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.run == 'all' || contains(needs.scope.outputs.run, ',finance-database-4,')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Steps are written as usual and run four at a time by the last one
+    # (scripts/lib/at-once.sh), each in its own copy of the checkout.
+    defaults: { run: { shell: 'bash scripts/lib/at-once.sh keep {0}' } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
+        shell: bash
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
       - name: Execute product-level SKU spread and legacy compatibility regressions
         run: |
@@ -5407,6 +5456,10 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      - name: Every step above has passed
+        if: always()
+        shell: bash
+        run: bash scripts/lib/at-once.sh run 4
 
   reconcile-end-to-end:
     name: Integration reconcile (end to end)

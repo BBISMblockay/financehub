@@ -18,10 +18,27 @@ if [ "${1:-}" = "--one" ]; then
   env_name=$2; limit=$3; suite=$4; name=$5
   log="$GUARD_LOGS/$name.log"
   began=$SECONDS
+  # A browser suite must say WHY it is red: a failed assertion, or a page that
+  # never did what the suite waited for. A browser that did not start, or died,
+  # exits 1 just the same and proves nothing.
+  browser=''; case "$suite" in *v2/tests/browser/*) browser=1;; esac
+  unproven() {
+    [ -n "$browser" ] && [ "$code" = 1 ] || return 1
+    # First, and whatever else the log says: a suite that catches its own errors
+    # reports a dead browser as a failed assertion.
+    grep -qE 'browserType\.|browser\.new(Context|Page)|(page, context or browser|[Tt]arget|[Bb]rowser) (has been )?closed|(Page|Target) crashed|page\.[a-zA-Z]+: net::ERR_|EADDRINUSE|EMFILE|EAGAIN' "$log" && return 0
+    # An error the suite itself threw is its own verdict: the frame under it is
+    # the suite's file, and it is not a Playwright call that gave up.
+    awk '/^ *Error: / { said = !/Error: [a-zA-Z]+\.[a-zA-Z$]+: /; next }
+         said && /^ +at / { if (/v2\/tests\/browser\/[a-z0-9-]+\.test\.js:[0-9]+/) { found = 1; exit } said = 0 }
+         END { exit !found }' "$log" && return 1
+    ! grep -qE ': stopped at the first failure$|AssertionError|(waitFor|click|fill|locator)[A-Za-z.()]*: Timeout [0-9]+ ?ms exceeded|page\.(\$?eval|evaluate)[A-Za-z]*: ' "$log"
+  }
   for attempt in 1 2; do
     env "$env_name=$name" V2_TEST_STOP_AT_FIRST_FAILURE=1 timeout -k 10 "$limit" bash -c "$suite" >"$log" 2>&1
     code=$?
     case "$code" in 4|124|137) [ "$attempt" = 1 ] && { echo "mutation $name hung; one retry"; continue; };; esac
+    [ "$attempt" = 1 ] && unproven && { echo "mutation $name ended without a failed assertion; one retry"; continue; }
     break
   done
   why=''
@@ -41,6 +58,8 @@ if [ "${1:-}" = "--one" ]; then
        # crashed file into its own exit 1 and only says so in the log.
        elif [ "$code" != 1 ] || grep -qE "signal: '?SIG|exitCode: ([02-9]|1[0-9])" "$log"; then
          why="ended abnormally (exit $code) -- a crash is not the guard at work"
+       elif unproven; then
+         why='ended without a failed assertion -- the browser or the suite broke, so the guard is untested'
        fi;;
   esac
   if [ -n "$why" ]; then
