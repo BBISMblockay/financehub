@@ -38,6 +38,8 @@ const MUTATIONS = {
   moneyopens: ['/silo-builds.mjs', "if (refuses(a.skill)) {", 'if (false) {'],
   // A catalog that could not be read lets everything through.
   blindok: ['/silo-builds.mjs', 'if (!catalog) { void learn(); return true; }', 'if (!catalog) { void learn(); return false; }'],
+  // The open row goes on saying Verified.
+  stalepanel: ['/silo-builds.mjs', 'if (next) old.replaceWith(next);', ''],
   // A brief whose rows are all done still reads as true.
   donebrief: ['/silo-builds.mjs', "(state === 'none' ? [] : b.lines || [])", '(b.lines || [])'],
   // The filters leave the brief alone.
@@ -184,6 +186,13 @@ const brief = (page) => page.evaluate(() => window.__FIXTURE_TABLES__.silo_build
     await ar.waitForTimeout(500); await shot(ar, 'brief-8-arranged');
     R.eq(await ar.$$eval('[data-build-brief], [data-build-filters], [data-build-actions]', (l) => l.filter((x) => x.scrollWidth > x.clientWidth + 1).length), 0, 'nothing is cut off at the side'); R.eq(ar.errors, []); await ar.close();
 
+    // Checked, then the row says something else: the open row says so at once.
+    const v = await open(TABLES()), panel = () => v.$eval('[data-row-checks]', (e) => [e.dataset.rowChecks, e.querySelector('legend').textContent, ...[...e.querySelectorAll('input')].map((x) => x.checked)]);
+    const all = async () => { for (const k of ['bill', 'sender', 'number']) await v.check(`[data-check="${k}"]`); }, cell = (n) => v.locator(`[data-build-grid] tr[data-row="m2"] [aria-label="${n}"]`);
+    await v.click('[data-card-row="m2"]'); await v.waitForSelector('[data-row-checks]'); await all(); R.eq(await panel(), ['verified', 'Verified', true, true, true]);
+    await cell('Amount').fill('9999'); await cell('Amount').press('Tab'); await v.waitForTimeout(300); R.eq(await panel(), ['open', 'Verify before paying', false, false, false], 'another amount');
+    await all(); R.eq((await panel())[0], 'verified'); await cell('Bank changed').click(); await v.waitForTimeout(300); R.eq(await panel(), ['open', 'Bank details changed. Verify before paying', false, false, false], 'other bank details');
+    await cell('Bank changed').click(); await v.waitForTimeout(300); R.eq((await panel())[0], 'open', 'and back again is not checked'); R.eq(v.errors, []); await v.close();
     // Written, then narrowed, then every row finished.
     const w = await open(TABLES(BUILD(), { build_briefs: 'on', build_arrange: 'on' }), { delay: 1200, body: { ok: true, lines: [{ t: 'The lease waits.', rows: ['m1'] }, { t: 'A bill is late.', rows: ['m2'] }], stopped: null } });
     await w.evaluate(() => { const f = window.fetch; window.fetch = async (...a) => { const r = await f(...a); if (String(a[1] && a[1].body || '').includes('"mode":"brief"')) await new Promise((k) => setTimeout(k, 900)); return r; }; });

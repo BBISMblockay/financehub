@@ -768,7 +768,7 @@ function cellInput(col, value, onChange, readOnly, over, long = !!col.fill) {
     for (const o of ['', ...has, ...(held ? [held] : [])]) { const op = el('option', null, o || '—'); op.value = o; n.appendChild(op); }
     n.value = held || value || '';
   } else if (col.type === 'checkbox') {
-    n = el('input', 'sb-check'); n.type = 'checkbox'; n.checked = value === true || value === 'true';
+    n = el('input', 'sb-check'); n.type = 'checkbox'; n.checked = value === true || value === 'true'; n.setAttribute('aria-label', col.name);
     n.addEventListener('change', () => onChange(n.checked));
     return n;
   } else if (long && col.type === 'text') {
@@ -845,6 +845,19 @@ function columnBar(col, i, ctl) {
   return box;
 }
 
+/** What a person ticks before a payment, on the details as they are now. */
+function drawChecks(row, grid, ctl) {
+  const pay = B.checksOf(row, grid.pay, grid.columns);
+  if (!pay) return null;
+  const f = el('fieldset', 'sb-pay' + (pay.changed ? ' is-changed' : '')); f.setAttribute('data-row-checks', pay.verified ? 'verified' : 'open');
+  f.appendChild(el('legend', null, pay.verified ? 'Verified' : (pay.changed ? 'Bank details changed. ' : '') + 'Verify before paying'));
+  for (const [k, label] of B.CHECKS) {
+    const l = el('label'), t = el('input'); t.type = 'checkbox'; t.checked = pay.done[k]; t.disabled = !ctl.mine(); t.setAttribute('data-check', k);
+    t.addEventListener('change', () => ctl.tick(row._key, k, t.checked));
+    l.append(t, el('span', null, label)); f.appendChild(l);
+  }
+  return f;
+}
 /** One row in full, beside the grid: what its source gave, then its words with
  *  the signature and earlier replies folded. */
 function drawSide(row, grid, ctl) {
@@ -864,17 +877,7 @@ function drawSide(row, grid, ctl) {
     const d = el('div'); d.append(el('dt', null, c.name)); const dd = el('dd'); dd.appendChild(cellInput(c, row[c.name], null, true, true)); d.appendChild(dd); dl.appendChild(d);
   });
   if (dl.children.length) box.appendChild(dl);
-  const pay = B.checksOf(row, grid.pay, grid.columns);
-  if (pay) {
-    const f = el('fieldset', 'sb-pay' + (pay.changed ? ' is-changed' : '')); f.setAttribute('data-row-checks', pay.verified ? 'verified' : 'open');
-    f.appendChild(el('legend', null, pay.verified ? 'Verified' : (pay.changed ? 'Bank details changed. ' : '') + 'Verify before paying'));
-    for (const [k, label] of B.CHECKS) {
-      const l = el('label'), t = el('input'); t.type = 'checkbox'; t.checked = pay.done[k]; t.disabled = !ctl.mine(); t.setAttribute('data-check', k);
-      t.addEventListener('change', () => ctl.tick(row._key, k, t.checked));
-      l.append(t, el('span', null, label)); f.appendChild(l);
-    }
-    box.appendChild(f);
-  }
+  const checks = drawChecks(row, grid, ctl); if (checks) box.appendChild(checks);
   const read = ctl.reading(row);
   if (cellsOnly) return box;
   if (row._full) {
@@ -1257,7 +1260,10 @@ export function mount(host, build, o) {
       // A pick can move the row; a typed cell is left alone while it is typed in.
       const moved = among !== members();
       if (moved && !pick) refilter();
-      typedNow(pick && (moved || over !== settled(row, g.columns) || (g.sort && g.sort.column === name)));
+      // The checks beside the table are about what the row says now.
+      const old = g.pay && root.querySelector('[data-row-side="' + CSS.escape(String(row._key)) + '"] [data-row-checks]'), next = old && drawChecks(row, g, ctl);
+      if (next) old.replaceWith(next);
+      typedNow(pick && (moved || (g.pay && [g.pay.changed, g.pay.column].includes(name)) || over !== settled(row, g.columns) || (g.sort && g.sort.column === name)));
       if (pick && !root.contains(document.activeElement)) { const at = root.querySelector('tr[data-row="' + CSS.escape(String(row._key)) + '"] [aria-label="' + CSS.escape(name) + '"]'); if (at) at.focus({ preventScroll: true }); }
     },
     fills: () => !!(grid() || {}).source,
@@ -2069,7 +2075,7 @@ export function mount(host, build, o) {
   function draw() {
     clearTimeout(st.refilter);
     // Turned off here or in another tab: what is open under it closes.
-    const off = B.noMoney(st.build.spec); if (off && !st.moneyOff && o.onMoney) o.onMoney(); st.moneyOff = off;
+    const off = B.noMoney(st.build.spec); if (off && !st.moneyOff && o.onMoney) void learn().then(() => { if (B.noMoney(st.build.spec)) o.onMoney(); }); st.moneyOff = off;
     root.textContent = '';
     headEl = el('header', 'sb-head');
     root.appendChild(headEl);

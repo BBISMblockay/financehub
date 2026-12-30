@@ -32,6 +32,8 @@ const MUTS = {
   nobody: ['t.by && t.at)', 'true)'],
   // Ticks from before the bank details changed still count.
   staleticks: ['isTick(held[k]) && held[k].of === of', 'isTick(held[k])'],
+  // Only what a source gave is a detail.
+  typedloose: ["(['text', 'number', 'money'].includes(c.type) && !NOTES.test(c.name))", "c.type === 'money'"],
   // Details that changed and changed back are still checked.
   tickback: [' && t.of === detailsOf(r, grid.pay, grid.columns)', ''],
   // Changed bank details show nothing where the row is of another kind.
@@ -142,6 +144,13 @@ test('a check is about the details it was made on, and one that changed back is 
     const [left] = B.heldChecks([{ ...r, ...over }], g); assert.ok(!('_checks' in left));
     assert.equal(ok({ ...left, Amount: r.Amount, From: r.From, 'Bank changed': false }), false, 'changed back, nobody has checked it again');
   }
+  // A list typed by hand has no source: who is paid, and the account, count there too.
+  const own = [{ name: 'Vendor', type: 'text' }, { name: 'Account', type: 'text' }, { name: 'Notes', type: 'text' }, { name: 'Kind', type: 'choice', options: ['Bill'] }, { name: 'Amount', type: 'money' }], p2 = { column: 'Kind', is: ['Bill'] };
+  let t = { _key: 'x', Vendor: 'Mill', Account: '12', Notes: '', Kind: 'Bill', Amount: 5 }; for (const [k] of B.CHECKS) t = B.ticking(t, p2, k, true, 'u1', 'now', own);
+  const okay = (x, cols2 = own) => B.checksOf(x, p2, cols2).verified;
+  assert.deepEqual([okay(t), okay({ ...t, Notes: 'Called them' }), okay({ ...t, Vendor: 'Other' }), okay({ ...t, Account: '999' })], [true, true, false, false]);
+  assert.equal(okay({ ...t, Tax: '' }, [...own, { name: 'Tax', type: 'money' }]), true, 'a new empty column says nothing');
+  const renamed = cols.map((c) => (c.name === 'From' ? { ...c, name: 'Sender' } : c)); assert.equal(B.checksOf({ ...r, Sender: r.From, From: undefined }, pay, renamed).verified, true, 'the same source under another name');
   assert.equal(B.heldChecks([r], g)[0], r, 'and nothing else is touched'); assert.ok(!('_checks' in B.heldChecks([r], { columns: cols })[0]));
 });
 

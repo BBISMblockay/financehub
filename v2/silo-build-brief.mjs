@@ -145,9 +145,16 @@ export function cleanPay(raw, columns) {
   return { column: c.name, is, ...(changed && changed.type === 'checkbox' ? { changed: changed.name } : {}) };
 }
 const ticked = (v) => v === true || said(v ?? '') === 'true';
-/** The details a tick is about: what the row was read as, its money, whether
- *  its bank details changed. A note or a status is not one. */
-const detailsOf = (row, pay, columns) => briefMark([{ ...row, _key: '' }], (columns || []).filter((c) => c.field || c.type === 'money' || c.name === pay.changed || c.name === pay.column));
+/** The details a tick is about: what the row was read as, its words and numbers
+ *  whoever wrote them, and whether its bank details changed. A status, a date
+ *  somebody set and a column of notes are not. An empty cell says nothing, so a
+ *  column added or renamed over the same source changes nothing. */
+const NOTES = /^(my |our )?(notes?|comments?)$/i;
+const detailsOf = (row, pay, columns) => {
+  const on = (columns || []).filter((c) => c.field || c.name === pay.changed || c.name === pay.column || (['text', 'number', 'money'].includes(c.type) && !NOTES.test(c.name)));
+  const said = Object.fromEntries(on.filter((c) => !blank(row[c.name]) && row[c.name] !== false).map((c) => [c.field ? 'f:' + c.field : 'c:' + c.name, row[c.name]]));
+  return briefMark([{ ...said, _key: '' }], Object.keys(said).map((name) => ({ name })));
+};
 const isTick = (t) => !!(t && typeof t === 'object' && t.by && t.at);
 /** null where a row is not about a payment; else what is ticked. `verified`
  *  only with all three, each ticked by somebody, on the details as they are. */

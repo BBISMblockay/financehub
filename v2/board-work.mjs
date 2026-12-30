@@ -688,6 +688,7 @@ export function createWork(o) {
     back.addEventListener('click', () => paintTried());
     const save = async () => {
       if (!o.isCurrent()) return;
+      if (!ready.every((l) => may(o.types()[l.t.type].date_action))) { shutTried(); retry(); return; }
       go.disabled = back.disabled = true; card.working(true);
       const bad = [], did = []; let saved = 0;
       for (const l of ready) {
@@ -710,6 +711,7 @@ export function createWork(o) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn'; b.textContent = 'Undo';
     b.addEventListener('click', async () => {
       b.disabled = true;
+      if (!lines.every((l) => may(o.types()[l.t.type].date_action))) { o.say('This build has no money actions.', 'neg', 6000); return; }
       const card = reviewCard(document, { kind: 'What if' }), bad = [];
       for (const l of lines) { try { await l.D.save({ ...l.now, [l.D.col]: l.t.to }, l.now[l.D.col]); } catch (e) { bad.push(l.t.name + ': ' + String((e && e.message) || e)); } }
       if (bad.length) card.problem('Not put back: ' + bad.join(' ')); else card.done('Put back');
@@ -1055,7 +1057,7 @@ export function createWork(o) {
   return {
     table, close, command, openIn, team,
     /** What is no longer allowed here is put away: a review left open, a date being tried. */
-    shut() { close(false); if (tried.size) { shutTried(); retry(); } },
+    shut() { close(false); shutTried(); if (bar.isConnected) retry(); },
     /** A step or email on the open record moved on its own card. */
     repaint() {
       const was = open && open.stepsNode;

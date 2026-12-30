@@ -136,6 +136,7 @@ const MUTATIONS = {
   fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
   // "No money actions" stops at the build's own buttons.
   moneyrows: [W, "const may = (a) => !a || !(o.refuses && o.refuses(a));", 'const may = () => true;'],
+  moneyundo: [W, 'if (bar.isConnected) retry(); },', '},'],
   moneydates: [W, "if (!may(o.types()[type].date_action)) {", 'if (false) {'],
   // A build's rows are words only.
   buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look,', 'setStatus: say, onPoint: o.onPoint, look: o.look,'],
@@ -629,6 +630,15 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await shot(poor, 'row-nomoney');
     await poor.fill('.tc-cmd input[name="q"]', 'push INV-1 to Feb 3'); await poor.press('.tc-cmd input[name="q"]', 'Enter'); await until(poor, () => /no money actions/.test((document.querySelector('#status') || {}).innerText || ''));
     R.eq(await poor.locator('.tc-tried, [data-what-if]').count(), 0, 'nor is a date tried on one'); await poor.close();
+    // Saved before it was set: the way to put it back goes too.
+    const M = TABLES(); M.entities = [{ id: CO.id, title: 'Acme', entity_key: 'acme', meta: { ...((M.entities || [])[0] || {}).meta, build_briefs: 'on' } }];
+    const kept2 = await suite.open(CANVAS, M, opts());
+    await kept2.getByRole('button', { name: 'Workflows', exact: true }).click(); await kept2.getByRole('button', { name: 'Boards', exact: true }).click(); await kept2.getByRole('button', { name: 'Bills build', exact: true }).click();
+    await until(kept2, () => document.querySelectorAll('[data-build-figures] .tc-row-open').length === 2);
+    await kept2.fill('.tc-cmd input[name="q"]', 'push INV-1 to Feb 3'); await kept2.press('.tc-cmd input[name="q"]', 'Enter'); await kept2.click('.tc-tried button:has-text("Save this date")');
+    await kept2.waitForTimeout(500); if (await kept2.locator('.tc-tried button:has-text("Save 1 date")').count()) await kept2.click('.tc-tried button:has-text("Save 1 date")');
+    await kept2.waitForSelector('.tc-tried button:has-text("Undo")'); await kept2.click('[data-build-more]'); await kept2.click('[data-build-money]'); await kept2.waitForTimeout(600);
+    R.eq(await kept2.locator('.tc-tried').count(), 0, 'nothing of it stays to press'); await kept2.close();
 
     R.test('16. so do the rows of a list SILO made, with no tiles beside it', async () => {});
     const G = TABLES();
