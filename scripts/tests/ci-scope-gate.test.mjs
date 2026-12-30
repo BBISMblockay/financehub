@@ -697,7 +697,7 @@ test('a closed pull request gives back every test workflow it started', () => {
   assert.deepEqual([...PR_TEST_WORKFLOWS].sort(), [...PR_WORKFLOWS].sort());
 });
 
-test('closing a pull request supersedes its own runs and nothing else', () => {
+test('merging a pull request supersedes its own runs and nothing else', () => {
   const closer = read('.github/workflows/free-merged-branch-ci.yml');
   const job = /^ {2}supersede:\n([\s\S]*?)(?=^ {2}[a-z]+:\n)/m.exec(closer)?.[1] || '';
   const groups = /^ {8}group: \[(.+)\]$/m.exec(job)?.[1].split(', ') || [];
@@ -716,7 +716,9 @@ test('closing a pull request supersedes its own runs and nothing else', () => {
   }
   assert.match(job, /^ {6}cancel-in-progress: true$/m);
   assert.match(job, /^ {4}permissions: \{\}$/m, 'it holds no token');
-  assert.match(job, /^ {6}github\.run_attempt == 1$/m, 'a re-run could find the pull request open again');
+  const condition = /^ {4}if: >-\n((?: {6}.+\n)+)/m.exec(job)?.[1] || '';
+  assert.match(condition, /^ {6}github\.event\.pull_request\.merged == true\n(?: {6}&& .+\n)+$/, 'a closed one can reopen, and its new checks share these groups');
+  assert.doesNotMatch(condition, /\|\|/);
   assert.match(job, /head\.repo\.full_name == github\.repository/, 'never a fork');
   assert.doesNotMatch(job, /^ {4}needs:/m, 'it waits for nothing');
   // A group on the whole workflow would hold these jobs behind an earlier close.

@@ -45,9 +45,10 @@
 # when a newer member is QUEUED, before that member has a runner. The groups
 # carry the pull request's number, so main, scheduled and hand-started runs
 # (grouped by run id) and every other pull request are out of reach, a sibling on
-# the same branch included. Reopening starts new runs in the same groups, which
-# take them over from anything still waiting here. It only covers the workflows
-# that hold most of the queue; `free` still covers them all.
+# the same branch included. Merged only: a pull request closed without merging can
+# be reopened, and a job of the old close joining late would cancel the new
+# checks, which nothing here could notice. It only covers the workflows that hold
+# most of the queue; `free`, which does look, still covers them all and every close.
 #
 # A pull request CLOSED without merging gets the same treatment on purpose:
 # nobody is waiting on CI for work that was abandoned.
@@ -65,10 +66,8 @@ permissions:
 jobs:
   supersede:
     name: Supersede ${{ matrix.group }}
-    # Not on a re-run: by then the pull request may be open again, and this job
-    # cannot ask.
     if: >-
-      github.run_attempt == 1
+      github.event.pull_request.merged == true
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.base.ref == github.event.repository.default_branch
       && github.event.pull_request.head.ref != github.event.repository.default_branch
