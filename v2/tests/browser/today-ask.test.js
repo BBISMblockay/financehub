@@ -858,7 +858,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const upd = await reopen.evaluate(() => window.__QUERIES__.find(q => q.table==='silo_builds' && q._op==='update'));
     R.eq(upd.patch.rows[0].Status, 'Done', 'the edit is saved on the same build');
     R.ok('saved only over the version it opened', upd.filters.some(f => f.col==='version' && f.val===3) && upd.filters.some(f => f.col==='id' && f.val==='b-old'));
-    R.eq(Object.keys(upd.patch).sort().join(','), 'rows,schedule,spec,title', 'writes only what a person may change');
+    R.eq(Object.keys(upd.patch).sort().join(','), 'rows,spec,title', 'writes only what a person may change');
     await reopen.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────

@@ -36,7 +36,8 @@ export function runWords(b, trouble, now = new Date()) {
   if (trouble) return { word: 'Stuck', bad: true, line: bits(trouble.missed ? 'Did not run ' + when(trouble.missed) : 'Did not finish ' + when(b.last_run_at), next),
     why: [trouble.missed ? 'It did not start.' : b.last_run_note || 'No reason was kept.', b.last_ok_at ? 'Last good run: ' + when(b.last_ok_at) + ', ' + rows(b.last_ok_added) + '.' : ''].filter(Boolean).join(' ') };
   if (!b.last_run_at) return { word: '', bad: false, line: bits('Has not run yet', next), why: '' };
-  if (b.last_run_outcome === 'skipped' || b.last_run_outcome === 'partial') return { word: '', bad: false, line: bits('Skipped ' + when(b.last_run_at), next), why: b.last_run_note || '' };
+  if (b.last_run_outcome === 'partial') return { word: '', bad: false, line: bits('Read in part ' + when(b.last_run_at), rows(b.last_run_added), next), why: b.last_run_note || '' };
+  if (b.last_run_outcome === 'skipped') return { word: '', bad: false, line: bits('Skipped ' + when(b.last_run_at), next), why: b.last_run_note || '' };
   // A run that failed before the person read it by hand is not how it stands.
   if (b.last_run_outcome === 'failed') return { word: '', bad: false, line: bits('Read by you since it stopped', next), why: '' };
   return { word: 'Completed', bad: false, line: bits('Ran ' + when(b.last_run_at), rows(b.last_run_added), next), why: '' };

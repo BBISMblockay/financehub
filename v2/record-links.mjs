@@ -11,7 +11,7 @@
  *
  * Only this company's own switch turns it on: entities.meta.email_links = 'on'.
  */
-import { splitMessage, rowSender } from './silo-build-core.mjs?v=10';
+import { splitMessage, rowSender } from './silo-build-core.mjs?v=11';
 
 const NUMBERS_MOST = 24, FOUND_MOST = 60, SHOWN = 6;
 const BILL = 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,internal_po_number,melio_forwarded_at';

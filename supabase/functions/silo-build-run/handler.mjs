@@ -23,8 +23,8 @@
 // Nothing here writes a business record or sends anything.
 // Bundles _shared/silo-build-core.mjs and silo-build-fill.mjs: a merge that changes only the shared
 // file deploys nothing, so a change there touches this folder too (last:
-// 2026-12-29, a date is only one the row names).
-import { mergeRows, rowsFromSource, appResultRows, requireRowArray, needsFill, applyFill, sortedIndexes } from '../_shared/silo-build-core.mjs';
+// 2026-12-30, one exact mailbox, read page after page).
+import { mergeRows, rowsFromSource, appResultRows, readPages, requireRowArray, needsFill, applyFill, sortedIndexes } from '../_shared/silo-build-core.mjs';
 import { fillRows, fillWords, writeBrief } from '../_shared/silo-build-fill.mjs';
 import { briefRows, briefOf, briefState, heldChecks, settled } from '../_shared/silo-build-brief.mjs';
 import { lookForReplies, applyReplies, repliesWords, readState } from '../_shared/silo-reply-match.mjs';
@@ -60,13 +60,19 @@ export async function freshRows({ db, build, grid, source, fetchImpl, now, actio
   if (source.kind === 'app') {
     if (!actionsOn) throw new Refusal('Connected apps are not switched on for this workspace.', 403);
     const visible = check(await db.rpc('silo_build_owner_connections', { p_build: build.id })) || [];
-    const got = await read({
-      rows: visible, label: source.connection, toolName: source.tool, args: source.arguments || {},
-      admin: db, fetchImpl, now, userId: build.created_by,
-    });
-    if (!got.ok) throw new Refusal(got.error || 'The connected app did not answer.', 502);
     const allowEmpty = build.schedule?.mode === 'append';
-    return rowsFromSource(appResultRows(got, grid.rows_path || source.rows_path || null, grid, { allowEmpty }), { columns: grid.columns, key: grid.key || null, source: source.id });
+    // Bound to one connection, it is read or it is not: never another of its name.
+    const all = await readPages(source, async (args) => {
+      const got = await read({
+        rows: visible, label: source.connection, connectionId: source.connection_id, toolName: source.tool, args,
+        admin: db, fetchImpl, now, userId: build.created_by,
+      });
+      if (!got.ok) throw new Refusal(got.error || 'The connected app did not answer.', 502);
+      return got;
+    }, (got) => appResultRows(got, grid.rows_path || source.rows_path || null, grid, { allowEmpty }));
+    const rows = rowsFromSource(all.rows, { columns: grid.columns, key: grid.key || null, source: source.id });
+    if (all.more) rows.more = true;
+    return rows;
   }
   throw new Refusal('This build names a source SILO cannot read.', 400);
 }
@@ -89,7 +95,7 @@ async function fillFor({ db, build, grid, source, rows, fetchImpl, now, actionsO
     rows, columns: grid.columns, purpose: build.spec?.words?.purpose?.t, detail, deadline, clock,
     read: async (toolName, args) => {
       visible ||= Promise.resolve(db.rpc('silo_build_owner_connections', { p_build: build.id })).then(check);
-      return read({ rows: (await visible) || [], label: source.connection, toolName, args, admin: db, fetchImpl, now, userId: build.created_by });
+      return read({ rows: (await visible) || [], label: source.connection, connectionId: source.connection_id, toolName, args, admin: db, fetchImpl, now, userId: build.created_by });
     },
     ai: { ...ai, db, fetchImpl, companyId: build.company_entity_id, userId: build.created_by, sourceRef: build.id },
   });
@@ -103,7 +109,7 @@ async function repliesFor({ db, build, grid, rows, fetchImpl, now, actionsOn, re
     read: async (toolName, args) => {
       if (!actionsOn) throw new Refusal('Connected apps are not switched on for this workspace.', 403);
       visible ||= Promise.resolve(db.rpc('silo_build_owner_connections', { p_build: build.id })).then(check);
-      return read({ rows: (await visible) || [], label: grid.replies.connection, toolName, args, admin: db, fetchImpl, now, userId: build.created_by });
+      return read({ rows: (await visible) || [], label: grid.replies.connection, connectionId: grid.replies.connection_id, toolName, args, admin: db, fetchImpl, now, userId: build.created_by });
     },
   });
 }
@@ -177,8 +183,8 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
       answers = repliesWords({ ...looked, fresh: laid.fresh }, grid.replies.connection);
     }
     merged.rows = heldChecks(merged.rows, grid);
-    const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, answers, words].filter(Boolean).join(' ');
-    const outcome = looked?.unread ? 'partial' : 'ok';
+    const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, fresh.more ? `More than ${fresh.length} matched, not all were read.` : '', answers, words].filter(Boolean).join(' ');
+    const outcome = looked?.unread || fresh.more ? 'partial' : 'ok';
     const stored = check(await store(merged.rows, outcome, note, merged.added, current.version));
     if (stored === true) {
       // Stored as the next version, unless nothing in it changed.

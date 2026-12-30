@@ -18,7 +18,8 @@ const AT = { cadence: 'daily', at: '07:00' };
 const OPEN = "coalesce(s.is_open, h.status not in ('Draft','Received','Closed','Cancelled')) and h.effective_arrival_date <= silo_business_today() + 30";
 
 /* needs: the company switches its steps stand on. mail: the tools of the
- * person's own mailbox it reads with, `MAIL` standing for that mailbox. */
+ * person's own mailbox it reads with, `MAIL` standing for that one mailbox:
+ * by its id, so another of the same name is never read in its place. */
 export const WORKFLOWS = [
   { key: 'vendor-invoices', area: 'ap', role: 'Finance', name: 'Vendor invoices', about: 'Finds invoices in Gmail and readies each one for you to approve',
     needs: ['ask_silo_actions', 'email_links', 'invoice_workflow', 'bill_approved_notice'], mail: ['search_threads', 'get_thread'],
@@ -26,7 +27,7 @@ export const WORKFLOWS = [
     stop: 'Stops and asks when two bills fit.',
     schedule: { ...AT, mode: 'append' },
     spec: (MAIL) => ({ kind: 'tracker',
-      sources: [{ id: 'C1', kind: 'app', connection: MAIL, tool: 'search_threads', rows_path: 'threads',
+      sources: [{ id: 'C1', kind: 'app', ...MAIL, tool: 'search_threads', rows_path: 'threads', pages: 4,
         arguments: { query: '{subject:invoice subject:bill filename:invoice "invoice attached" "amount due"} newer_than:2d -from:me', pageSize: 50, view: 'THREAD_VIEW_SUMMARY' } }],
       blocks: [{ id: 'emails', type: 'grid', title: 'Vendor emails', source: 'C1', key: 'id', rows_path: 'threads',
         detail: { tool: 'get_thread', argument: 'threadId', text: 'messages.last.plaintextBody', arguments: { messageFormat: 'PLAIN_TEXT' } },
@@ -58,7 +59,7 @@ order by h.effective_arrival_date` }],
           columns: [{ name: 'PO', type: 'record', field: 'po_name' }, { name: 'Vendor', type: 'text', field: 'vendor_name' }, { name: 'Vendor email', type: 'text', field: 'vendor_email' }, { name: 'Status', type: 'text', field: 'status' },
             { name: 'Due', type: 'date', field: 'due_date' }, { name: 'Days left', type: 'number', field: 'days_until_due' }, { name: 'Units', type: 'number', field: 'total_units' }, { name: 'Last emailed', type: 'date', field: 'last_emailed' },
             { name: 'What they said', type: 'text' }, { name: 'New arrival date', type: 'date' }, { name: 'Reply email', type: 'link' }],
-          replies: { connection: MAIL, to: 'Vendor email', name: 'PO', since: 'Last emailed', words: 'What they said', date: 'New arrival date', link: 'Reply email' } }] }) },
+          replies: { ...MAIL, to: 'Vendor email', name: 'PO', since: 'Last emailed', words: 'What they said', date: 'New arrival date', link: 'Reply email' } }] }) },
 ];
 /** The key a "not for me" is kept under, with the person's other ones. */
 export const noKey = (w) => 'suggest.workflow.' + w.key;
@@ -79,6 +80,17 @@ export const areasOf = (desk) => new Set(((desk && desk.areas) || []).filter((a)
 export function mailboxFor(rows, tools) {
   return (rows || []).find((c) => c.catalog_slug === 'gmail' && c.is_mine && c.enabled && c.has_token !== false && !c.needs_reauth && !c.is_actions_only && tools.every((t) => (c.tool_allowlist || []).includes(t))) || null;
 }
+
+/** Reads bound to a mailbox that will not do any more go to the one that will;
+ *  null where there is nothing to change. */
+export function rebound(spec, rows, tools, box) {
+  const next = JSON.parse(JSON.stringify(spec || {})), g = (next.blocks || []).find((b) => b.type === 'grid' && b.replies);
+  const gone = [...(next.sources || []).filter((s) => s.kind === 'app'), ...(g ? [g.replies] : [])]
+    .filter((x) => x.connection_id && !mailboxFor((rows || []).filter((c) => c.id === x.connection_id), tools));
+  gone.forEach((x) => Object.assign(x, boxOf(box)));
+  return gone.length ? next : null;
+}
+const boxOf = (box) => ({ connection: box.label, connection_id: box.id });
 
 /** o = { db, companyId, userId, meta, builds (silo-builds.mjs), desk() } */
 export function create(o) {
@@ -118,11 +130,16 @@ export function create(o) {
     if (running(w)) return { id, schedule: have.get(id).schedule };
     if (!box) throw new Error('Connect your Gmail first.');
     if (have.has(id)) {
-      const r = await o.db.from('silo_builds').update({ schedule: w.schedule }).eq('id', id).eq('created_by', o.userId).select('id, schedule, next_run_at');
+      const was = await o.db.from('silo_builds').select('spec, version').eq('id', id).eq('created_by', o.userId).maybeSingle();
+      if (was.error || !was.data) throw new Error('That was not turned on.' + (was.error ? ' ' + was.error.message : ''));
+      const spec = rebound(was.data.spec, boxes, w.mail, box);
+      let q = o.db.from('silo_builds').update({ schedule: w.schedule, ...(spec ? { spec } : {}) }).eq('id', id).eq('created_by', o.userId);
+      if (spec) q = q.eq('version', was.data.version);
+      const r = await q.select('id, schedule, next_run_at');
       if (r.error || !(r.data || []).length) throw new Error('That was not turned on.' + (r.error ? ' ' + r.error.message : ''));
       return r.data[0];
     }
-    const model = o.builds.normalise({ title: w.name, spec: w.spec(box.label), rows: [], schedule: w.schedule });
+    const model = o.builds.normalise({ title: w.name, spec: w.spec(boxOf(box)), rows: [], schedule: w.schedule });
     const r = await o.db.from('silo_builds').insert({ id, company_entity_id: o.companyId, ...o.builds.rowOf(model) }).select('id, schedule, next_run_at').single();
     if (r.error) {
       // Made a moment ago in another tab: that one is it.

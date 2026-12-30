@@ -47,6 +47,10 @@ const MUTATIONS = {
   twotabs: [W, "if (r.error.code === '23505')", 'if (false)'],
   // A stopped one is made again over what it holds.
   overwritten: [W, 'if (have.has(id)) {', 'if (false) {'],
+  // Bound by name alone; and kept on one that is gone.
+  byname: [W, 'connection: box.label, connection_id: box.id', 'connection: box.label'],
+  oldbox: [W, 'return gone.length ? next : null;', 'return null;'],
+  blindly: [W, "if (spec) q = q.eq('version', was.data.version);", ''],
   // A refused save reads as on, or as stopped.
   falseon: [W, "if (r.error || !(r.data || []).length) throw new Error('That was not turned on.'", "if (false) throw new Error('That was not turned on.'"],
   falseoff: [W, "if (r.error || !(r.data || []).length) throw new Error('That was not stopped.'", "if (false) throw new Error('That was not stopped.'"],
@@ -85,7 +89,7 @@ const OTHER = '44444444-4444-4444-8444-444444444441';
 const AREAS = [['purchasing', 'Purchasing and orders'], ['ap', 'Bills'], ['marketing', 'Marketing and ads']];
 const desk = (areas) => ({ used: 0, per_day: 15, minimum: 250, suggest: [], areas: AREAS.map(([area]) => ({ area, tier: 200, stance: null, origin: null, since: null, department: false, open: true, ...(areas[area] || {}) })) });
 const ON = { silo_findings: 'on', tracker_notices: 'on', ask_silo_actions: 'on', email_links: 'on', invoice_workflow: 'on', bill_approved_notice: 'on', workflow_suggestions: 'on' };
-const GMAIL = { id: 'c1', label: 'My Gmail', catalog_slug: 'gmail', is_mine: true, enabled: true, needs_reauth: false, has_token: true, is_actions_only: false, tool_allowlist: ['search_threads', 'get_thread'], company_entity_id: CO.id };
+const GMAIL = { id: 'c1c1c1c1-0000-4000-8000-000000000001', label: 'My Gmail', catalog_slug: 'gmail', is_mine: true, enabled: true, needs_reauth: false, has_token: true, is_actions_only: false, tool_allowlist: ['search_threads', 'get_thread'], company_entity_id: CO.id };
 const TABLES = (over = {}) => ({
   entities: [{ id: CO.id, title: 'Acme', entity_key: 'acme', meta: ON }],
   profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin', is_active: true, active_company_id: CO.id }],
@@ -187,7 +191,7 @@ const CANVAS = '/v2/today.html?canvas=beacon', MINE = '.tc-control-mine';
     R.eq(made.length, 1, 'two quick presses make one');
     R.ok('of this company', one && one.company_entity_id === CO.id, JSON.stringify(one));
     same(one && one.schedule, { cadence: 'daily', at: '07:00', mode: 'append' }, 'every day at 7, adding what is new');
-    same(one && one.spec.sources.map((s) => [s.connection, s.tool]), [['My Gmail', 'search_threads']], 'reading their own mailbox, by its name');
+    same(one && one.spec.sources.map((s) => [s.connection, s.connection_id, s.tool, s.pages]), [['My Gmail', GMAIL.id, 'search_threads', 4]], 'reading their own mailbox, that one exactly');
     R.eq(!!one && 'created_by' in one, false, 'whose it is, is the database\'s to say');
     same(one && one.rows, [], 'and holds nothing yet');
     R.has(await status(page), 'Turned on. First run');
@@ -227,6 +231,14 @@ const CANVAS = '/v2/today.html?canvas=beacon', MINE = '.tc-control-mine';
     const after = await writes(page);
     R.eq(after.filter((x) => x.op === 'insert').length, 1, 'the same one, not another');
     same(after.slice(-1)[0], { op: 'update', row: { schedule: { cadence: 'daily', at: '07:00', mode: 'append' } }, filters: [['id', one.id], ['created_by', USER]] }, 'only its clock is put back');
+    // Its mailbox was replaced while it was stopped.
+    await show(page); await press(page, 'Vendor invoices', 'Stop');
+    await page.evaluate(() => { const F = window.__FIXTURE_TABLES__; F.silo_mcp_connections_v = [{ ...F.silo_mcp_connections_v[0], is_mine: false }, { ...F.silo_mcp_connections_v[0], id: 'c1c1c1c1-0000-4000-8000-000000000002', label: 'New Gmail' }]; });
+    await press(page, 'Vendor invoices', 'See steps');
+    await page.locator(flow).getByRole('button', { name: 'Turn on' }).click(); await page.waitForTimeout(300);
+    const moved = (await writes(page)).slice(-1)[0];
+    same(moved.row.spec && moved.row.spec.sources.map((s) => [s.connection, s.connection_id, s.pages]), [['New Gmail', 'c1c1c1c1-0000-4000-8000-000000000002', 4]], 'on again, it reads the mailbox they have now');
+    same(moved.filters.slice(-1), [['version', 1]], 'over the version that was read');
     same(errors, [], 'no error on the page');
     await page.close();
 
@@ -262,7 +274,7 @@ const CANVAS = '/v2/today.html?canvas=beacon', MINE = '.tc-control-mine';
     const late = ((await writes(no)).find((x) => x.op === 'insert') || {}).row;
     same(late && late.schedule, { cadence: 'daily', at: '07:00', mode: 'refresh' });
     const grid = late && late.spec.blocks.find((b) => b.type === 'grid');
-    same(grid && [grid.key, grid.replies && grid.replies.connection, grid.replies && grid.replies.words, grid.columns.length, late.spec.blocks.length], ['po_name', 'My Gmail', 'What they said', 11, 3], 'whole, as the page keeps a tracker');
+    same(grid && [grid.key, grid.replies && grid.replies.connection, grid.replies && grid.replies.connection_id, grid.replies && grid.replies.words, grid.columns.length, late.spec.blocks.length], ['po_name', 'My Gmail', GMAIL.id, 'What they said', 11, 3], 'whole, as the page keeps a tracker');
     await no.close();
 
     R.test('5. said to matter less, or not theirs to open', () => {});
