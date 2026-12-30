@@ -34,6 +34,8 @@ const MUTS = {
   staleticks: ['isTick(held[k]) && held[k].of === of', 'isTick(held[k])'],
   // A message read after a brief was written changes nothing.
   textunsaid: [" && !mine.some((r) => r._full && without.has(nick(r)))", ''],
+  // One whose letters another shares is never current.
+  twinsold: [".filter((n) => !held.has(n))", ''],
   // A text let go for room is taken for a change, and paid for on every run.
   textlost: ["!mine.some((r) => r._full && without.has(nick(r)))", "mine.every((r) => !!r._full !== without.has(nick(r)))"],
   // Only what a source gave is a detail.
@@ -115,6 +117,9 @@ test('a brief is written again only where what it was written from changed', () 
   assert.equal(state(ROWS, from(as(read))), 'now', 'let go for room after');
   assert.equal(state(as(read), from(as(read))), 'now');
   assert.equal(B.briefOf(ROWS, COLS, null), B.briefMark(ROWS, COLS), 'where no message is read, there is none to lack');
+  // Two keys that go by the same four letters.
+  const twins = [{ _key: '18f000000000f778', Status: 'New' }, { _key: '18f0000000020ddf', Status: 'New', _full: 'Read.' }];
+  assert.equal(B.briefState({ view: {}, of: B.briefOf(twins, COLS, {}) }, twins, COLS, O), 'now', 'written now, it is current');
   const many = Array.from({ length: 200 }, (_, i) => ({ _key: 'mail-' + i, Status: 'New' })), of = B.briefOf(many, COLS, {});
   assert.equal(B.cleanBrief({ view: {}, of }, COLS).of, of, 'kept whole'); assert.ok(of.length < 300);
 });

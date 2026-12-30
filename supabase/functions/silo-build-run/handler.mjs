@@ -118,7 +118,8 @@ async function briefsFor({ db, build, version, grid, rows, fetchImpl, ai, deadli
   if (check(await db.rpc('silo_company_switch', { p_company: build.company_entity_id, p_key: 'build_briefs' })) !== true) return;
   const wrote = new Map();
   for (const b of owed) {
-    const mine = briefRows(b, sortedIndexes(rows, grid.columns, grid.sort, over.over).map((i) => rows[i]), grid.columns, over);
+    // Chosen from the rows as held, as `briefState` does: of two repeats, the first held stays.
+    const about = briefRows(b, rows, grid.columns, over), mine = sortedIndexes(about, grid.columns, grid.sort, over.over).map((i) => about[i]);
     const { lines, stopped } = await writeBrief({ rows: mine, columns: grid.columns, title: b.title, purpose: spec.words?.purpose?.t, deadline, clock,
       ai: { ...ai, db, fetchImpl, companyId: build.company_entity_id, userId: build.created_by, sourceRef: build.id } });
     if (lines.length || stopped === 'empty') wrote.set(b.id, { lines, of: briefOf(mine, grid.columns, grid.detail) });

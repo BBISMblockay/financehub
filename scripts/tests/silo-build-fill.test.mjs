@@ -31,6 +31,7 @@
 //   utcday     a message sent in the evening is counted from the next day
 //   anystamp   any date in the row is taken for the day it was sent
 //   briefeveryrun a brief is written again though its rows are the same
+//   briefrepeats  a brief that leaves repeats out is written again on every run
 //   briefoverwrites a brief goes over an edit made while it was written
 //   briefswitch  briefs are written where they are not switched on
 //   briefgroundless a sentence that stands on no row is kept
@@ -44,7 +45,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_FILL_MUTATION || '';
-const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere', 'anystamp', 'overdueahead', 'englishonly', 'passedon', 'waspast', 'oldsubject', 'invoicedate', 'anylead', 'firstonly', 'utcday', 'briefeveryrun', 'briefoverwrites', 'briefswitch', 'briefgroundless', 'briefunmetered'];
+const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere', 'anystamp', 'overdueahead', 'englishonly', 'passedon', 'waspast', 'oldsubject', 'invoicedate', 'anylead', 'firstonly', 'utcday', 'briefeveryrun', 'briefrepeats', 'briefoverwrites', 'briefswitch', 'briefgroundless', 'briefunmetered'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const dir = await mkdtemp(join(tmpdir(), 'build-fill-'));
 await cp(new URL('../../supabase/functions/', import.meta.url), dir, { recursive: true });
@@ -86,6 +87,7 @@ if (MUT === 'stampwords') await swap(FILL, 'if (!stamp || asksField(col.fill, na
 if (MUT === 'anyfield') await swap(FILL, 'asksField(col.fill, name)', "holds(col.fill, name)");
 if (MUT === 'fromtoday') await swap(FILL, 'if (!isCount(words)) return date && namesDay(words, date, stamps.length ? stamps.flatMap(stampDays) : [today])', 'if (!isCount(words)) return date && namesDay(words, date, [today])');
 if (MUT === 'briefeveryrun') await swap(RUN, "['due', 'old'].includes(briefState(b, rows, grid.columns, over))", 'true');
+if (MUT === 'briefrepeats') await swap(RUN, 'const about = briefRows(b, rows, grid.columns, over), mine = sortedIndexes(about, grid.columns, grid.sort, over.over).map((i) => about[i]);', 'const mine = briefRows(b, sortedIndexes(rows, grid.columns, grid.sort, over.over).map((i) => rows[i]), grid.columns, over);');
 if (MUT === 'briefoverwrites') await swap(RUN, ".eq('id', build.id).eq('version', version))", ".eq('id', build.id))");
 if (MUT === 'briefswitch') await swap(RUN, "p_key: 'build_briefs' })) !== true) return;", "p_key: 'build_briefs' })) !== true) void 0;");
 if (MUT === 'briefgroundless') await swap('_shared/silo-build-brief.mjs', 'if (t && rows.length) out.push', 'if (t) out.push');
@@ -354,8 +356,8 @@ test('a brief stands on the rows it was given, is on the ledger, and quotes no m
   assert.deepEqual((await F.writeBrief({ rows: [], columns: COLS, deadline: Date.now() + 60000, ai: w.ai })), { lines: [], stopped: null });
 });
 
-function briefWorld({ block = {}, lines = null, on = true, saved = 0, rowsRead = [{ id: 'n1', subject: 'New 1' }] } = {}) {
-  const spec = { ...SPEC, blocks: [{ type: 'brief', id: 'b9', title: 'Today', view: { open: true }, ...block }, { ...SPEC.blocks[0], detail: undefined, columns: COLS.map(({ fill: _f, ...c }) => c) }] };
+function briefWorld({ block = {}, lines = null, on = true, saved = 0, rowsRead = [{ id: 'n1', subject: 'New 1' }], sort } = {}) {
+  const spec = { ...SPEC, blocks: [{ type: 'brief', id: 'b9', title: 'Today', view: { open: true }, ...block }, { ...SPEC.blocks[0], detail: undefined, ...(sort ? { sort } : {}), columns: COLS.map(({ fill: _f, ...c }) => c) }] };
   const w = world(), asked = [], stores = [], updates = [], switches = [];
   // The database: a stored run, and any edit, moves the version on.
   const at = { version: 3, spec };
@@ -378,6 +380,13 @@ test('a scheduled run writes the brief after its rows are in, once, and only whi
   // The same rows the next morning: nothing is asked and nothing is paid.
   assert.equal(B.briefState(b, w.stores[0].p_rows, w.spec.blocks[1].columns, { over: (r) => r.Status === 'Done' }), 'now');
   const again = briefWorld({ block: { lines: b.lines, of: b.of } }); assert.equal(await again.run(), 'ok'); assert.deepEqual([again.stores.length, again.asked.length, again.updates.length], [1, 0, 0]);
+});
+test('a brief that leaves repeats out is current once it is written, however the grid is sorted', async () => {
+  for (const dir of ['asc', 'desc']) {
+    const w = briefWorld({ block: { view: { once: ['Status'] } }, sort: { column: 'Subject', dir }, rowsRead: [{ id: 'n1', subject: 'New 1' }, { id: 'n2', subject: 'New 2' }, { id: 'n3', subject: 'New 3' }] });
+    assert.equal(await w.run(), 'ok');
+    assert.equal(B.briefState(w.updates[0].spec.blocks[0], w.stores[0].p_rows, w.spec.blocks[1].columns, { over: (r) => r.Status === 'Done' }), 'now', dir);
+  }
 });
 test('a brief never goes over an edit made while it was written, nor where briefs are off', async () => {
   const w = briefWorld({ saved: 1 }); assert.equal(await w.run(), 'ok'); assert.deepEqual([w.asked.length, w.updates.length], [1, 0]);

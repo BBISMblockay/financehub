@@ -113,7 +113,9 @@ const nick = (r) => { let h = 0x811c9dc5; for (const c of String(r._key)) h = Ma
  *  written without. One read since makes it out of date; one that was in it and
  *  let go for room does not. `rows` as they were given to it, in that order. */
 export function briefOf(rows, columns, detail) {
-  const lacked = detail ? rows.slice(0, BRIEF_ROWS).filter((r) => !r._full && !r._manual).map(nick).join('') : '';
+  // Four letters a row that has its message goes by too would never read as current.
+  const held = new Set(rows.filter((r) => r._full).map(nick));
+  const lacked = detail ? rows.slice(0, BRIEF_ROWS).filter((r) => !r._full && !r._manual).map(nick).filter((n) => !held.has(n)).join('') : '';
   return briefMark(rows, columns) + (lacked && '.' + lacked);
 }
 /** 'none' nothing to say, 'due' to be written, 'old' its rows changed, 'now'. */
