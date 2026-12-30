@@ -71,7 +71,9 @@ if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.
 const transform = (rel, source) => {
   // With &hold in the address, finding the saved progress waits for the test.
   if (rel.endsWith('/v2' + CS)) source = source.replace("const saved = await o.db.from('onboarding_sessions')", "if (window.__HOLD_SETUP__) await window.__HOLD_SETUP__;\n      const saved = await o.db.from('onboarding_sessions')")
-    .replace("'use strict';", "'use strict'; if (location.search.includes('hold')) window.__HOLD_SETUP__ = new Promise((ok) => { window.__RELEASE_SETUP__ = ok; });");
+    .replace("'use strict';", "'use strict'; if (location.search.includes('hold')) window.__HOLD_SETUP__ = new Promise((ok) => { window.__RELEASE_SETUP__ = ok; });")
+    // Whether setup opens is decided once, here: the tests wait for that decision itself.
+    .replace('host, row, start, open,', 'host, row, open, start: () => (window.__SETUP_DECIDED__ = start()),');
   // The sign-in page wants a real project address and the two-step module's
   // answer; neither is under test here.
   if (rel.endsWith('pages/login.html')) source = source.replace('<script src="./mfa.js"></script>', `<script src="./mfa.js"></script><script>
@@ -153,19 +155,18 @@ const row = (page) => page.evaluate(() => { const r = document.querySelector('[d
 const sessionOps = (page) => page.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'onboarding_sessions').map((q) => q._op));
 const asks = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.name === 'silo-chat').length);
 const type = async (page, q) => { await page.fill('.tc-cmd input', q); await page.press('.tc-cmd input', 'Enter'); };
-/** The page has read the workspace, and nothing more is being read. A busy machine
- *  can take longer than any fixed wait to start, let alone to finish. */
+/** Today has decided whether setup opens, and nothing more is being read. */
 const settled = async (page) => {
+  await page.waitForFunction(() => location.pathname !== '/v2/today.html' || !!window.__SETUP_DECIDED__, null, { timeout: 20000 });
+  await page.waitForFunction(() => Promise.resolve(window.__SETUP_DECIDED__).then(() => true), null, { timeout: 20000 });
   await page.waitForTimeout(900);
-  const reads = () => page.evaluate(() => {
-    const q = window.__QUERIES__ || [];
-    if (location.pathname === '/v2/today.html' && !q.some((x) => x.table === 'entities')) return null;
-    return location.pathname + q.length + ':' + (window.__EDGE_CALLS__ || []).length;
-  }).catch(() => null);
-  for (let was = await reads(), same = 0, left = 60; same < 4 && left > 0; left -= 1) {
+  const reads = () => page.evaluate(() => location.pathname + (window.__QUERIES__ || []).length + ':' + (window.__EDGE_CALLS__ || []).length);
+  let was = await reads();
+  for (let quiet = 0, left = 60; quiet < 4; left -= 1) {
+    if (!left) throw new Error('the page never stopped reading');
     await page.waitForTimeout(150);
     const now = await reads();
-    same = now !== null && now === was ? same + 1 : 0;
+    quiet = now === was ? quiet + 1 : 0;
     was = now;
   }
 };
@@ -337,8 +338,8 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     let page = await on({ onboarding_sessions: session({ status: 'deferred', step: 'dashboard' }) });
     await settled(page);
     await check('one who put it off is not pulled in, and can pick it up', async () => {
-      same(await inSetup(page), false);
       await rowSays(page, 'Continue setup');
+      same(await inSetup(page), false);
       await page.$eval('[data-continue-setup]', (n) => n.click());
       await talking(page);
       yes((await thread(page)).includes('I will finish this later.'));
@@ -388,8 +389,8 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     let page = await on({ entities: company(NEW, { created_by: 'the-founder' }), ...IMPORTED });
     await settled(page);
     await check('a second owner is not sent back through a setup with a store in it', async () => {
-      same(await inSetup(page), false);
       await rowSays(page, 'Set up your workspace');
+      same(await inSetup(page), false);
       yes(!(await sessionOps(page)).includes('insert'));
     });
     await page.close();
@@ -407,8 +408,8 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
       await page.fill('.tc-cmd input', 'What did we');
       await page.evaluate(() => window.__RELEASE_SETUP__());
       await settled(page);
-      same(await inSetup(page), false);
       await rowSays(page, 'Continue setup');
+      same(await inSetup(page), false);
     });
     await page.close();
     });
