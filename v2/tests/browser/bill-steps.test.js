@@ -41,6 +41,14 @@ const MUTATIONS = {
   saysent: [S, "'Not sent');", "'Sent');"],
   // The receipt is drawn from what the row said a while ago.
   oldreceipt: [S, 'if (!receiptFor(bill)) {', 'if (false) {'],
+  // The bill above the receipt keeps what the row said a while ago.
+  oldline: [S, 'host.replaceChildren(card); seen(bill);', 'host.replaceChildren(card);'],
+  // It is still said to agree on an amount that has changed.
+  oldwhy: [L, 's.why.textContent = reason(x);', ';'],
+  // One that agrees on nothing any more stays the email's bill.
+  oldmatch: [L, 'if (!x.own && !by.length)', 'if (false)'],
+  // What it was matched by is not worked out again.
+  oldsigns: [L, 'x.own || !row ? x.by : signs(', 'true ? x.by : signs('],
   // Every email offers to add a bill.
   everyemail: [L, '!o.steps.fits(saidBy(row, p.columns()))', 'false'],
   // Two it could be do not stop it.
@@ -75,7 +83,7 @@ const bill = (n, invoice_number, vendor_name, amount_due, more) => ({ id: id(n),
 const COLS = [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'From', type: 'text', field: 'from' }];
 const mail = (k, Subject, From, _full) => ({ _key: k, _source: 'C1', Subject, From, _full });
 const ROWS = [mail('a', 'Invoice 7001', 'Harbor Mill <ap@harbormill.example>', 'Attached is invoice 7001 for $640.15.'), mail('b', 'Second notice: invoice 1042', 'Beam Packaging <billing@beam.example>', 'Invoice 1042 is due.'),
-  mail('c', 'Lunch Tuesday?', 'Dana <dana@gmail.com>', 'Tacos at noon?'), mail('d', 'Invoice 55', 'Quiet Dye House <ap@quiet.example>', 'Invoice 55, thank you.')];
+  mail('c', 'Lunch Tuesday?', 'Dana <dana@gmail.com>', 'Tacos at noon?'), mail('d', 'Invoice 55', 'Quiet Dye House <ap@quiet.example>', 'Invoice 55 for $50.00, thank you.')];
 const FACTS = 'select FACTS {{company}} {{record}}';
 const tables = (meta = { email_links: 'on', invoice_workflow: 'on' }) => ({
   entities: [{ id: CO.id, title: 'Acme', entity_key: 'acme', meta }], profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin', is_active: true, active_company_id: CO.id }],
@@ -190,6 +198,17 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
     R.eq(said, 'Bill pay receipt Not sent To bills@acme.example File invoice-55.pdf Vendor Quiet Dye House Invoice 55 Amount $50.00 Due Jan 5, 2027', 'the address, the file and the bill, not sent');
     await shot(page, 'receipt');
     await page.click('[data-bill-receipt-open]'); R.eq(await page.locator('[data-bill-receipt]').count(), 0, 'closed again');
+    // AP changes it after the row was read: the receipt and the bill above it say the same.
+    const now = (more) => page.evaluate(([b, m]) => { const f = window.__FIXTURE_TABLES__; f.payment_requests = f.payment_requests.map((x) => (x.id === b ? { ...x, ...m } : x)); }, [id(5), more]);
+    const above = () => page.evaluate(() => { const t = (q) => [...document.querySelectorAll('[data-row-links] ' + q)].map((e) => e.innerText.replace(/\s+/g, ' ')).join('/'); return [t('[data-link-why]'), t('.rl-facts'), t('[data-bill-receipt] dd').split('/')[4] || ''].join(' | '); });
+    const marks = () => page.$$eval('[data-canvas-build] mark', (es) => es.map((e) => e.textContent).join());
+    R.eq([await above(), await marks()].join(' | '), 'Number, vendor and amount verified | $50.00 · due Jan 5, 2027 |  | 55,$50.00', 'before');
+    await now({ amount_due: 75 }); await page.click('[data-bill-receipt-open]'); await until(page, () => !!document.querySelector('[data-bill-receipt]'));
+    R.eq([await above(), await marks()].join(' | '), 'Number and vendor verified | $75.00 · due Jan 5, 2027 | $75.00 | 55', 'the bill above has the amount just read, and is no longer matched by the old one');
+    await shot(page, 'receipt-changed');
+    await page.click('[data-bill-receipt-open]'); await now({ vendor_name: 'Someone Else' }); await page.click('[data-bill-receipt-open]');
+    R.ok('a bill the email no longer agrees with is not its bill', await until(page, () => /1 possible bill, none chosen/.test(document.querySelector('[data-row-links]')?.innerText || '')) && await page.locator('[data-bill-receipt], [data-bill-receipt-open]').count() === 0, await side(page));
+    await now({ vendor_name: 'Quiet Dye House', amount_due: 50 }); await page.click('[data-side-close]'); await openRow(page, 'd');
     await page.evaluate((b) => { window.__FIXTURE_TABLES__.payment_requests = window.__FIXTURE_TABLES__.payment_requests.map((x) => (x.id === b ? { ...x, melio_forwarded_at: '2026-12-29T19:00:00Z' } : x)); }, id(5));
     await page.click('[data-bill-receipt-open]');
     R.ok('one sent since has none, and says so', await until(page, () => /Sent to bill pay Dec 29, 2026/.test(document.querySelector('[data-bill-steps]')?.innerText || '')) && await page.locator('[data-bill-receipt], [data-bill-receipt-open]').count() === 0, await side(page));

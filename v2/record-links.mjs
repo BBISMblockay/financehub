@@ -93,15 +93,17 @@ export function saysAmount(amount, words) {
   return false;
 }
 
+/** What else in the email agrees with this bill, besides its number. */
+const signs = (b, said) => [named(b.vendor_name, said) && 'vendor', saysAmount(b.amount_due, said.words) && 'amount'].filter(Boolean);
 /** Which of these records it is about: { linked: [{ rec, by }], possible: [{ rec, by }] }.
  *  Each number is settled on its own; one whose list was cut short is not. */
 export function settle(said, numbers, bills, pos, whole = true) {
   const linked = [], possible = [];
-  const decide = (numbered, of, recs, led, signs) => {
+  const decide = (numbered, of, recs, led, by) => {
     const groups = new Map();
     for (const rec of recs) {
       const hits = numbered.filter((n) => of(n.raw) === of(led.number(rec)));
-      if (hits.length) groups.set(of(led.number(rec)), [...(groups.get(of(led.number(rec))) || []), { rec, sure: hits.some((n) => n.led === led.kind || /\p{L}/u.test(of(n.raw))), by: signs(rec) }]);
+      if (hits.length) groups.set(of(led.number(rec)), [...(groups.get(of(led.number(rec))) || []), { rec, sure: hits.some((n) => n.led === led.kind || /\p{L}/u.test(of(n.raw))), by: by(rec) }]);
     }
     for (const g of groups.values()) {
       const agreed = g.filter((x) => x.sure && x.by.length);
@@ -109,7 +111,7 @@ export function settle(said, numbers, bills, pos, whole = true) {
     }
   };
   decide(numbers.filter((n) => n.led !== 'po'), core, bills, { kind: 'bill', number: (b) => b.invoice_number },
-    (b) => [named(b.vendor_name, said) && 'vendor', saysAmount(b.amount_due, said.words) && 'amount'].filter(Boolean));
+    (b) => signs(b, said));
   decide(numbers.filter((n) => n.led !== 'bill'), poCore, pos, { kind: 'po', number: (p) => p.po_name }, (p) => {
     const f = p.factories || {}, from = said.sender && said.sender.address;
     const theirs = [f.contact_email, ...(Array.isArray(f.cc_emails) ? f.cc_emails : [])].map((x) => text(x).toLowerCase().trim());
@@ -173,14 +175,25 @@ export function create(o) {
   }
 
   /** One bill read again, where it stands: what is open under it stays open. */
-  async function again(p, x, old) {
+  async function again(p, x, s) {
     try {
       const [rec] = await o.steps.withSent(await read(table('payment_requests', BILL).eq('id', x.rec.id)));
-      if (at !== p || !rec || !old.line.isConnected) return;
-      x.rec = rec; const next = stand(p, x, old.act); old.line.replaceWith(next.line); old.steps.replaceWith(next.steps); tell(p);
+      if (at !== p || !rec || !s.line.isConnected) return;
+      if (take(p, x, s, rec)) { const next = steps(p, x, s); s.steps.replaceWith(next); s.steps = next; }
     } catch { /* it stays as it was read */ }
   }
-  const stand = (p, x, act) => { const s = { act, line: line(x, act) }; s.steps = o.steps.line(x.rec, () => again(p, x, s)); s.changed = () => again(p, x, s); return s; };
+  /** What was just read of a bill, in its line and in what it was matched by.
+   *  One the email no longer agrees with is looked for again: false. */
+  function take(p, x, s, rec) {
+    const row = p.row(), by = x.own || !row ? x.by : signs(rec, saidBy(row, p.columns()));
+    x.rec = rec;
+    if (!x.own && !by.length) { void load(p); return false; }
+    x.by = by; if (!x.own) s.why.textContent = reason(x);
+    const next = line(x, s.act); s.line.replaceWith(next); s.line = next;
+    marked(p); tell(p); return true;
+  }
+  const steps = (p, x, s) => o.steps.line(x.rec, () => again(p, x, s), (rec) => { if (at === p && s.line.isConnected) take(p, x, s, { ...x.rec, ...rec }); });
+  const stand = (p, x, act, why) => { const s = { act, why, line: line(x, act) }; s.steps = steps(p, x, s); s.changed = () => again(p, x, s); return s; };
   /** Not in SILO yet: added from the invoice a person chooses. With others it
    *  could be, only once they say it is none of them. */
   function adder(p, box, possible) {
@@ -228,7 +241,7 @@ export function create(o) {
       const act = el('span', 'rl-act'); act.append(open);
       if (x.own && p.edit) { const un = btn('Not this one', 'bcn-btn--ghost', () => pick(p, x.rec, false)); un.setAttribute('data-link-unpick', ''); act.append(un); }
       const why = el('p', 'rl-why', x.own ? 'Chosen by you' : reason(x)); why.setAttribute('data-link-why', '');
-      if (o.steps && name === 'bill') { s = stand(p, x, act); box.append(why, s.line, s.steps, holder); } else box.append(why, line(x, act), holder);
+      if (o.steps && name === 'bill') { s = stand(p, x, act, why); box.append(why, s.line, s.steps, holder); } else box.append(why, line(x, act), holder);
     }
     for (const [t, one, many] of [['bill', 'possible bill', 'possible bills'], ['po', 'possible PO', 'possible POs']]) {
       const list = possible.filter((x) => typeOf(x.rec) === t);

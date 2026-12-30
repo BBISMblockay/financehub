@@ -16,7 +16,7 @@
  * the schedule runs (a verbatim copy, pinned by a test).
  */
 import * as C from './silo-build-core.mjs?v=10';
-import { saidBy } from './record-links.mjs?v=4';
+import { saidBy } from './record-links.mjs?v=5';
 import * as V from './silo-build-views.mjs?v=3';
 import * as B from './silo-build-brief.mjs?v=4';
 import * as R from './silo-reply-match.mjs?v=5';
