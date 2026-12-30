@@ -46,9 +46,19 @@ const MUTATIONS = {
   // It is still said to agree on an amount that has changed.
   oldwhy: [L, 's.why.textContent = reason(x);', ';'],
   // One that agrees on nothing any more stays the email's bill.
-  oldmatch: [L, 'if (!x.own && !by.length)', 'if (false)'],
+  oldmatch: [L, 'if (!x.own && !x.by.length)', 'if (false)'],
   // What it was matched by is not worked out again.
-  oldsigns: [L, 'x.own || !row ? x.by : signs(', 'true ? x.by : signs('],
+  oldsigns: [L, 'if (by && !f.own) f.by = by;', ''],
+  // One a person chose is found as well, and that one keeps the old amount.
+  oldtwin: [L, 'for (const f of [x, ...p.found.linked, ...p.found.possible])', 'for (const f of [x])'],
+  // A receipt that is gone, read before the change, writes over it.
+  lateseen: [L, ' || s.steps !== node', ''],
+  // The read that lands last counts, not the last one asked.
+  lateread: [L, 'if (s.reading !== mine) return;', ''],
+  // A receipt goes ahead of a read still on its way.
+  aheadseen: [L, 'if (s.reading) s.held', 'if (false) s.held'],
+  // Where that read fails, what the receipt says is lost.
+  heldlost: [L, 'if (held) take(p, x, s, held); ', ''],
   // Every email offers to add a bill.
   everyemail: [L, '!o.steps.fits(saidBy(row, p.columns()))', 'false'],
   // Two it could be do not stop it.
@@ -228,6 +238,35 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
     R.ok('one that cannot be read is not called not sent', /could not be read/.test(await side(page)) && !/Not sent/.test(await side(page)), await side(page));
     R.eq(await sends(page), 0, 'nothing was sent anywhere');
     R.eq(errors.join(), '', 'no error on the page');
+
+    R.test('5a. one a person chose that is found as well, and reads that cross', () => {});
+    // The panel itself, over a database whose reads the test lets go one by one.
+    const crossed = await page.evaluate(async ([U, C, b]) => {
+      const L = await import('/v2/record-links.mjs?v=5'), row = { _key: 'z', Subject: 'Invoice 55', From: 'Quiet Dye House <ap@quiet.example>', _full: 'Invoice 55 for $50.00.', _pick: { bill: b } };
+      let rec = { id: b, invoice_number: '55', vendor_name: 'Quiet Dye House', amount_due: 50, due_date: '2027-01-05', workflow_status: 'approved', completed: false, melio_forwarded_at: null }, holds = null, changed, seen;
+      const q = () => { const d = JSON.stringify([rec]); const p = holds ? new Promise((go, no) => holds.push((bad) => (bad ? no(Error('no')) : go({ data: JSON.parse(d) })))) : Promise.resolve({ data: JSON.parse(d) }); const t = new Proxy({}, { get: (_, k) => (k === 'then' ? p.then.bind(p) : () => t) }); return t; };
+      const nodes = [], box = document.createElement('div'); document.body.append(box);
+      const rl = L.create({ db: { from: q }, companyId: C, close() {}, record: async (h, r, c) => { changed = c; return true; }, steps: { withSent: async (x) => x, fits: () => false, line: (r, c, s) => { seen = s; const n = document.createElement('i'); nodes.push(n); return n; } } });
+      const words = document.createElement('p'); words.textContent = 'Invoice 55 for $50.00.';
+      box.append(words, rl.panel('z', 'w', { row: () => row, columns: () => [{ name: 'Subject', field: 'subject' }, { name: 'From', field: 'from' }], text: words, edit: true, pick() {} }));
+      const tick = () => new Promise((d) => setTimeout(d, 30)), says = () => [box.querySelector('[data-link-why]')?.textContent, box.querySelector('.rl-facts')?.textContent, [...box.querySelectorAll('mark')].map((m) => m.textContent).join()].join(' | ');
+      const out = {}; await tick(); out.before = says(); box.querySelector('[data-link-open]').click(); await tick();
+      const old = { ...rec, amount_due: 75 }; seen(old); out.chosen = says();
+      // A receipt read from before the bill was changed, let go after it.
+      const stale = seen; rec = { ...rec, amount_due: 80 }; changed(); await tick(); out.changed = says(); stale(old); out.late = says();
+      // Two reads after two changes, the first let go last.
+      holds = []; rec = { ...rec, amount_due: 81 }; changed(); rec = { ...rec, amount_due: 82 }; changed(); holds[1](); await tick(); holds[0](); await tick(); out.last = says();
+      // A receipt lands while a read is on its way: that read decides, or the receipt where it fails.
+      holds = []; rec = { ...rec, amount_due: 83 }; changed(); seen(old); out.waits = says(); holds[0](); await tick(); out.decides = says();
+      holds = []; changed(); seen({ ...rec, amount_due: 84 }); holds[0](true); await tick(); out.fails = says();
+      rl.left(); box.remove(); return out;
+    }, [USER, CO.id, id(5)]);
+    const due = ' · due Jan 5, 2027 | ', own = 'Chosen by you | $';
+    R.eq(crossed.before, own + '50.00' + due + '55,$50.00', 'chosen, and found');
+    R.eq(crossed.chosen, own + '75.00' + due + '55', 'the old amount is not marked in the email either');
+    R.eq([crossed.changed, crossed.late].join(), [own + '80.00' + due + '55', own + '80.00' + due + '55'].join(), 'a receipt drawn over since changes nothing');
+    R.eq(crossed.last, own + '82.00' + due + '55', 'the last read counts, whichever lands last');
+    R.eq([crossed.waits, crossed.decides, crossed.fails].join(), ['82', '83', '84'].map((n) => own + n + '.00' + due + '55').join(), 'and a receipt does not go ahead of one on its way');
 
     R.test('5b. when it does not go through', () => {});
     const broke = await open(tables()); await openRow(broke, 'a'); await broke.click('[data-bill-add-open]');

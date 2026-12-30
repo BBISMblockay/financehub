@@ -174,25 +174,37 @@ export function create(o) {
     return n;
   }
 
-  /** One bill read again, where it stands: what is open under it stays open. */
+  /** One bill read again, where it stands: what is open under it stays open.
+   *  Only the last such read counts; one that fails leaves it as it was. */
   async function again(p, x, s) {
-    try {
-      const [rec] = await o.steps.withSent(await read(table('payment_requests', BILL).eq('id', x.rec.id)));
-      if (at !== p || !rec || !s.line.isConnected) return;
-      if (take(p, x, s, rec)) { const next = steps(p, x, s); s.steps.replaceWith(next); s.steps = next; }
-    } catch { /* it stays as it was read */ }
+    const mine = s.reading = s.turn = (s.turn || 0) + 1;
+    const [rec] = await read(table('payment_requests', BILL).eq('id', x.rec.id)).then(o.steps.withSent).catch(() => []);
+    if (s.reading !== mine) return;
+    const held = s.held; s.reading = 0; s.held = null;
+    if (at !== p || !s.line.isConnected) return;
+    if (!rec) { if (held) take(p, x, s, held); return; }
+    if (take(p, x, s, rec)) { const next = steps(p, x, s); s.steps.replaceWith(next); s.steps = next; }
   }
-  /** What was just read of a bill, in its line and in what it was matched by.
-   *  One the email no longer agrees with is looked for again: false. */
+  /** What was just read of a bill, in its line and in what it was matched by,
+   *  also where a person chose one that is found as well. One the email no
+   *  longer agrees with is looked for again: false. */
   function take(p, x, s, rec) {
-    const row = p.row(), by = x.own || !row ? x.by : signs(rec, saidBy(row, p.columns()));
-    x.rec = rec;
-    if (!x.own && !by.length) { void load(p); return false; }
-    x.by = by; if (!x.own) s.why.textContent = reason(x);
+    const row = p.row(), by = row ? signs(rec, saidBy(row, p.columns())) : null;
+    for (const f of [x, ...p.found.linked, ...p.found.possible]) if (typeOf(f.rec) === 'bill' && f.rec.id === rec.id) { f.rec = rec; if (by && !f.own) f.by = by; }
+    if (!x.own && !x.by.length) { void load(p); return false; }
+    if (!x.own) s.why.textContent = reason(x);
     const next = line(x, s.act); s.line.replaceWith(next); s.line = next;
     marked(p); tell(p); return true;
   }
-  const steps = (p, x, s) => o.steps.line(x.rec, () => again(p, x, s), (rec) => { if (at === p && s.line.isConnected) take(p, x, s, { ...x.rec, ...rec }); });
+  /** What its receipt read is the bill's too: not from one that has been drawn
+   *  over since, and not ahead of a read that is still on its way. */
+  function steps(p, x, s) {
+    const node = o.steps.line(x.rec, () => again(p, x, s), (rec) => {
+      if (at !== p || s.steps !== node || !s.line.isConnected) return;
+      if (s.reading) s.held = { ...x.rec, ...rec }; else take(p, x, s, { ...x.rec, ...rec });
+    });
+    return node;
+  }
   const stand = (p, x, act, why) => { const s = { act, why, line: line(x, act) }; s.steps = steps(p, x, s); s.changed = () => again(p, x, s); return s; };
   /** Not in SILO yet: added from the invoice a person chooses. With others it
    *  could be, only once they say it is none of them. */
