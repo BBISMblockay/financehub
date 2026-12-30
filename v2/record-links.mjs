@@ -255,6 +255,8 @@ export function create(o) {
       p.found = found; p.chosen = own;
     } catch { if (p.turn !== mine) return; p.error = true; }
     p.busy = false; paint(p);
+    // The bill it is about, as SILO has it now: what a payment is checked against.
+    if (!p.error && p.bill) p.bill(chose(p.found, p.chosen).done.filter((x) => typeOf(x.rec) === 'bill').map(({ rec }) => [rec.id, rec.vendor_name || '', rec.invoice_number || '', Number(rec.amount_due) || 0].join(' ')).sort().join('|'));
   }
 
   return {

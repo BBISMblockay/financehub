@@ -71,7 +71,9 @@ const MUTATIONS = {
   // One already open when it is turned off stays open.
   moneyopen: [B, 'if (off && !st.moneyOff && records) records.left();', ''],
   // The checks ticked for one bill stand for another.
-  picktick: [B, '          recheck(r);\n', ''],
+  picktick: [B, 'delete st.bills[key]; recheck(r);', 'delete st.bills[key];'],
+  // The bill's amount changed in SILO and the row still says Verified.
+  billmoved: [B, 't.about !== undefined && t.about !== about', 'false'],
   // It is there for every company.
   everyone: [T, "S.on.links = on('email_links');", 'S.on.links = true;'],
 };
@@ -286,7 +288,13 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
     await openRow(pay, 'b'); await pay.click(`[data-link-pick="${id(2)}"]`); await settled(pay);
     for (const k of ['bill', 'sender', 'number']) await pay.check(`[data-check="${k}"]`);
     const ticks = () => pay.$$eval('[data-check]', (l) => l.filter((x) => x.checked).length); R.eq(await ticks(), 3);
-    await pay.click('[data-link-unpick]'); await settled(pay); R.eq(await ticks(), 0, 'another bill is not the one that was checked');
+    R.eq(await pay.evaluate(() => { document.querySelector('[data-link-unpick]').click(); return [...document.querySelectorAll('[data-check]')].filter((x) => x.checked).length; }), 0, 'gone at the press'); await settled(pay); R.eq(await ticks(), 0, 'another bill is not the one that was checked');
+    await openRow(pay, 'a'); for (const k of ['bill', 'sender', 'number']) await pay.check(`[data-check="${k}"]`);
+    const again = async () => { await pay.click('[data-side-close]'); await openRow(pay, 'a'); };
+    await again(); R.eq([await ticks(), await pay.getAttribute('[data-row-checks]', 'data-row-checks')].join(), '3,verified', 'the same bill keeps them');
+    await pay.evaluate((b) => { window.__FIXTURE_TABLES__.payment_requests.find((x) => x.id === b).amount_due = 99000; }, id(1));
+    await again(); R.eq([await ticks(), await pay.getAttribute('[data-row-checks]', 'data-row-checks')].join(), '0,open', 'another amount on the bill SILO matched does not');
+    await pay.waitForTimeout(1500); R.eq(await pay.evaluate(() => { const u = window.__QUERIES__.filter((q) => q.table === 'silo_builds' && q._op === 'update'); return !!u[u.length - 1].patch.rows.find((r) => r._key === 'a')._checks; }), false, 'and that is saved');
     R.eq(errors.join('|'), '');
   } finally { await suite.close(); }
 

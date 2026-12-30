@@ -16,7 +16,7 @@
  * the schedule runs (a verbatim copy, pinned by a test).
  */
 import * as C from './silo-build-core.mjs?v=10';
-import { saidBy } from './record-links.mjs?v=2';
+import { saidBy } from './record-links.mjs?v=3';
 import * as V from './silo-build-views.mjs?v=3';
 import * as B from './silo-build-brief.mjs?v=1';
 import * as R from './silo-reply-match.mjs?v=4';
@@ -1184,7 +1184,7 @@ function drawWhatIf(host, b, bi, ctl) {
 export function mount(host, build, o) {
   const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null, touched: false, problem: '', question: null, draft: o.changed === true,
     // `wait`: something here is only kept by Save. Without it, what is typed saves itself.
-    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, pick: null, picks: {}, writing: null, briefTurn: null, lines: { ...(o.lines || {}) }, more: false, arranging: false, phone: false, moved: false, auto: false, before: null, away: [], toBlock: null, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
+    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, bills: {}, filling: 0, filled: null, turn: null, pick: null, picks: {}, writing: null, briefTurn: null, lines: { ...(o.lines || {}) }, more: false, arranging: false, phone: false, moved: false, auto: false, before: null, away: [], toBlock: null, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
   delete st.build.did; delete st.build.edited; delete st.build.undone;
   // A change made from the instructions is shown where it was written, and
   // words whose change did not come back are still there to try again.
@@ -1275,7 +1275,12 @@ export function mount(host, build, o) {
       const at = root.querySelector('[data-filter' + (name === null ? '' : '="' + CSS.escape(name) + '"') + ']'); if (at) at.focus({ preventScroll: true });
     },
     tick(key, check, on) {
-      const g = grid(); st.build.rows = st.build.rows.map((r) => (String(r._key) === String(key) ? B.ticking(r, g.pay, check, on, o.userId, new Date().toISOString(), g.columns) : r)); typedNow(true);
+      const g = grid(), about = st.bills[key]; st.build.rows = st.build.rows.map((r) => {
+        if (String(r._key) !== String(key)) return r;
+        const t = B.ticking(r, g.pay, check, on, o.userId, new Date().toISOString(), g.columns);
+        if (on && about !== undefined && t._checks && t._checks[check]) t._checks[check].about = about;
+        return t;
+      }); typedNow(true);
       const at = root.querySelector('[data-check="' + check + '"]'); if (at) at.focus({ preventScroll: true });
     },
     pick(id, value = null) {
@@ -1314,11 +1319,18 @@ export function mount(host, build, o) {
       if (!records || !fromApp(st.build) || row._manual) return null;
       const key = String(row._key), now = () => (st.build.rows || []).find((r) => String(r._key) === key);
       return records.panel(key, saidBy(row, g.columns).words, { text: body, edit: mine(), row: now, columns: () => grid().columns,
+        /** The bill as it is now: ticks made about another one, or another amount, go. */
+        bill(about) {
+          const r = now(), held = r && r._checks && Object.values(r._checks); st.bills[key] = about;
+          if (!held || !mine() || held.every((t) => t.about === about)) return;
+          if (held.some((t) => t.about !== undefined && t.about !== about)) delete r._checks; else for (const t of held) t.about = about;
+          recheck(r); typedNow(false);
+        },
         pick(type, id) {
           const r = now(); if (!r) return;
           const next = { ...r._pick }; if (id) next[type] = id; else delete next[type];
           if (Object.keys(next).length) r._pick = next; else delete r._pick;
-          recheck(r);
+          delete st.bills[key]; recheck(r);
           typedNow(false);
         } });
     },
