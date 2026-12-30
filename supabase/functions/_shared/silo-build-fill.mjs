@@ -95,40 +95,48 @@ function namesDay(words, date, from) {
       || [[n, 'day'], [n / 7, 'week']].some(([k, unit]) => k > 0 && Number.isInteger(k) && l !== 'en' && said.includes(plain(new Intl.NumberFormat(l, { style: 'unit', unit, unitDisplay: 'long' }).format(k)).trimEnd())));
   });
 }
-/** The day these words count to from `base`, where they hold one count of days
- *  and nothing else that could be one. A model gets business days wrong. What
- *  stands around them in the row can say otherwise: a range, a part of a day,
- *  or a count from some other day ("30 days after delivery"). */
-const flat = (v) => String(v ?? '').normalize('NFKC').toLowerCase().replace(/[*_\s]+/g, ' ').trim();
+/** Do these words count days or weeks, in any language a date is read in? */
 const digits = (v) => String(v ?? '').toLowerCase().replace(/\p{L}+/gu, (w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w));
-const numbered = (v) => plain(digits(v));
 const COUNTS = / ((\d+|an?) (business |working |calendar )?(day|week|hour)s?|net \d+) /;
-const COUNT_ELSEWHERE = /\d\s*(?:[.,–—-]|to|or|and)\s*\d+\s*(?:(?:business|working|calendar)\s+)?(?:day|week|hour)|(?:(?:day|week|hour)s?|\bnet \d+),?\s+(?:before|after|from|of|prior|following|until|till)\b(?!\s+(?:today|now|receipt(?! of (?!this))|receiving this|this (?:email|message|letter|notice))\b)/;
-const LONG_AGO = /(?:day|week|hour)s?\s+(?:past|overdue|late|ago)\b/;
-/** Do these words count days, weeks or hours, in any language a date is read in? */
 function isCount(words) {
-  const said = numbered(words);
-  return COUNTS.test(said) || [...said.matchAll(/(?<= )\d{1,3}/g)].some(([n]) => LANGS.some((l) => ['day', 'week', 'hour'].some((unit) =>
+  const said = plain(digits(words));
+  return COUNTS.test(said) || [...said.matchAll(/(?<= )\d{1,3}/g)].some(([n]) => LANGS.some((l) => ['day', 'week'].some((unit) =>
     said.includes(plain(new Intl.NumberFormat(l, { style: 'unit', unit, unitDisplay: 'long' }).format(n)).trimEnd()))));
 }
-function countsElsewhere(words, row) {
-  const w = digits(flat(words)), all = digits(flat(row)), i = all.indexOf(w);
-  const around = i < 0 ? w : all.slice(Math.max(0, i - 8), i) + w + all.slice(i + w.length, i + w.length + 40).split(/[.!?;](?: |$)/)[0];
-  return COUNT_ELSEWHERE.test(around) || (LONG_AGO.test(around) && !LONG_AGO.test(w));
-}
-/** The column holding the day the message was sent, by what its source calls it. */
-const isSent = (field, row) => { const last = String(field || '').split('.').pop(); return /^(internal_?date|(sent|received)(_?(at|on|date|date_?time))?|(date|time)_?(sent|received)|message_?date)$/i.test(last) || (!!row._full && /^(date|timestamp)$/i.test(last)); };
-function countedDay(words, base) {
-  const said = numbered(words);
-  const counts = [...said.matchAll(/(?<= )(?:(\d{1,3}) (business |working |calendar )?(days?|weeks?|hours?)(?! (?:past due|overdue|late|ago) )|net (\d{1,3}))(?= )/g)];
+// The day a count leads to is worked out only where the sentence reads as a
+// plain deadline from the message itself. A date once in is not asked again,
+// so any wording not listed here leaves the cell blank: a range, a part of a
+// day, "30 days after delivery", "overdue by 3 days".
+const flat = (v) => digits(String(v ?? '').replace(/[*_>|]+/g, ' ').replace(/\s*\n\s*\n\s*/g, ' ¶ ').replace(/\s+/g, ' ')).replace(/\bnet-(?=\d)/g, 'net ').replace(/(\d)-(?=(business|working|calendar|day|week|hour)s?\b)/g, '$1 ').replace(/(?<![\p{L}\p{N}])an? (?=(day|week|hour)\b)/gu, '1 ').trim();
+const COUNT = /(?<![\p{L}\p{N}])(?:net (\d{1,3})(?: days)?|(\d{1,3})(?: ?\(\d{1,3}\))? (business |working |calendar )?(day|week|hour)s?)(?![\p{L}\p{N}])/gu;
+const THIS = '(?:today|now|(?:receipt of |receiving |the date of )?this (?:email|message|letter|notice)|receipt(?! of))';
+const LEAD = /(?:^|[^\p{L}\p{N}])(?:within|in|within the next|in the next|within a period of|no later than|you have|have)(?: just| only)? $/u;
+const TAIL = new RegExp(`^(?: (?:from|of|after) ${THIS}\\b)?(?:$|[.!?;:,)]| ¶| (?:please|to(?! \\d)|or(?! \\d)|and(?! [\\da])|so|if|otherwise|by|at the latest)\\b)`);
+const FROM_THIS = new RegExp(`^ (?:from|of|after) ${THIS}\\b`);
+const EVENT = /\b(?:after|upon|once|when|since|following|before|until|till|prior|post|advance|from|delivery|overdue|over due|past|arrears|delinquent|beyond|behind|late(?! (?:fee|charge|payment|penalt))|ago|earlier|last)\b/;
+function countedDay(words, base, row) {
+  const w = flat(words), all = flat(row), counts = [...w.matchAll(COUNT)];
   if (counts.length !== 1) return undefined;
-  const [, n, how, unit, net] = counts[0], at = new Date(base + 'T12:00:00Z');
-  let left = Number(net ?? n) * (/^week/.test(unit || '') ? 7 : 1);
-  if (/^hour/.test(unit || '')) left /= 24;
-  if (!Number.isInteger(left) || (/^(business|working)/.test(how || '') && !/^day/.test(unit))) return undefined;
-  while (left > 0) { at.setUTCDate(at.getUTCDate() + 1); if (!/^(business|working)/.test(how || '') || ![0, 6].includes(at.getUTCDay())) left -= 1; }
+  const [said, net, n, how, unit] = counts[0], business = /^(business|working)/.test(how || '');
+  let found = 0;
+  for (let i = all.indexOf(w); i >= 0; i = all.indexOf(w, i + 1)) {
+    const at = i + counts[0].index, before = all.slice(0, at), after = all.slice(at + said.length);
+    if (/[\p{L}\p{N}]$/u.test(all.slice(0, i)) && /^[\p{L}\p{N}]/u.test(w)) { if (/\d$/.test(before)) continue; return undefined; }
+    const start = before.split(/[.!?;](?= )|¶/).pop(), rest = after.split(/[.!?;](?= |$)|¶/)[0];
+    const own = FROM_THIS.test(after), told = `${start.replace(/\bfrom\b(?! (?:the |your )?(?:date|day|invoice|shipment|receipt)\b)/g, '')} ${rest.replace(FROM_THIS, '').replace(/\bafter (?:that|which|this)\b/g, '')}`;
+    const led = net ? !/(?:\d|[\/⁄,–—−~-]|\b(?:to|or|and|half)) ?$/.test(before) && !/^ ?[\/⁄,–—−~-] ?\d/.test(after) && !/\bnet \d/.test(rest) : LEAD.test(before) || (own && !/(?:\d|[\/⁄–—−~-]|\b(?:to|or|and|half)) ?$/.test(before));
+    if (!led || !TAIL.test(after) || EVENT.test(told)) return undefined;
+    found += 1;
+  }
+  let left = Number(net ?? n) * (unit === 'week' ? 7 : 1);
+  if (unit === 'hour') left /= 24;
+  if (!found || !Number.isInteger(left) || (business && unit !== 'day')) return undefined;
+  const at = new Date(base + 'T12:00:00Z');
+  while (left > 0) { at.setUTCDate(at.getUTCDate() + 1); if (!business || ![0, 6].includes(at.getUTCDay())) left -= 1; }
   return iso(at);
 }
+/** The column holding the day the message was sent, by what its source calls it. */
+const isSent = (field, row) => !!row._full && !/invoice|deliver|ship|order|payment|due/i.test(field || '') && /(^|\.)(internal_?date|(sent|received)(_?(at|on|date|date_?time))?|(date|time)_?(sent|received)|message_?date|date|timestamp)$/i.test(field || '');
 /** Does the column's description name this field as a field, and not only use the word? */
 function asksField(fill, name) {
   const n = String(name || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -150,11 +158,17 @@ export function dateFromRow(col, date, words, row, columns, today) {
   }
   const told = tells.find((t) => holds(t, words));
   if (told === undefined) return undefined;
-  // A count needs the one day it starts from: when the message was sent.
-  const counts = isCount(words), sentOn = sent.map(stampDays), one = new Set(sentOn.map((d) => d[0])).size === 1 && !countsElsewhere(words, told) ? sentOn[0] : [];
-  const days = counts ? one : stamps.length ? stamps.flatMap(stampDays) : [today];
-  if (date && namesDay(words, date, days)) return date;
-  return counts && one.length ? countedDay(words, one[0]) : undefined;
+  if (!isCount(words)) return date && namesDay(words, date, stamps.length ? stamps.flatMap(stampDays) : [today]) ? date : undefined;
+  // What else the words name stands on its own: a written day, or "Friday".
+  const rest = flat(words).replace(COUNT, ' ');
+  if (date && !isCount(rest) && namesDay(rest, date, stamps.length ? stamps.flatMap(stampDays) : [today])) return date;
+  // A count needs the one day it starts from: when the message was sent, as
+  // the source wrote it.
+  const sentOn = sent.map(stampDays), base = new Set(sentOn.map((d) => d[0])).size === 1 ? sentOn.find((d) => d.length > 1)?.[1] || sentOn[0][0] : null;
+  if (!base) return undefined;
+  if (date && date < base && namesDay(words, date, [base])) return date;
+  if (COUNTS.test(plain(digits(words)))) return countedDay(words, base, told);
+  return date && namesDay(words, date, [base]) ? date : undefined;
 }
 
 async function callModel({ fetchImpl, apiKey, body, deadline, clock }) {

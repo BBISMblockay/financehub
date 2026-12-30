@@ -22,6 +22,9 @@
 //   elsewhere  "30 days after delivery" is counted from the day it was sent
 //   overdueahead "3 days" of "3 days overdue" is counted forward
 //   englishonly "3 días" is counted from today
+//   anylead    a count is counted whatever stands before it
+//   firstonly  only the first place the words stand in is looked at
+//   utcday     a message sent in the evening is counted from the next day
 //   anystamp   any date in the row is taken for the day it was sent
 //   rownames   a source field called row stands in for the row's number
 import { test } from 'node:test';
@@ -32,7 +35,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_FILL_MUTATION || '';
-const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere', 'anystamp', 'overdueahead', 'englishonly'];
+const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere', 'anystamp', 'overdueahead', 'englishonly', 'anylead', 'firstonly', 'utcday'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const dir = await mkdtemp(join(tmpdir(), 'build-fill-'));
 await cp(new URL('../../supabase/functions/', import.meta.url), dir, { recursive: true });
@@ -56,16 +59,19 @@ if (MUT === 'rownames') await swap(FILL, 'from: about,', 'from: about, ...about,
 if (MUT === 'purposeless') await swap(FILL, 'const system = why ?', 'const system = false ?');
 if (MUT === 'runforgets') await swap(RUN, 'purpose: build.spec?.words?.purpose?.t, ', '');
 if (MUT === 'anydate') await swap(FILL, "if (c.type === 'date' && may", "if (false && may");
-if (MUT === 'uncounted') await swap(FILL, '? countedDay(words, one[0]) :', '? undefined :');
+if (MUT === 'uncounted') await swap(FILL, 'return countedDay(words, base, told)', 'return undefined');
 if (MUT === 'weekendcounts') await swap(FILL, "![0, 6].includes(at.getUTCDay())) left -= 1", 'true) left -= 1');
-if (MUT === 'elsewhere') await swap(FILL, ' && !countsElsewhere(words, told)', '');
-if (MUT === 'overdueahead') await swap(FILL, '|| (LONG_AGO.test(around) && !LONG_AGO.test(w))', '');
-if (MUT === 'englishonly') await swap(FILL, 'counts = isCount(words)', 'counts = COUNTS.test(numbered(words))');
+if (MUT === 'elsewhere') await swap(FILL, '!TAIL.test(after) || EVENT.test(told)', 'false');
+if (MUT === 'overdueahead') await swap(FILL, 'overdue|over due|past|arrears|delinquent|', '');
+if (MUT === 'englishonly') await swap(FILL, '!isCount(words)', '!COUNTS.test(plain(digits(words)))');
+if (MUT === 'anylead') await swap(FILL, '!led || ', '');
+if (MUT === 'firstonly') await swap(FILL, '    found += 1;', '    found += 1; break;');
+if (MUT === 'utcday') await swap(FILL, 'sentOn.find((d) => d.length > 1)?.[1] || ', '');
 if (MUT === 'anystamp') await swap(FILL, 'if (stamp && isSent(c?.field, row))', 'if (stamp)');
-if (MUT === 'sentday') await swap(FILL, 'date && namesDay(words, date, days)', 'date');
+if (MUT === 'sentday') await swap(FILL, 'date && namesDay(words, date, stamps.length', 'date && (true || stamps.length');
 if (MUT === 'stampwords') await swap(FILL, 'if (!stamp || asksField(col.fill, name)) tells', 'tells');
 if (MUT === 'anyfield') await swap(FILL, 'asksField(col.fill, name)', "holds(col.fill, name)");
-if (MUT === 'fromtoday') await swap(FILL, 'stamps.length ? stamps.flatMap(stampDays) : [today]', '[today]');
+if (MUT === 'fromtoday') await swap(FILL, 'if (!isCount(words)) return date && namesDay(words, date, stamps.length ? stamps.flatMap(stampDays) : [today])', 'if (!isCount(words)) return date && namesDay(words, date, [today])');
 const F = await import(pathToFileURL(join(dir, FILL)).href);
 const H = await import(pathToFileURL(join(dir, RUN)).href);
 const C = await import(pathToFileURL(join(dir, CORE)).href);
@@ -274,6 +280,17 @@ test('a date goes in only on words of the row that name it', async () => {
   assert.equal(await fill('1月4日までに', '2027-01-04', '1月4日', { columns: sentless }), '2027-01-04', 'a written day needs none');
   assert.equal(await fill('Reply within 3 days', null, 'within 3 days', { columns: invoiced('Received', 'invoice_date') }), '', 'an invoice date is not it');
   assert.equal(await fill('Reply within 3 days', null, 'within 3 days', { columns: [{ name: 'Subject', type: 'date', field: 'invoice_date' }, { name: 'Received', type: 'date', field: 'messages.0.date' }, cols[2]] }), '2027-01-01', 'another date column first');
+  for (const field of ['invoice.date', 'delivery.received_date']) assert.equal(await fill('Reply within 3 days', null, 'within 3 days', { columns: invoiced('Received', field) }), '', field);
+  // Counted only where the sentence reads as a deadline from the message itself; any other wording is left blank, whatever date came with it.
+  for (const [full, words] of [
+    ['Pay within twenty-five days', 'within twenty-five days'], ['Pay within 2½ days', 'within 2½ days'], ['Pay in 1 1/2 weeks', '1 1/2 weeks'], ['Reply in 3/5 days', '3/5 days'], ['Reply in 3 days to 5 days', '5 days'], ['Reply in 3−5 days', '3−5 days'], ['Terms: net 30/60', 'net 30'], ['Terms: net 30 or net 60', 'net 30'], ['In a week and a half', 'a week'],
+    ['Pay within 30 days upon delivery', 'within 30 days'], ['Upon delivery, payment is due within 30 days', 'within 30 days'], ['Pay within 30 days (from the invoice date)', 'within 30 days'], ['Terms net-30 from the invoice date', 'net 30'], ['Send 5 days in advance of the event', '5 days'],
+    ['Payment is overdue by 3 days', 'overdue by 3 days'], ['It is 3 days, overdue', '3 days'], ['3 days in arrears', '3 days'], ['It is now overdue, as we asked for it in 3 days', 'in 3 days'], ['Down for the last 3 days', '3 days'],
+    ['We ship in 13 days. Pay within 3 days after delivery.', '3 days'], ['Reply in 3 days. We ship 3 days after payment.', '3 days'], ['Lead time 3 days. Payment is due 3 days after delivery.', '3 days'],
+  ]) for (const date of [null, '2027-01-01', '2027-01-03', '2027-01-05', '2027-01-12', '2027-01-28', '2027-01-23']) assert.equal(await fill(full, date, words), '', `${full} (${date})`);
+  for (const [full, words, day] of [['> It expires in three days.\n>\n> Later news', 'in three days', '2027-01-01'], ['Pay within 3 days to avoid late fees', 'within 3 days', '2027-01-01'], ['Within 5 days of the date of this email', 'Within 5 days', '2027-01-03'], ['Pay within 5 days, after which a fee applies', 'within 5 days', '2027-01-03'], ['Due within three (3) business days', 'three (3) business days', '2027-01-01']]) assert.equal(await fill(full, null, words), day, full);
+  assert.equal(await fill('Need it Friday, 2 days before launch', '2027-01-01', 'Friday, 2 days before launch'), '2027-01-01', 'the weekday stands on its own');
+  assert.equal(await fill('Reply within 3 days', null, 'within 3 days', { received: 'Tue, 29 Dec 2026 20:00:00 -0800' }), '2027-01-01', 'the day as it was written there');
   assert.equal(await fill('We need it tomorrow', '2026-12-31', 'tomorrow', { columns: sentless }), '2026-12-31', 'words that count nothing go as before');
   for (const [full, words, day] of [['Update it within 3 days. After that it closes.', 'within 3 days', '2027-01-01'], ['Within 3 days of receipt', 'Within 3 days', '2027-01-01'], ['Reply within 3 days. It is 60 days past due.', 'within 3 days', '2027-01-01'], ['Reply 2 days from today', '2 days', '2026-12-31']]) assert.equal(await fill(full, null, words), day, full);
   assert.equal(await fill('Balance of $4.00 and 1,004', '2027-01-04', 'Balance of $4.00 and 1,004'), '', 'an amount is not a day');
