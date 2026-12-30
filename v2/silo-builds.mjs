@@ -569,6 +569,7 @@ export function laidOver(base, mine, now, lost = []) {
     const ticks = { ...r._checks }, hereT = m._checks || {}, thenT = w._checks || {};
     const tick = (t) => (t ? [t.by, t.at, t.of] : null);   // the bill it was made beside is no change of the person's
     for (const [k] of B.CHECKS) if (!same(tick(hereT[k]), tick(thenT[k]))) { if (hereT[k]) ticks[k] = hereT[k]; else delete ticks[k]; }
+    for (const [k, t] of Object.entries(ticks)) if (t.about === undefined && hereT[k] && hereT[k].about !== undefined && same(tick(t), tick(hereT[k]))) ticks[k] = { ...t, about: hereT[k].about };
     if (Object.keys(ticks).length) row._checks = ticks; else delete row._checks;
     // The record a person chose here, over what the row held when it was read.
     // The bill and the PO each by itself: another tab may have chosen the other.
@@ -863,14 +864,16 @@ function drawChecks(row, grid, ctl) {
     t.addEventListener('change', () => ctl.tick(row._key, k, t.checked));
     l.append(t, el('span', null, label)); f.appendChild(l);
   }
-  sayChecks(f, row, grid);
+  sayChecks(f, row, grid, ctl.unread(row));
   return f;
 }
 /** The same checks as the row is now. They stay the same boxes, so a press that
  *  is what ended an edit still lands. */
-function sayChecks(f, row, grid) {
+function sayChecks(f, row, grid, unread) {
   const pay = B.checksOf(row, grid.pay, grid.columns);
   if (!pay) { f.remove(); return; }
+  // Its message is what links a bill: until it is read, nothing was compared.
+  if (unread) pay.verified = false;
   f.className = 'sb-pay' + (pay.changed ? ' is-changed' : ''); f.setAttribute('data-row-checks', pay.verified ? 'verified' : 'open');
   f.querySelector('legend').textContent = pay.verified ? 'Verified' : (pay.changed ? 'Bank details changed. ' : '') + 'Verify before paying';
   for (const t of f.querySelectorAll('[data-check]')) t.checked = pay.done[t.getAttribute('data-check')];
@@ -1263,7 +1266,7 @@ export function mount(host, build, o) {
   function recheck(row) {
     const g = grid(); if (row._checks && !B.heldChecks([row], g)[0]._checks) delete row._checks;
     const box = g.pay && root.querySelector('[data-row-side="' + CSS.escape(String(row._key)) + '"] [data-row-checks]');
-    if (box) sayChecks(box, row, g);
+    if (box) sayChecks(box, row, g, ctl.unread(row));
   }
   const refuses = (skill) => { if (!B.noMoney(st.build.spec)) return false; if (!catalog) { void learn(); return true; } return B.moneyAction(skill, catalog.get(skill)); };
 
@@ -1314,6 +1317,7 @@ export function mount(host, build, o) {
       if (row && !row._full && !row._miss) void ctl.readRow(key);
     },
     reading: (row) => st.reads[String(row._key)],
+    unread: (row) => !!records && fromApp(st.build) && !!grid().detail && !row._manual && !row._full && !row._miss,
     /** The bill or PO an email is about: only for rows read from a connected app. */
     links(row, body) {
       const g = grid();

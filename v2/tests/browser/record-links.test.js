@@ -75,9 +75,13 @@ const MUTATIONS = {
   // The bill's amount changed in SILO and the row still says Verified.
   billmoved: [B, 't.about !== undefined && t.about !== about', 'false'],
   // A bill looked for before the message was read counts.
-  toosoon: [L, '(p.whole && !p.whole())', 'false'],
+  toosoon: [L, '!whole) return;', 'false) return;'],
   // Which bill a check was made beside is taken for a change made here.
   stampwins: [B, 'const tick = (t) => (t ? [t.by, t.at, t.of] : null);', 'const tick = (t) => t;'],
+  // A message that could not be read, and the row says Verified.
+  unreadsure: [B, 'if (unread) pay.verified = false;', ''],
+  // A stamp is lost where two saves meet.
+  stamplost: [B, 'ticks[k] = { ...t, about: hereT[k].about };', ';'],
   // It is there for every company.
   everyone: [T, "S.on.links = on('email_links');", 'S.on.links = true;'],
 };
@@ -320,10 +324,14 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
     const lean = await suite.open('/v2/today.html?canvas=beacon&build=' + BUILD, lite, { ...opts, edge: { ...EDGE, 'silo-action-run': { body: { ok: true, structured: { text: full } } } } }); await until(lean, () => document.querySelector('[data-canvas-build] tr[data-row="a"]'));
     await lean.click('tr[data-row="a"] [data-row-open]'); await until(lean, () => !!document.querySelector('[data-row-full]')); await settled(lean); await lean.waitForTimeout(500);
     R.eq(await lean.$$eval('[data-check]', (l) => l.filter((x) => x.checked).length), 3, 'a bill looked for before the message is read clears nothing');
+    const deaf = await suite.open('/v2/today.html?canvas=beacon&build=' + BUILD, lite, { ...opts, edge: { ...EDGE, 'silo-action-run': { body: { ok: false, error: 'The mailbox is not connected' } } } }); await until(deaf, () => document.querySelector('[data-canvas-build] tr[data-row="a"]'));
+    await deaf.click('tr[data-row="a"] [data-row-open]'); await settled(deaf); await deaf.waitForTimeout(500);
+    R.eq(await deaf.evaluate(() => [document.querySelectorAll('[data-check]:checked').length, document.querySelector('[data-row-checks]').dataset.rowChecks].join()), '3,open', 'a message that could not be read keeps them, and is not verified');
     // Taken back in another tab: opening the row here does not bring it back.
     const B2 = await rulesOfBuilds(), base = { spec: kb.spec, rows: [BR.CHECKS.reduce((r, [k]) => BR.ticking(r, kg.pay, k, true, USER, 'now', kg.columns), ROWS[0].Kind ? ROWS[0] : { ...ROWS[0], Kind: 'Bill' })] }, copy = (x) => JSON.parse(JSON.stringify(x));
     const here = copy(base), there = copy(base); for (const t of Object.values(here.rows[0]._checks)) t.about = 'x'; delete there.rows[0]._checks.sender;
     R.eq(Object.keys(B2.laidOver(base, here, there).rows[0]._checks).join(), 'bill,number', 'one taken back elsewhere stays back');
+    R.eq(B2.laidOver(base, here, { ...copy(base), title: 'Renamed' }).rows[0]._checks.bill.about, 'x', 'and what it was made beside is kept');
     R.eq(errors.join('|'), '');
   } finally { await suite.close(); }
 

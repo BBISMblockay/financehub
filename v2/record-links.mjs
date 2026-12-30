@@ -248,7 +248,7 @@ export function create(o) {
   }
   async function load(p) {
     const mine = p.turn = ++turn; p.finding = (p.finding || 0) + 1; p.busy = true; p.error = false; paint(p);
-    const row = p.row(), picks = row ? Object.entries(row._pick || {}).filter(([t, id]) => (t === 'bill' || t === 'po') && id).map(([type, id]) => ({ type, id })) : [];
+    const whole = !p.whole || p.whole(), row = p.row(), picks = row ? Object.entries(row._pick || {}).filter(([t, id]) => (t === 'bill' || t === 'po') && id).map(([type, id]) => ({ type, id })) : [];
     try {
       const [found, own] = await Promise.all([row ? find(saidBy(row, p.columns())) : { linked: [], possible: [] }, chosen(picks)]);
       if (p.turn !== mine) return;
@@ -257,7 +257,7 @@ export function create(o) {
     p.busy = false; paint(p);
     // The bill it is about, as SILO has it now, or those it could be: what a
     // payment is checked against. Not before the message itself has been read.
-    if (p.error || !p.bill || (p.whole && !p.whole())) return;
+    if (p.error || !p.bill || !whole) return;
     const { done, possible } = chose(p.found, p.chosen), bills = (l) => l.filter((x) => typeOf(x.rec) === 'bill'), own = bills(done);
     p.bill((own.length ? own : bills(possible)).map(({ rec }) => [rec.id, rec.vendor_name || '', rec.invoice_number || '', Number(rec.amount_due) || 0].join(' ')).sort().join('|'));
   }
