@@ -82,8 +82,18 @@ const MUTATIONS = {
   // A message given up on counts as read.
   misssure: [B, '!row._manual && !row._full,', '!row._manual && !row._full && !row._miss,'],
   // It can be ticked before it is read.
-  tickblind: [B, '|| (unread && !t.checked)', ''],
-  unreadsure: [B, 'if (unread) pay.verified = false;', ''],
+  tickblind: [B, '((unread || (none', '((false || (none'],
+  // A bill SILO never found can be ticked as matching.
+  tickless: [B, "(none && t.getAttribute('data-check') === 'bill')", 'false'],
+  // Or was, and still reads as verified.
+  surenone: [B, 'if (unread || none) pay.verified = false;', 'if (unread) pay.verified = false;'],
+  // The tick that is not so stays.
+  wrongstays: [B, 'if (wrong) { delete r._checks.bill;', 'if (wrong) {'],
+  // It goes on the page and comes back with the next visit.
+  wrongunsaved: [B, 'recheck(r); if (wrong) typedNow(false); return;', 'recheck(r); return;'],
+  // The boxes are not told that nothing was found.
+  nonequiet: [B, '{ recheck(r); if (wrong) typedNow(false); return; }', '{ if (wrong) typedNow(false); return; }'],
+  unreadsure: [B, 'if (unread || none) pay.verified = false;', ''],
   // A stamp is lost where two saves meet.
   stamplost: [B, 'ticks[k] = { ...t, about: hereT[k].about };', ';'],
   // It is there for every company.
@@ -339,6 +349,21 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
     R.eq(await pays(), '3,0,open,true', 'nor is one given up on');
     await never.click('[data-row-again]'); await settled(never); await never.waitForTimeout(300); R.eq(await pays(), '3,0,open,true', 'nor when it fails again');
     await never.uncheck('[data-check="sender"]'); R.eq(await pays(), '2,1,open,true', 'a tick can be taken back, and not made, until it is read');
+    // SILO looked, and has no bill it could be.
+    const bare = JSON.parse(JSON.stringify(paying)), bb = bare.silo_builds[0]; bare.payment_requests = [];
+    for (const [k] of BR.CHECKS) bb.rows = bb.rows.map((r) => (r._key === 'b' ? BR.ticking(r, kg.pay, k, true, USER, '2026-12-30T10:00:00Z', kg.columns) : r));
+    bb.rows = bb.rows.map((r) => (r._key === 'a' ? BR.ticking(r, kg.pay, 'bill', true, USER, '2026-12-30T10:00:00Z', kg.columns) : r));
+    const none = await open(bare), says = () => none.evaluate(() => [...document.querySelectorAll('[data-check]')].map((x) => (x.checked ? 'x' : '-') + (x.disabled ? 'off' : 'on')).concat(document.querySelector('[data-row-checks]').dataset.rowChecks).join());
+    await openRow(none, 'a'); await settled(none); await none.waitForTimeout(300); R.eq(await says(), '-off,-on,-on,open', 'with no bill found, a match cannot be ticked');
+    const held = (k) => none.evaluate((key) => { const u = window.__QUERIES__.filter((q) => q.table === 'silo_builds' && q._op === 'update'); return u.length ? Object.keys(u[u.length - 1].patch.rows.find((r) => r._key === key)._checks || {}).join() : 'nothing saved'; }, k);
+    await none.waitForTimeout(1200); R.eq(await held('a'), '', 'one ticked before is taken off, and saved');
+    await none.check('[data-check="sender"]'); await none.check('[data-check="number"]'); R.eq(await says(), '-off,xon,xon,open', 'and the other two do not make it verified'); await shot(none, 'nobill');
+    await none.click('[data-side-close]'); await openRow(none, 'b'); await settled(none); await none.waitForTimeout(1500); R.eq(await says(), '-off,xon,xon,open', 'the other two stay');
+    R.eq(await held('b'), 'sender,number', 'and that is saved');
+    // Someone else's: nothing of it changes, and it does not say verified.
+    const theirs = JSON.parse(JSON.stringify(bare)); Object.assign(theirs.silo_builds[0], { created_by: 'someone-else', shared: true });
+    const seen = await open(theirs); await openRow(seen, 'b'); await settled(seen); await seen.waitForTimeout(300);
+    R.eq(await seen.evaluate(() => [document.querySelectorAll('[data-check]:checked').length, document.querySelector('[data-row-checks]').dataset.rowChecks].join()), '3,open', 'one another person ticked is not verified either');
     // Taken back in another tab: opening the row here does not bring it back.
     const B2 = await rulesOfBuilds(), base = { spec: kb.spec, rows: [BR.CHECKS.reduce((r, [k]) => BR.ticking(r, kg.pay, k, true, USER, 'now', kg.columns), ROWS[0].Kind ? ROWS[0] : { ...ROWS[0], Kind: 'Bill' })] }, copy = (x) => JSON.parse(JSON.stringify(x));
     const here = copy(base), there = copy(base); for (const t of Object.values(here.rows[0]._checks)) t.about = 'x'; delete there.rows[0]._checks.sender;

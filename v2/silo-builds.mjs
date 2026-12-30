@@ -855,6 +855,8 @@ function columnBar(col, i, ctl) {
   return box;
 }
 
+/** What `ctl.bill` holds where nothing in SILO could be the bill. */
+const NO_BILL = B.briefMark([{ _key: '', found: '' }], [{ name: 'found' }]);
 /** What a person ticks before a payment, on the details as they are now. */
 function drawChecks(row, grid, ctl) {
   if (!B.checksOf(row, grid.pay, grid.columns)) return null;
@@ -864,20 +866,20 @@ function drawChecks(row, grid, ctl) {
     t.addEventListener('change', () => ctl.tick(row._key, k, t.checked));
     l.append(t, el('span', null, label)); f.appendChild(l);
   }
-  sayChecks(f, row, grid, ctl.unread(row), ctl.mine());
+  sayChecks(f, row, grid, ctl);
   return f;
 }
 /** The same checks as the row is now. They stay the same boxes, so a press that
  *  is what ended an edit still lands. */
-function sayChecks(f, row, grid, unread, mine) {
-  const pay = B.checksOf(row, grid.pay, grid.columns);
+function sayChecks(f, row, grid, ctl) {
+  const pay = B.checksOf(row, grid.pay, grid.columns), unread = ctl.unread(row), none = ctl.billless(row);
   if (!pay) { f.remove(); return; }
   // Its message is what links a bill: until it is read, nothing was compared.
-  if (unread) pay.verified = false;
+  if (unread || none) pay.verified = false;
   f.className = 'sb-pay' + (pay.changed ? ' is-changed' : ''); f.setAttribute('data-row-checks', pay.verified ? 'verified' : 'open');
   f.querySelector('legend').textContent = pay.verified ? 'Verified' : (pay.changed ? 'Bank details changed. ' : '') + 'Verify before paying';
   // Nor can it be ticked: a tick made now would count once the message comes.
-  for (const t of f.querySelectorAll('[data-check]')) { t.checked = pay.done[t.getAttribute('data-check')]; t.disabled = !mine || (unread && !t.checked); }
+  for (const t of f.querySelectorAll('[data-check]')) { t.checked = pay.done[t.getAttribute('data-check')]; t.disabled = !ctl.mine() || ((unread || (none && t.getAttribute('data-check') === 'bill')) && !t.checked); }
 }
 /** One row in full, beside the grid: what its source gave, then its words with
  *  the signature and earlier replies folded. */
@@ -1267,7 +1269,7 @@ export function mount(host, build, o) {
   function recheck(row) {
     const g = grid(); if (row._checks && !B.heldChecks([row], g)[0]._checks) delete row._checks;
     const box = g.pay && root.querySelector('[data-row-side="' + CSS.escape(String(row._key)) + '"] [data-row-checks]');
-    if (box) sayChecks(box, row, g, ctl.unread(row), mine());
+    if (box) sayChecks(box, row, g, ctl);
   }
   const refuses = (skill) => { if (!B.noMoney(st.build.spec)) return false; if (!catalog) { void learn(); return true; } return B.moneyAction(skill, catalog.get(skill)); };
 
@@ -1320,6 +1322,8 @@ export function mount(host, build, o) {
     reading: (row) => st.reads[String(row._key)],
     // Tried and given up on is not read either.
     unread: (row) => fromApp(st.build) && !!grid().detail && !row._manual && !row._full,
+    // Looked for, and SILO has none it could be.
+    billless: (row) => st.bills[String(row._key)] === NO_BILL,
     /** The bill or PO an email is about: only for rows read from a connected app. */
     links(row, body) {
       const g = grid();
@@ -1330,8 +1334,11 @@ export function mount(host, build, o) {
         whole: () => { const r = now(); return !r || !grid().detail || !!r._full; },
         bill(found) {
           const about = B.briefMark([{ _key: '', found }], [{ name: 'found' }]);
-          const r = now(), held = r && r._checks && Object.values(r._checks); st.bills[key] = about;
-          if (!held || !mine() || held.every((t) => t.about === about)) return;
+          const r = now(); st.bills[key] = about; if (!r) return;
+          // Nothing to match: that tick says what is not so.
+          const wrong = about === NO_BILL && mine() && !!(r._checks && r._checks.bill); if (wrong) { delete r._checks.bill; if (!Object.keys(r._checks).length) delete r._checks; }
+          const held = r._checks && Object.values(r._checks);
+          if (!held || !mine() || held.every((t) => t.about === about)) { recheck(r); if (wrong) typedNow(false); return; }
           if (held.some((t) => t.about !== undefined && t.about !== about)) delete r._checks; else for (const t of held) t.about = about;
           recheck(r); typedNow(false);
         },

@@ -70,6 +70,7 @@ export async function play({ page, visit, admin, company, userId, view, check, s
     check('every sentence names rows that are there, and dollar amounts they hold', !wrongIn(lines, w.rows).length, { wrong: wrongIn(lines, w.rows), lines });
     check('it is about open rows only', lines.every((l) => l.rows.every((k) => openRows.includes(k))), lines.map((l) => l.rows));
     const one = page.locator('[data-brief-row]').first(), key = await one.getAttribute('data-brief-row'); await one.click();
+    check('amounts and dates are written as a person reads them', lines.every((l) => !/\d{4}-\d{2}-\d{2}|(?<![$\d,.])\d+\.\d{1,2}(?!\d|%)/.test(l.t)), lines.map((l) => l.t));
     check('a sentence opens its row', await page.waitForSelector(`[data-row-side="${key}"]`, { timeout: 10_000 }).then(() => true, () => false)); await shot('its-row');
 
     const bills = emails().filter((e) => e.amount !== null).map((e) => e.k).sort();
@@ -82,9 +83,11 @@ export async function play({ page, visit, admin, company, userId, view, check, s
     if (!await page.locator('[data-row-side="m3"]').count()) await page.locator('[data-card-row="m3"]').first().click();
     await page.waitForSelector('[data-row-checks]', { timeout: 10_000 });
     check('a bill shows three checks, none ticked', await page.$$eval('[data-check]', (l) => l.length === 3 && l.every((x) => !x.checked)));
-    for (const k of ['bill', 'sender', 'number']) await page.check(`[data-check="${k}"]`);
-    const ticked = await until(TITLE, (x) => Object.keys(x.rows.find((r) => r._key === 'm3')._checks || {}).length === 3), t3 = ticked.rows.find((r) => r._key === 'm3')._checks || {};
-    check('all three are kept, each with who', ['bill', 'sender', 'number'].every((k) => t3[k] && t3[k].by === userId)); await shot('verified');
+    // No bill in SILO is this one, so that check stays shut and the row is not verified.
+    await page.waitForSelector('[data-link-none]', { timeout: 20_000 }); check('with no bill found, a match cannot be ticked', await page.locator('[data-check="bill"]').isDisabled());
+    for (const k of ['sender', 'number']) await page.check(`[data-check="${k}"]`);
+    const ticked = await until(TITLE, (x) => Object.keys(x.rows.find((r) => r._key === 'm3')._checks || {}).length === 2), t3 = ticked.rows.find((r) => r._key === 'm3')._checks || {};
+    check('the other two are kept, each with who, and it is not verified', ['sender', 'number'].every((k) => t3[k] && t3[k].by === userId) && await page.locator('[data-row-checks="open"]').count() === 1); await shot('two-ticked');
     const amount = page.locator('[data-build-grid] tr[data-row="m3"] [aria-label="Amount"]').first(); await amount.fill('99000'); await amount.press('Tab');
     const moved = await until(TITLE, (x) => !x.rows.find((r) => r._key === 'm3')._checks);
     check('another amount clears them', !moved.rows.find((r) => r._key === 'm3')._checks && await page.$$eval('[data-check]', (l) => l.length === 3 && l.every((x) => !x.checked)));
