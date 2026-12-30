@@ -23,8 +23,11 @@ class Element {
   addEventListener(type,fn){(this.listeners[type]=this.listeners[type]||[]).push(fn);}
   fire(type){for(const fn of this.listeners[type]||[])fn();}
 }
-const mountNav=(active)=>{
-  const document={createElement:tag=>new Element(tag)},window={};
+const mountNav=(active,rail='stripe')=>{
+  // The rail this browser remembers for the workspace; null is "never read".
+  const document={createElement:tag=>new Element(tag)},window={
+    __SILO_CONFIG__:{getActiveCompany:()=>({id:'co'})},
+    localStorage:{getItem:key=>key==='silo:billing-rail:co'?rail:null}};
   vm.runInNewContext(nav,{window});
   vm.runInNewContext(suite,{window,document});
   let mounted;
@@ -46,6 +49,12 @@ test('all accounting destinations are one click away and the current page is ide
     assert.ok(m.links.every(l=>l.href.startsWith('/v2/')));
     const first=m.nav;m.remount();assert.equal(first,m.nav);
     assert.equal(m.window.SiloAccounting.contains('inventory/overview'),false);
+  }
+});
+test('Invoicing is offered only to a workspace known to be billed through Stripe',()=>{
+  for(const rail of ['shopify',null,'garbage']){
+    const {links}=mountNav('finance/card-coding',rail);
+    assert.equal(links.length,11);assert.ok(!links.some(l=>l.href==='/v2/invoicing.html'));
   }
 });
 test('every destination draws an icon and keeps its label as the accessible name',()=>{

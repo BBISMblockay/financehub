@@ -2,14 +2,13 @@
 (function () {
   'use strict';
   // A destination the active workspace's billing rail hides is not in the
-  // strip or its dropdown. Today that is Invoicing on a Shopify App Pricing
-  // workspace: it settles payments to the merchant's own Stripe, which an App
-  // Store app may not offer (requirements 1.1.2, 1.1.7). The rail may not have
-  // loaded on the first paint, so the page itself refuses too -- that is the
-  // part that holds.
+  // strip or its dropdown. Today that is Invoicing on any workspace not known
+  // to be billed through Stripe: it settles payments to the merchant's own
+  // Stripe, which an App Store app may not offer (requirements 1.1.2, 1.1.7).
+  // The strip is redrawn when the rail answers; the page refuses on its own.
   const pages = () => (window.SiloNav?.ACCOUNTING_PAGES || [])
     .filter(([id]) => !window.SiloNav?.railHides?.(id));
-  function contains(active) { return pages().some(([id]) => id === active); }
+  function contains(active) { return (window.SiloNav?.ACCOUNTING_PAGES || []).some(([id]) => id === active); }
 
   const ICONS = {
     'finance/accounting-home': '<path d="M3 10 12 3l9 7v11h-6v-7H9v7H3z"/>',
@@ -202,6 +201,7 @@
 
   function mount(main, active) {
     if (!contains(active) || !main) return;
+    mounted = { main, active };
     removeInsetBand(main);
     main.querySelector?.('[data-accounting-context]')?.remove?.();
     const existing = main.querySelector?.('[data-accounting-suite]');
@@ -216,6 +216,20 @@
     applyPageHelp(main, active);
     revealCurrent(nav);
   }
+
+  let mounted = null;
+  // The rail answers after the strip is drawn. Redraw only when that changed
+  // which tabs there are, so an ordinary load does not move anything.
+  window.addEventListener?.('silo:billing-rail', () => {
+    const old = mounted?.main.querySelector('[data-accounting-suite]');
+    if (!old) return;
+    const nav = buildNav(mounted.active);
+    if (nav.querySelectorAll('a').length === old.querySelectorAll('a').length) return;
+    const more = nav.querySelector('[data-accounting-more]');
+    if (more) more.open = !!old.querySelector('[data-accounting-more]')?.open;
+    old.replaceWith(nav);
+    revealCurrent(nav);
+  });
 
   window.SiloAccounting = { contains, mount };
 })();

@@ -659,6 +659,10 @@ window.__QUERIES__ = [];
             // not been moved to another rail (20261203050000); a suite that
             // wants the Shopify rail, or a failing read, names it.
             if (all === undefined && name === 'billing_source_for_company') all = 'stripe';
+            // The server always knows its own active company, whatever the tab has.
+            if (all === undefined && name === 'active_company_id') {
+              all = (window.__FIXTURE_SERVER_COMPANY__ || window.__FIXTURE_CACHED_COMPANY__ || { id: 'test-company' }).id;
+            }
             if (all === undefined) all = [];
             if (typeof all === 'function') all = all(args) || [];
             if (q.range) all = all.slice(q.range[0], q.range[1] + 1);
@@ -706,6 +710,8 @@ window.__SILO_CONFIG__ = {
   // ensureGate) is released, which is how a slow read that started before
   // another tab's switch is modelled. Unset, both return test-company
   // immediately, exactly as before.
+  // open()'s noCompany makes ensureActiveCompany() answer null: nothing cached
+  // and the server read failed.
   // A cached company of null models a tab with nothing cached (a fresh deep
   // link), which is different from "unset" (test-company).
   getActiveCompany: function () {
@@ -713,11 +719,18 @@ window.__SILO_CONFIG__ = {
   },
   ensureActiveCompany: function () {
     window.__ENSURE_CALLS__ = (window.__ENSURE_CALLS__ || 0) + 1;
+    if (window.__FIXTURE_NO_COMPANY__) return Promise.resolve(null);
     var snap = window.__FIXTURE_SERVER_COMPANY__
       || (('__FIXTURE_CACHED_COMPANY__' in window) ? window.__FIXTURE_CACHED_COMPANY__ : null)
       || { id: 'test-company' };
     var gate = window.__FIXTURE_ENSURE_GATE__;
-    return gate ? gate.then(function () { return snap; }) : Promise.resolve(snap);
+    // The real one writes what it resolved to the tab, so a tab that had nothing
+    // cached has it from then on.
+    var done = function () {
+      if (window.__FIXTURE_CACHED_COMPANY__ === null) window.__FIXTURE_CACHED_COMPANY__ = snap;
+      return snap;
+    };
+    return gate ? gate.then(done) : Promise.resolve().then(done);
   },
   withCompany: function (row) { return row; },
   withCompanyRows: function (rows) { return rows; },
@@ -930,7 +943,8 @@ async function startSuite(options = {}) {
     Object.entries((opts && opts.rpc) || {}).forEach(([k, v]) => { rpcSrc[k] = String(v); });
     // Re-runs on every navigation of this page, reload included, so the
     // company fixtures below survive a reload the way real server state does.
-    await page.addInitScript(({ t, rpc, broken, failOnce, missingColumns, cachedCompany, serverCompany, ensureGate, gateTables, edge, signedOut, realtimeStatus }) => {
+    await page.addInitScript(({ t, rpc, broken, failOnce, missingColumns, cachedCompany, serverCompany, ensureGate, gateTables, edge, signedOut, realtimeStatus, noCompany }) => {
+      if (noCompany) window.__FIXTURE_NO_COMPANY__ = true;
       if (realtimeStatus) window.__REALTIME_STATUS__ = realtimeStatus;
       if (signedOut) window.__FIXTURE_NO_SESSION__ = signedOut;
       window.__FIXTURE_TABLE_GATES__ = {};
@@ -1003,6 +1017,7 @@ async function startSuite(options = {}) {
       missingColumns: (opts && opts.missingColumns) || {},
       cachedCompany: (opts && 'cachedCompany' in opts) ? opts.cachedCompany : '__unset__',
       serverCompany: (opts && opts.serverCompany) || null,
+      noCompany: !!(opts && opts.noCompany),
       ensureGate: !!(opts && opts.ensureGate),
       gateTables: (opts && opts.gateTables) || [],
       signedOut: (opts && opts.signedOut) || false,
