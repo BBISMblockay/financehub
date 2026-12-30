@@ -14,6 +14,9 @@
 //   may(rpc, body, ids)  optional: database calls of its own the page may make,
 //                        given { users, ours }: the two test users, and the
 //                        player's own bills as they are at that moment
+//   raises               optional: its page may raise a new test bill of the
+//                        player's own, with its files (mayRaise). What it
+//                        would email about that stays refused
 //
 // The same limits as the week (week-run.mjs): only a workspace that allows the
 // bank, only the asking and preparing server calls, only the page's own state
@@ -71,6 +74,47 @@ export async function mayAlso(script, admin, company, users, method, url, body, 
   return script.may(what, JSON.parse(body || '{}'), { users, company, ours: ours.map((r) => r.id) }) === true;
 }
 
+const BUCKET = 'payment-request-files';
+const bills = async (admin, company, user) => (await must(admin.from('payment_requests').select('id').eq('company_entity_id', company).eq('created_by', user).limit(1000), 'read the test\'s bills')).map((r) => r.id);
+
+/** Raising a bill, for a play that says so: one new bill of the player's own,
+ *  marked as the test's and waiting for approval, and files on a bill that is
+ *  already theirs. Never a change to one, and never over a file. */
+export async function mayRaise(script, admin, company, user, method, url, body, headers = {}) {
+  if (!script.raises || method !== 'POST') return false;
+  const { pathname, searchParams } = new URL(url), [, table] = pathname.match(/\/rest\/v1\/(\w+)$/) || [], [, folder] = pathname.match(/\/storage\/v1\/object\/payment-request-files\/([0-9a-f-]{36})\/[^/]+$/) || [];
+  if (folder) return headers['x-upsert'] !== 'true' && (await bills(admin, company, user)).includes(folder);
+  if (/resolution=/.test(headers.prefer || '') || searchParams.has('on_conflict')) return false;
+  if (table !== 'payment_requests' && table !== 'payment_request_files') return false;
+  const row = JSON.parse(body);
+  if (!row || Array.isArray(row) || row.company_entity_id !== company || row.created_by !== user) return false;
+  if (table === 'payment_request_files') return (await bills(admin, company, user)).includes(row.payment_request_id);
+  return row.workflow_status === 'new' && !row.completed && !row.melio_forwarded_at && /^WEEK-\d+$/.test(row.invoice_number || '');
+}
+/** The files of these bills, out of storage, until none is listed: deleting a
+ *  bill leaves them. Returns the bills that still have some, which must stay,
+ *  since only their ids say where those files are. */
+export async function dropFiles(admin, ids) {
+  const kept = [];
+  for (const id of ids) {
+    let empty = false;
+    for (let i = 0; i < 20 && !empty; i += 1) {
+      const { data, error } = await admin.storage.from(BUCKET).list(id, { limit: 100 });
+      if (error || !data) break;
+      if (!data.length) { empty = true; break; }
+      if ((await admin.storage.from(BUCKET).remove(data.map((f) => `${id}/${f.name}`))).error) break;
+    }
+    if (!empty) kept.push(id);
+  }
+  return kept;
+}
+/** What the player has, gone, files first. Returns what is left. */
+export async function finish(admin, company, user, makes, raises) {
+  const rows = await owned(admin, company, [user], makes), kept = raises ? await dropFiles(admin, rows.payment_requests || []) : [];
+  if (kept.length) rows.payment_requests = rows.payment_requests.filter((id) => !kept.includes(id));
+  return [...await clear(admin, company, [user], rows), ...(kept.length ? [`${kept.length} bills kept: their files could not be deleted`] : [])];
+}
+
 /** One of the bank's users as it stands. A live play changes nobody: a user
  *  who is missing, belongs to another workspace as well or no longer has the
  *  department played stops it. */
@@ -114,13 +158,15 @@ async function view(browser, name, { args, admin, url, anon, person: me, second,
     if (r.method() === 'OPTIONS') return route.continue();
     const targets = writeTargetsLive(r.method(), r.url(), r.postData(), [args.company, me.id], r.headers().prefer);
     const ok = Array.isArray(targets) ? await allOurs(admin, args.company, [me.id], targets).catch(() => false)
-      : targets || await mayAlso(script, admin, args.company, [me.id, second.id], r.method(), r.url(), r.postData(), r.headers().prefer).catch(() => false);
+      : targets || await mayAlso(script, admin, args.company, [me.id, second.id], r.method(), r.url(), r.postData(), r.headers().prefer).catch(() => false)
+        || await mayRaise(script, admin, args.company, me.id, r.method(), r.url(), r.postData(), r.headers()).catch(() => false);
     if (ok) return route.continue();
     seen.refused.push(new URL(r.url()).pathname); return route.abort();
   });
-  await page.route('**/storage/v1/**', (route) => {
+  await page.route('**/storage/v1/**', async (route) => {
     const r = route.request();
-    if (['GET', 'HEAD', 'OPTIONS'].includes(r.method()) || new URL(r.url()).pathname.startsWith('/storage/v1/object/sign/')) return route.continue();
+    if (['GET', 'HEAD', 'OPTIONS'].includes(r.method()) || new URL(r.url()).pathname.startsWith('/storage/v1/object/sign/')
+      || await mayRaise(script, admin, args.company, me.id, r.method(), r.url(), null, r.headers()).catch(() => false)) return route.continue();
     seen.refused.push(new URL(r.url()).pathname); return route.abort();
   });
   await page.route('**/functions/v1/**', (route) => {
@@ -146,7 +192,7 @@ async function view(browser, name, { args, admin, url, anon, person: me, second,
     return page;
   };
   try {
-    await script.play({ page, visit, admin, company: args.company, userId: me.id, view: name, check, shot, other, otherId: second.id, asks: seen.asks, receipt: (id) => receipt(admin, args.company, id) });
+    await script.play({ page, visit, admin, company: args.company, userId: me.id, view: name, check, shot, other, otherId: second.id, asks: seen.asks, refused: seen.refused, receipt: (id) => receipt(admin, args.company, id) });
   } catch (e) {
     await shot('stopped');
     check('played to the end', false, String(e.message).slice(0, 600));
@@ -162,6 +208,7 @@ export async function begin(admin, args, script) {
   const me = await person(admin, args.company, script.who, args.emailDomain);
   const second = await person(admin, args.company, Object.keys(PEOPLE).find((w) => w !== script.who), args.emailDomain);
   const makes = script.makes || OWNED;
+  if (script.raises && args.reset && (await dropFiles(admin, await bills(admin, args.company, me.id))).length) throw new Error('live: the files of an earlier run could not be deleted; run it again');
   await startClean(admin, args.company, [me.id], args.reset, makes);
   return { me, second, makes };
 }
@@ -189,7 +236,7 @@ async function main() {
     for (const name of ['desktop', 'phone']) views[name] = await view(browser, name, { args, admin, url, anon, person: me, second, other, script, checks });
   } finally {
     await browser.close();
-    const left = await clear(admin, args.company, [me.id], await owned(admin, args.company, [me.id], makes));
+    const left = await finish(admin, args.company, me.id, makes, script.raises);
     const { error } = await admin.from('beacon_chats').delete().eq('company_entity_id', args.company).eq('created_by', me.id).gte('created_at', since);
     if (error) left.push(`beacon_chats: ${error.code || error.message}`);
     const still = await owned(admin, args.company, [me.id], makes).catch(() => null), kept = still && Object.values(still).reduce((n, ids) => n + ids.length, 0);

@@ -4176,7 +4176,10 @@
     if (!S.on.links || !window.SiloRecordLinks) return null;
     var work = null, close = function () { if (work) work.destroy(); work = null; };
     return window.SiloRecordLinks.create({ db: S.db, companyId: S.company.id, close: close,
-      record: function (host, rec) { close(); work = recordWork(refusedIn(state)); return work.openIn(host, rec); } });
+      record: function (host, rec, changed) { close(); work = recordWork(refusedIn(state)); return work.openIn(host, rec, null, { done: changed }); },
+      steps: S.on.invoices && window.SiloBillSteps ? window.SiloBillSteps.create({ db: S.db, companyId: S.company.id, userId: S.userId }) : null,
+      // Adding a bill files a payment request: not where a build has no money actions.
+      adds: function () { return !refusedIn(state)('file_invoice_as_payment_request'); } });
   }
   function buildOf(s) { return (s && ((s.buildCtl && s.buildCtl.build) || s.build)) || {}; }
   /** A build that was deleted leaves the page too: open, held or scheduled. */
@@ -6675,6 +6678,7 @@
       if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
       if (window.SiloItems) S.on = window.SiloItems.switches(meta);
       S.on.links = on('email_links');
+      S.on.invoices = S.on.links && on('invoice_workflow');
       if (on('ask_about') && window.SiloAskAbout) S.about = window.SiloAskAbout.create({ open: aboutOpen, changed: paintAbout, say: function (m) { status(m, 'info', 4000); } });
     } catch (e) { /* asked as before */ }
   }

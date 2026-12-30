@@ -69,13 +69,13 @@ const MUTATIONS = {
   // "No money actions" stops at the bill opened beside a message.
   moneybeside: [T, 'work = recordWork(refusedIn(state));', 'work = recordWork();'],
   // One already open when it is turned off stays open.
-  moneyopen: [B, 'if (off && !st.moneyOff && records) records.left();', ''],
+  moneyopen: [B, 'if (off !== !!st.moneyOff && records) records.left();', ''],
   // The checks ticked for one bill stand for another.
   picktick: [B, 'delete st.bills[key]; recheck(r);', 'delete st.bills[key];'],
   // The bill's amount changed in SILO and the row still says Verified.
   billmoved: [B, 't.about !== undefined && t.about !== about', 'false'],
   // A bill looked for before the message was read counts.
-  toosoon: [L, '!whole) return;', 'false) return;'],
+  toosoon: [L, '|| !p.told) return;', ') return;'],
   // Which bill a check was made beside is taken for a change made here.
   stampwins: [B, 'const tick = (t) => (t ? [t.by, t.at, t.of] : null);', 'const tick = (t) => t;'],
   // A message that could not be read, and the row says Verified.

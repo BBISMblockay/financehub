@@ -16,7 +16,7 @@
  * the schedule runs (a verbatim copy, pinned by a test).
  */
 import * as C from './silo-build-core.mjs?v=10';
-import { saidBy } from './record-links.mjs?v=3';
+import { saidBy } from './record-links.mjs?v=4';
 import * as V from './silo-build-views.mjs?v=3';
 import * as B from './silo-build-brief.mjs?v=1';
 import * as R from './silo-reply-match.mjs?v=5';
@@ -2156,7 +2156,7 @@ export function mount(host, build, o) {
     clearTimeout(st.refilter);
     // Turned off here or in another tab: what is open under it closes.
     const off = B.noMoney(st.build.spec); if (off && !st.moneyOff && o.onMoney) void learn().then(() => { if (B.noMoney(st.build.spec)) o.onMoney(); });
-    if (off && !st.moneyOff && records) records.left();
+    if (off !== !!st.moneyOff && records) records.left();
     st.moneyOff = off;
     root.textContent = '';
     headEl = el('header', 'sb-head');

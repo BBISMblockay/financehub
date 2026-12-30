@@ -369,6 +369,7 @@ async function submit(event) {
       $('successText').textContent = result.message; $('successId').textContent = result.requestId;
       $('app').hidden = true; $('success').hidden = false; feedback(''); dirty = false;
       if (embedded) root.dataset.requestStage = 'receipt';
+      options.onSubmitted?.({ id: result.requestId, filesComplete: result.filesComplete });
     });
   } catch (error) { feedback(`${draft.requestSaved ? 'AP has the request. ' : ''}${error.message}`, 'neg'); }
   finally { busy = false; lockUI(); }
