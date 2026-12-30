@@ -64,11 +64,13 @@ const MUTATIONS = {
   // Leaving while rows wait loses them and the places.
   leavefilled: ['/silo-builds.mjs', '&& !loose() && !st.arranging; }', '&& !loose(); }'],
   // Where the cell typed in is gone, the figures wait for ever.
-  waitforever: ['/silo-builds.mjs', 'if (st.figuresLater && !typing()) {', 'if (false) {'],
+  waitforever: ['/silo-builds.mjs', 'if (st.figuresLater && !typing()) setTimeout', 'if (false) setTimeout'],
   // Every place here goes over the ones set elsewhere.
   allmine: ['/silo-builds.mjs', '|| (!whole && at(m) === at(was.get(b.id)))', ''],
   // Two tabs that each took a block away leave nothing.
   nothingleft: ['/silo-builds.mjs', 'return out.length ? out : now.spec.blocks;', 'return out;'],
+  // A row that comes in after the build was left, with nothing placed, is lost.
+  lateloss: ['/silo-builds.mjs', '&& st.dirty && !root.isConnected) void placedNow(false);', '&& false) void 0;'],
   // A place off the grid is taken as given.
   offgrid: ['/silo-builds.mjs', "if (at) b.at = at; else delete b.at; }", '}'],
 };
@@ -295,6 +297,10 @@ const act = (id, what) => `.dw[data-widget-id="${id}"] [data-tile-do="${what}"]`
     R.has(await text(fill, '#status'), 'is not saved'); R.eq(await leaving(fill), true); await reopen(fill); await until(fill, () => !!document.querySelector('[data-arrange-done]'));
     R.eq([(await places(fill)).b5, await fill.$eval('[data-build-grid] tr[data-row="m2"] [aria-label="Amount"]', (e) => e.value.replace(/[^0-9.]/g, ''))], [held.b5, '88'], 'come back to, it is as it was left'); await done(fill); await fill.waitForTimeout(500);
     R.eq([(await stored(fill)).b5, await fill.evaluate(() => String(window.__FIXTURE_TABLES__.silo_builds[0].rows.find((r) => r._key === 'm2').Amount))], [held.b5, '88']); R.eq(fill.errors, []);
+    const had = await fill.evaluate(() => window.__SAVES__); await arranging(fill, 5);
+    await fill.evaluate(() => { window.__CELL__ = document.querySelector('[data-build-grid] tr[data-row="m4"] [aria-label="Amount"]'); const b = [...document.querySelectorAll('button, a')].find((x) => /← Today/.test(x.textContent)); b.click(); }); await until(fill, () => !window.__CELL__.isConnected);
+    await fill.evaluate(() => { const e = window.__CELL__; e.value = '91'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); }); await until(fill, (n) => window.__SAVES__ > n, had);
+    R.eq([(await stored(fill)).b5, await fill.evaluate(() => String(window.__FIXTURE_TABLES__.silo_builds[0].rows.find((r) => r._key === 'm4').Amount))], [held.b5, '91'], 'a row that comes in after leaving, with nothing placed, is saved'); await reopen(fill);
     const merged = await fill.evaluate(async () => {
       const { laidOver } = window.SiloBuilds, P = (x) => ({ x, y: 0, w: 4, h: 3 }), N = (id, x, more) => ({ type: 'notes', id, title: id, text: '', ...(x == null ? {} : { at: P(x) }), ...more });
       const run = (a, b, c) => { const lost = [], S = (blocks) => ({ title: 't', rows: [], spec: { kind: 'report', sources: [], blocks } }), out = laidOver(S(a), S(b), S(c), lost); return [out.spec.blocks.map((x) => x.id + ':' + (x.at ? x.at.x : '-')).join(' '), lost]; };

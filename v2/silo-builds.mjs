@@ -1234,6 +1234,8 @@ export function mount(host, build, o) {
    *  meanwhile (a run, another tab), it is laid over that. */
   function keep() {
     clearTimeout(st.timer);
+    // Left with nothing placed, and a row read for it has come in since.
+    if (st.arranging && !st.moved && st.dirty && !root.isConnected) void placedNow(false);
     if (!itself() || !st.dirty || st.saving || st.arranging) return keeping.get(st.build.id) || Promise.resolve();
     const id = st.build.id, going = keepNow().finally(() => { if (keeping.get(id) === going) keeping.delete(id); });
     keeping.set(id, going);
@@ -1932,7 +1934,7 @@ export function mount(host, build, o) {
     });
     wireGrid();
     // The cell the figures waited for went with this redraw.
-    if (st.figuresLater && !typing()) { st.figuresLater = false; showFigures(); }
+    if (st.figuresLater && !typing()) setTimeout(() => { if (st.figuresLater && root.isConnected) { st.figuresLater = false; showFigures(); } }, 250);
     if (st.arranging) return;
     const next = st.build.spec.next || [];
     const form = el('form', 'sb-revise');
