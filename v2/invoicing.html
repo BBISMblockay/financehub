@@ -67,7 +67,7 @@
   <script src="nav-config.js"></script>
   <script src="avatar.js"></script>
   <script src="silo-chrome.js"></script>
-  <script src="accounting-suite.js?v=4a96822ecbfd"></script>
+  <script src="accounting-suite.js?v=4dfcdc9c7ed3"></script>
   <script src="payments-ui.js"></script>
   <script src="invoice-request.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -765,21 +765,6 @@
     }
   }
 
-  /** Which rail bills this workspace, or null when nobody could tell us.
-   *  Same two sources, in the same order, as readRail() in v2/billing.html. */
-  async function readRail() {
-    try {
-      const { data, error } = await sb.rpc('billing_source_for_company', { p_company: _co?.id || null });
-      if (!error && (data === 'stripe' || data === 'shopify')) return data;
-    } catch (_) { /* fall through to the entitlement */ }
-    try {
-      const { data, error } = await sb.rpc('billing_entitlement');
-      const ent = Array.isArray(data) ? data[0] : data;
-      if (!error && ent && (ent.source === 'stripe' || ent.source === 'shopify')) return ent.source;
-    } catch (_) { /* unknown */ }
-    return null;
-  }
-
   /** Put the invoicing surface into the page. Stripe workspaces only. */
   function showInvoicing() {
     document.querySelectorAll('template[data-invoicing]').forEach((t) => t.replaceWith(t.content));
@@ -822,8 +807,8 @@
     //
     // A failed read is NOT treated as Stripe: that drew the whole Stripe surface
     // at a Shopify merchant whose read happened to fail. Unknown offers a retry.
-    const rail = await readRail();
-    if (rail === null) { renderRailUnknown(); return; }
+    const rail = await window.SiloNav?.readBillingRail?.(sb, _co);
+    if (!rail) { renderRailUnknown(); return; }
     if (rail === 'shopify') {
       const main = document.querySelector('.silo-main');
       if (main) {

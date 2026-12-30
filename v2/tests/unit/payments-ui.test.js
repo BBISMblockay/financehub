@@ -68,6 +68,7 @@ async function page(name, scenario = 'active', extra = {}) {
   context.window = context;
   vm.createContext(context);
   vm.runInContext(CONFIG_STUB + fakeSupabaseScript(), context);
+  vm.runInContext(fs.readFileSync(path.join(V2, 'nav-config.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(V2, 'payments-ui.js'), 'utf8'), context);
   if (extra.aiCredit !== false) vm.runInContext(fs.readFileSync(path.join(V2, 'ai-credit.js'), 'utf8'), context);
   const inline = mutate([...source.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]).join('\n'));

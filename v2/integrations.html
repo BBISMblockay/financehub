@@ -1178,7 +1178,8 @@
           </div>
         </section>
 
-        <section class="int-card">
+        <!-- Hidden until this workspace is known to be billed through Stripe. -->
+        <section class="int-card" id="stripeCard" hidden>
           <header class="int-card-header">
             <span class="int-card-icon int-card-icon--stripe" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 7H9.5a2.5 2.5 0 0 0 0 5h5a2.5 2.5 0 0 1 0 5H7"/><path d="M12 3v18"/></svg></span>
             <div class="int-card-header-text">
@@ -4983,7 +4984,14 @@
     // owner-admin act with legal consequences, and it belongs on the page that
     // explains it rather than in a settings list. This card answers one
     // question -- is it working -- and links onward.
+    //
+    // Only for a workspace billed through Stripe: an App Store workspace may not
+    // be offered a payment path outside Shopify (requirements 1.1.2, 1.1.7), and
+    // the Invoicing page it links to refuses one. An unread rail stays hidden.
     async function loadStripe() {
+      const card = document.getElementById('stripeCard');
+      card.hidden = await window.SiloNav?.readBillingRail?.(db, _co) !== 'stripe';
+      if (card.hidden) return;
       const tbody = document.getElementById('stripe-rows');
       const [connect, sub] = await Promise.all([
         db.from('stripe_connect_status_v').select('*').maybeSingle(),

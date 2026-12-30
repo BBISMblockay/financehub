@@ -817,14 +817,70 @@
   // menus. Hiding is UX, as ever: the pages and the edge functions refuse on
   // their own, which is what actually holds.
   let railState = null;
+  // Pages only a Stripe-billed workspace is offered. Unknown is not Stripe: the
+  // menu is drawn before the rail is read, and a read can fail, so a menu that
+  // waits for "shopify" shows a Shopify merchant the page first and takes it
+  // away after. The last answer is remembered per workspace, so a Stripe
+  // workspace's menu is whole from first paint and survives a failed read.
   const SHOPIFY_HIDDEN_PAGES = ['finance/invoicing'];
+  const railKey = (companyId) => `silo:billing-rail:${companyId}`;
+  const isRail = (value) => value === 'stripe' || value === 'shopify';
   function billingRail() {
     const activeId = global.__SILO_CONFIG__?.getActiveCompany?.()?.id || null;
-    return railState && railState.companyId && railState.companyId === activeId
-      ? railState.rail : null;
+    if (!activeId) return null;
+    if (railState?.companyId === activeId) return railState.rail;
+    try {
+      const kept = global.localStorage.getItem(railKey(activeId));
+      return isRail(kept) ? kept : null;
+    } catch { return null; }
   }
   function railHides(id) {
-    return billingRail() === 'shopify' && SHOPIFY_HIDDEN_PAGES.includes(id);
+    return SHOPIFY_HIDDEN_PAGES.includes(id) && billingRail() !== 'stripe';
+  }
+  // The rail of one named workspace. The function answers 'stripe' for any id it
+  // does not know, a missing one included, so it is only asked about a real id.
+  async function railById(db, companyId) {
+    if (!companyId) return null;
+    try {
+      const { data, error } = await db.rpc('billing_source_for_company', { p_company: companyId });
+      return !error && isRail(data) ? data : null;
+    } catch { return null; }
+  }
+  // The rail of whichever workspace the SERVER has active. 'unknown' on the
+  // stripe rail is its answer when it has none, which is not an answer.
+  async function railOfActive(db) {
+    try {
+      const { data, error } = await db.rpc('billing_entitlement');
+      const ent = Array.isArray(data) ? data[0] : data;
+      if (error || !isRail(ent?.source)) return null;
+      return ent.source === 'stripe' && ent.state === 'unknown' ? null : ent.source;
+    } catch { return null; }
+  }
+  /** Which rail bills the workspace on screen: 'stripe', 'shopify', or null when
+   *  nobody could tell us. A page that would name a payment processor must treat
+   *  null as "do not". The server's own active workspace is asked first, because
+   *  `company` can be missing, or the wrong one, when its read failed. */
+  async function readBillingRail(db, company) {
+    return await railOfActive(db)
+      || (company?._staleReconcile ? null : await railById(db, company?.id));
+  }
+  async function refreshRail(db, company) {
+    const announce = () => {
+      if (typeof CustomEvent === 'function') global.dispatchEvent?.(new CustomEvent('silo:billing-rail'));
+    };
+    // Never carry another workspace's rail across a switch -- and say so now,
+    // because the read below may never answer for the new one.
+    if (railState?.companyId !== company?.id) railState = null;
+    announce();
+    if (!company?.id || company._staleReconcile) return;
+    // Only an answer about this id is remembered under it.
+    const own = await railById(db, company.id);
+    if (own) try { global.localStorage.setItem(railKey(company.id), own); } catch { /* read again next load */ }
+    const rail = own || await railOfActive(db);
+    if (!rail) return;
+    if (global.__SILO_CONFIG__?.getActiveCompany?.()?.id !== company.id) return;
+    railState = { companyId: company.id, rail };
+    announce();
   }
   function loadModuleVisibility(db, company, fresh = false) {
     // A save/reload must not reuse a read started before that write committed.
@@ -833,6 +889,8 @@
     }
     if (company?.id && modulePending?.companyId === company.id) return modulePending.promise;
     const pending = { companyId: company?.id };
+    // Beside the module read, not after it: neither may hold up or lose the other.
+    refreshRail(db, company);
     pending.promise = readModuleVisibility(db, company).finally(() => {
       if (modulePending === pending) modulePending = null;
     });
@@ -841,10 +899,8 @@
   }
   async function readModuleVisibility(db, company) {
     const generation = ++moduleLoad;
-    // Never carry another workspace's preferences or rail across a switch or
-    // failure.
+    // Never carry another workspace's preferences across a switch or failure.
     moduleState = null;
-    railState = null;
     if (!company?.id || company._staleReconcile) return null;
     try {
       const { data, error } = await db.from('workspace_module_visibility')
@@ -860,15 +916,6 @@
       }
       if (generation !== moduleLoad || global.__SILO_CONFIG__?.getActiveCompany?.()?.id !== company.id) return null;
       moduleState = { companyId: company.id, visibility };
-      // The rail, on the same pass. A failure leaves it unknown, which hides
-      // nothing: every workspace that existed before the second rail is on
-      // Stripe, so unknown must behave like Stripe and never like Shopify.
-      try {
-        const { data: rail } = await db.rpc('billing_source_for_company', { p_company: company.id });
-        if (global.__SILO_CONFIG__?.getActiveCompany?.()?.id === company.id) {
-          railState = { companyId: company.id, rail: rail === 'shopify' ? 'shopify' : 'stripe' };
-        }
-      } catch { railState = null; }
       return visibility;
     } catch { return null; }
   }
@@ -987,6 +1034,7 @@
     MODULES,
     loadModuleVisibility,
     billingRail,
+    readBillingRail,
     railHides,
     SHOPIFY_HIDDEN_PAGES,
     SALES_REPORT_PAGES,
