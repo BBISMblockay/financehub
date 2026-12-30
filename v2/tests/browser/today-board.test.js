@@ -931,12 +931,13 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     R.test('switching audience recomposes the loop instead of reloading it', async () => {});
     const apBefore = (await where()).find((n) => n.travel === 'ap');
     // A move is over in under a second, so each is written down as it starts, and
-    // the page's own clock runs slow: every redraw while the checks answer then
-    // lands mid-move, however busy the machine is.
+    // the page's own clock stands still but for a small step at each redraw: every
+    // redraw while the checks answer then lands mid-move, however long it took.
     await loops.evaluate(() => {
       window.__MOVES__ = []; window.__DRAWN__ = [];
-      const animate = Element.prototype.animate, now = performance.now.bind(performance), from = now();
-      performance.now = () => from + (now() - from) / 5;
+      const animate = Element.prototype.animate;
+      let clock = performance.now();
+      performance.now = () => clock;
       Element.prototype.animate = function (frames, opts) {
         const run = animate.call(this, frames, opts);
         this.__run = run;
@@ -949,6 +950,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
         const n = document.querySelector('.tc-node[data-node="m.owed"]');
         if (!n || seen.has(n)) return;
         seen.add(n);
+        clock += 20;
         window.__DRAWN__.push(n.__run ? Number(n.__run.currentTime) : null);
       });
       watch.observe(document.body, { childList: true, subtree: true });
