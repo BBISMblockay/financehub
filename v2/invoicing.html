@@ -807,7 +807,7 @@
     //
     // A failed read is NOT treated as Stripe: that drew the whole Stripe surface
     // at a Shopify merchant whose read happened to fail. Unknown offers a retry.
-    const rail = await window.SiloNav?.readBillingRail?.(sb, _co);
+    const rail = await window.SiloNav?.readBillingRail?.(sb);
     if (!rail) { renderRailUnknown(); return; }
     if (rail === 'shopify') {
       const main = document.querySelector('.silo-main');

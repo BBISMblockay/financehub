@@ -10,8 +10,8 @@ left the whole surface up for good.
 The invoicing surface now sits in `<template>` elements and enters the page only
 once the rail is known to be Stripe. `billing_entitlement()` is asked first, because it answers for the
 workspace the server has active; `billing_source_for_company()` answers 'stripe'
-for an id it does not know, a missing one included, so it is asked only about a
-company this load actually resolved (review finding, P2). If neither answers, the page offers
+for an id it does not know, a missing one included, so it is asked only about
+`active_company_id()`, never the id the tab has cached (review findings, P2). If neither answers, the page offers
 Try again and draws neither rail's page. Billing and onboarding behaviour for
 Stripe workspaces is unchanged.
 
@@ -27,9 +27,10 @@ The same fault stood in two more places, fixed the same way:
   Stripe. `railHides()` now hides the tab unless the rail is known to be Stripe,
   the strip redraws when the rail answers, and the last answer is remembered per
   workspace (`silo:billing-rail:<company id>`), so a Stripe workspace has the tab
-  from first paint and keeps it through a failed read.
+  from first paint. A load nobody answered hides it again, and a Shopify answer
+  from either source replaces a remembered Stripe one.
 - **The Stripe card on Integrations** had no gate at all. It ships hidden and is
   shown, and its records read, only for a Stripe workspace.
 
 One reader, `SiloNav.readBillingRail()`, serves all three. New
-`v2/tests/browser/billing-rail-surfaces.test.js`, with seven mutations in CI.
+`v2/tests/browser/billing-rail-surfaces.test.js`, with ten mutations in CI.

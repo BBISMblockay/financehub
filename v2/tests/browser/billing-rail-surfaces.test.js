@@ -15,6 +15,9 @@
 //   RAIL_SURFACE_MUTATION=forgets              the last answer is not remembered
 //   RAIL_SURFACE_MUTATION=shared-memory        one workspace's answer serves another
 //   RAIL_SURFACE_MUTATION=quiet-switch         a switch does not redraw until the read answers
+//   RAIL_SURFACE_MUTATION=old-stripe-kept      a Shopify answer leaves an old Stripe one behind
+//   RAIL_SURFACE_MUTATION=unknown-keeps-tab    a remembered Stripe outlives a failed read
+//   RAIL_SURFACE_MUTATION=cached-shows-card    the tab's cached company decides the card
 //   RAIL_SURFACE_MUTATION=card-in-markup       the Stripe card paints before the read
 //   RAIL_SURFACE_MUTATION=unknown-shows-card   an unread rail shows the Stripe card
 const assert = require('node:assert/strict');
@@ -24,11 +27,14 @@ const { tables } = require('../lib/payments-fixtures');
 const MUTATIONS = {
   'unknown-shows-tab': ['/nav-config.js', "billingRail() !== 'stripe'", "billingRail() === 'shopify'"],
   'no-redraw': ['/accounting-suite.js', "addEventListener?.('silo:billing-rail'", "addEventListener?.('silo:nothing'"],
-  forgets: ['/nav-config.js', 'global.localStorage.setItem(railKey(company.id), own);', ''],
+  forgets: ['/nav-config.js', 'global.localStorage.setItem(railKey(company.id), keep);', ''],
   'shared-memory': ['/nav-config.js', '`silo:billing-rail:${companyId}`', "'silo:billing-rail'"],
   'quiet-switch': ['/nav-config.js', 'railState = null;\n    announce();', 'railState = null;'],
+  'old-stripe-kept': ['/nav-config.js', "own || (rail === 'shopify' ? rail : null)", 'own'],
+  'unknown-keeps-tab': ['/nav-config.js', 'if (!rail && railState) return;', 'if (!rail) return;'],
+  'cached-shows-card': ['/nav-config.js', "await db.rpc('active_company_id')", '{ data: global.__SILO_CONFIG__.getActiveCompany()?.id }'],
   'card-in-markup': ['/integrations.html', 'id="stripeCard" hidden', 'id="stripeCard"'],
-  'unknown-shows-card': ['/integrations.html', "_co) !== 'stripe'", "_co) === 'shopify'"],
+  'unknown-shows-card': ['/integrations.html', "(db) !== 'stripe'", "(db) === 'shopify'"],
 };
 const mutation = process.env.RAIL_SURFACE_MUTATION || '';
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
@@ -57,6 +63,9 @@ const BOOKS = '/v2/silo-books.html';
 const SETTINGS = '/v2/integrations.html';
 const failed = () => ({ __error: { message: 'canceling statement due to statement timeout', code: '57014' } });
 const down = { billing_source_for_company: failed, billing_entitlement: failed };
+// No answer, but late: long enough on screen to see what was painted meanwhile.
+const late = () => ({ __delay: 500, rows: [] });
+const slowDown = { billing_source_for_company: late, billing_entitlement: late };
 const stripDrawn = () => !!document.querySelector('[data-accounting-suite]');
 const tabShown = () => !!document.querySelector('[data-accounting-suite] a[href="/v2/invoicing.html"]');
 const cardShown = () => !!document.getElementById('stripeCard')?.offsetParent;
@@ -108,15 +117,19 @@ const cardShown = () => !!document.getElementById('stripeCard')?.offsetParent;
       assert.equal(await page.locator('[data-accounting-suite] [aria-current="page"]').count(), 1);
     });
 
-    await check('Stripe, next page: Invoices is there from first paint and survives failed reads', async () => {
-      const page = await open(BOOKS, 'stripe-slow', down, stripDrawn);
+    await check('Stripe, next page: Invoices is there from first paint, and one failed read does not take it', async () => {
+      const page = await open(BOOKS, 'stripe-slow', { billing_source_for_company: () => ({ __delay: 800, rows: 'stripe' }) }, stripDrawn);
       assert.equal(await page.evaluate(tabShown), true, 'the remembered rail was not used');
+      const half = await open(BOOKS, 'stripe-slow', { billing_source_for_company: failed,
+        billing_entitlement: () => ({ source: 'stripe', state: 'subscribed' }) }, stripDrawn);
+      await settle(half);
+      assert.equal(await half.evaluate(tabShown), true);
       await settle(page);
       assert.equal(await page.evaluate(tabShown), true, 'a failed read took Invoices away');
     });
 
     await check('one workspace’s answer never serves another', async () => {
-      const page = await open(BOOKS, 'other-company', down, stripDrawn);
+      const page = await open(BOOKS, 'other-company', slowDown, stripDrawn);
       await settle(page);
       assert.equal((await ever(page)).tab, false);
     });
@@ -128,7 +141,11 @@ const cardShown = () => !!document.getElementById('stripeCard')?.offsetParent;
         window.__FIXTURE_CACHED_COMPANY__ = { id: company };
         const rows = { select: () => ({ eq: async () => ({ data: [], error: null }) }) };
         window.SiloNav.loadModuleVisibility({ from: () => rows,
-          rpc: async () => (answer ? { data: answer } : { error: { message: 'offline' } }) }, { id: company });
+          rpc: async () => {
+            if (answer) return { data: answer };
+            await new Promise((ok) => setTimeout(ok, 500));
+            return { error: { message: 'offline' } };
+          } }, { id: company });
       }, [id, rail]);
       await switchTo('switched-shop', null);
       assert.equal(await page.evaluate(tabShown), false);
@@ -148,6 +165,26 @@ const cardShown = () => !!document.getElementById('stripeCard')?.offsetParent;
       await page.waitForFunction(stripDrawn);
       await settle(page);
       assert.equal((await ever(page)).tab, false, 'the old answer was remembered');
+    });
+
+    await check('Stripe to Shopify with only the entitlement answering: gone, and gone next load', async () => {
+      await (await open(BOOKS, 'moved', { billing_source_for_company: () => 'stripe' }, tabShown)).close();
+      let page = await open(BOOKS, 'moved', { billing_source_for_company: failed,
+        billing_entitlement: () => ({ source: 'shopify', state: 'subscribed' }) },
+      () => window.SiloNav?.billingRail() === 'shopify');
+      await settle(page);
+      assert.equal(await page.evaluate(tabShown), false);
+      page = await open(BOOKS, 'moved', slowDown, stripDrawn);
+      await settle(page);
+      assert.equal((await ever(page)).tab, false, 'the old Stripe answer came back');
+    });
+
+    await check('a remembered Stripe answer does not outlive a load nobody answered', async () => {
+      await (await open(BOOKS, 'fading', { billing_source_for_company: () => 'stripe' }, tabShown)).close();
+      const page = await open(BOOKS, 'fading', down, stripDrawn);
+      await page.waitForFunction(() => window.SiloNav.billingRail() === null);
+      await settle(page);
+      assert.equal(await page.evaluate(tabShown), false);
     });
 
     // ── The Stripe card
@@ -177,6 +214,9 @@ const cardShown = () => !!document.getElementById('stripeCard')?.offsetParent;
     await card('company not resolved, Shopify on the server: no Stripe card', 'int-none',
       { billing_source_for_company: () => 'stripe', billing_entitlement: () => ({ source: 'shopify' }) }, false,
       { cachedCompany: null, noCompany: true });
+    await card('another tab switched to Shopify and the profile read failed: no Stripe card', 'int-old',
+      { billing_source_for_company: (args) => (args.p_company === 'int-old' ? 'stripe' : 'shopify'),
+        billing_entitlement: failed, active_company_id: () => 'shop' }, false);
     await card('Stripe: the card and its status load as before', 'int-stripe',
       { billing_source_for_company: () => 'stripe' }, true);
     await card('Stripe, one read failed: the card still loads', 'int-stripe-half',

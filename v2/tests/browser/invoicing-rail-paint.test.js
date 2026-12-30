@@ -17,7 +17,7 @@
 //   INVOICING_RAIL_MUTATION=unknown-is-stripe    a failed read draws Stripe
 //   INVOICING_RAIL_MUTATION=no-second-source     one failed read blocks a Stripe workspace
 //   INVOICING_RAIL_MUTATION=null-is-stripe       the rail of no company is taken as Stripe
-//   INVOICING_RAIL_MUTATION=stale-is-trusted     the rail of a known-wrong company is used
+//   INVOICING_RAIL_MUTATION=cached-is-trusted    the rail of the tab's cached company is used
 //   INVOICING_RAIL_MUTATION=no-company-is-stripe the entitlement's no-company answer is used
 //   INVOICING_RAIL_MUTATION=shopify-gets-shell   the surface is shown on either rail
 const assert = require('node:assert/strict');
@@ -26,10 +26,10 @@ const { tables } = require('../lib/payments-fixtures');
 
 const MUTATIONS = {
   'shell-in-markup': [['<template data-invoicing>', '<div data-invoicing>'], ['</template>', '</div>']],
-  'unknown-is-stripe': [['readBillingRail?.(sb, _co);', "readBillingRail?.(sb, _co) || 'stripe';"]],
+  'unknown-is-stripe': [['readBillingRail?.(sb);', "readBillingRail?.(sb) || 'stripe';"]],
   'no-second-source': [["await db.rpc('billing_entitlement')", '{ data: null, error: true }']],
-  'null-is-stripe': [['if (!companyId) return null;', '']],
-  'stale-is-trusted': [['company?._staleReconcile ? null : ', '']],
+  'null-is-stripe': [["error || typeof data !== 'string' ? null : ", '']],
+  'cached-is-trusted': [["await db.rpc('active_company_id')", '{ data: global.__SILO_CONFIG__.getActiveCompany()?.id }']],
   'no-company-is-stripe': [["ent.source === 'stripe' && ent.state === 'unknown' ? null : ", '']],
   'shopify-gets-shell': [["    if (rail === 'shopify') {", "    showInvoicing();\n    if (rail === 'shopify') {"]],
 };
@@ -44,7 +44,7 @@ const RECORDER = `<script>
     requestAnimationFrame(look);
   })();
 </script>`;
-const IN_NAV = ['no-second-source', 'null-is-stripe', 'stale-is-trusted', 'no-company-is-stripe'];
+const IN_NAV = ['no-second-source', 'null-is-stripe', 'cached-is-trusted', 'no-company-is-stripe'];
 const transform = (rel, source) => {
   const page = rel.endsWith('/invoicing.html');
   let out = source;
@@ -99,7 +99,7 @@ const loaded = () => document.querySelector('#invoiceCount')?.textContent === '4
       assert.deepEqual(await offered(page), []);
     });
 
-    await check('when neither read answers, the page offers a retry and nothing else', async () => {
+    await check('when no read answers, the page offers a retry and nothing else', async () => {
       const page = await open({ billing_source_for_company: failed, billing_entitlement: failed },
         () => !!document.querySelector('#btnRailRetry'));
       assert.equal(await page.getByRole('button', { name: 'Try again' }).isVisible(), true);
@@ -118,19 +118,24 @@ const loaded = () => document.querySelector('#invoiceCount')?.textContent === '4
       let page = await open({ billing_source_for_company: byId,
         billing_entitlement: () => ({ source: 'shopify', state: 'active' }) }, blocked, page1, none);
       assert.deepEqual(await offered(page), []);
-      page = await open({ billing_source_for_company: byId, billing_entitlement: failed }, retry, page1, none);
+      page = await open({ billing_source_for_company: byId, billing_entitlement: failed, active_company_id: failed }, retry, page1, none);
       assert.deepEqual(await offered(page), []);
       page = await open({ billing_source_for_company: byId,
-        billing_entitlement: () => ({ source: 'stripe', state: 'unknown' }) }, retry, page1, none);
+        billing_entitlement: () => ({ source: 'stripe', state: 'unknown' }), active_company_id: () => null }, retry, page1, none);
       assert.deepEqual(await offered(page), []);
     });
 
-    await check('a known-stale Stripe company does not stand in for the Shopify one', async () => {
-      const stale = { cachedCompany: { id: 'old' }, serverCompany: { id: 'old', _staleReconcile: true } };
+    await check('a cached Stripe company does not stand in for the Shopify one the server has', async () => {
+      // Another tab switched to 'shop'; the profile read failed, so this tab
+      // still holds 'old', and nothing about it says so.
+      const stale = { cachedCompany: { id: 'old' } };
       let page = await open({ billing_source_for_company: byId,
         billing_entitlement: () => ({ source: 'shopify', state: 'active' }) }, blocked, page1, stale);
       assert.deepEqual(await offered(page), []);
-      page = await open({ billing_source_for_company: byId, billing_entitlement: failed }, retry, page1, stale);
+      page = await open({ billing_source_for_company: byId, billing_entitlement: failed,
+        active_company_id: () => 'shop' }, blocked, page1, stale);
+      assert.deepEqual(await offered(page), []);
+      page = await open({ billing_source_for_company: byId, billing_entitlement: failed, active_company_id: failed }, retry, page1, stale);
       assert.deepEqual(await offered(page), []);
     });
 
@@ -160,6 +165,8 @@ const loaded = () => document.querySelector('#invoiceCount')?.textContent === '4
       const page = await open({ billing_source_for_company: failed,
         billing_entitlement: () => ({ source: 'stripe', state: 'active' }) }, loaded);
       assert.equal(await page.getByRole('button', { name: 'New invoice', exact: true }).isVisible(), true);
+      const other = await open({ billing_source_for_company: () => 'stripe', billing_entitlement: failed }, loaded);
+      assert.equal(await other.getByRole('button', { name: 'New invoice', exact: true }).isVisible(), true);
     });
   } finally { await suite.close(); }
   console.log(`${passed} invoicing rail checks passed`);

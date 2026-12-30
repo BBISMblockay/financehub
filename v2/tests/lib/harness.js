@@ -659,6 +659,10 @@ window.__QUERIES__ = [];
             // not been moved to another rail (20261203050000); a suite that
             // wants the Shopify rail, or a failing read, names it.
             if (all === undefined && name === 'billing_source_for_company') all = 'stripe';
+            // The server always knows its own active company, whatever the tab has.
+            if (all === undefined && name === 'active_company_id') {
+              all = (window.__FIXTURE_SERVER_COMPANY__ || window.__FIXTURE_CACHED_COMPANY__ || { id: 'test-company' }).id;
+            }
             if (all === undefined) all = [];
             if (typeof all === 'function') all = all(args) || [];
             if (q.range) all = all.slice(q.range[0], q.range[1] + 1);

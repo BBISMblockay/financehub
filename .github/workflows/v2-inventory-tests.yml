@@ -1192,7 +1192,7 @@ jobs:
       - name: Invoicing rail guards (mutations)
         run: |
           set -u
-          for m in shell-in-markup unknown-is-stripe no-second-source null-is-stripe stale-is-trusted no-company-is-stripe shopify-gets-shell; do
+          for m in shell-in-markup unknown-is-stripe no-second-source null-is-stripe cached-is-trusted no-company-is-stripe shopify-gets-shell; do
             out="$(INVOICING_RAIL_MUTATION="$m" node v2/tests/browser/invoicing-rail-paint.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
@@ -1205,7 +1205,7 @@ jobs:
       - name: Invoices tab and Stripe card guards (mutations)
         run: |
           set -u
-          for m in unknown-shows-tab no-redraw forgets shared-memory quiet-switch card-in-markup unknown-shows-card; do
+          for m in unknown-shows-tab no-redraw forgets shared-memory quiet-switch old-stripe-kept unknown-keeps-tab cached-shows-card card-in-markup unknown-shows-card; do
             out="$(RAIL_SURFACE_MUTATION="$m" node v2/tests/browser/billing-rail-surfaces.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

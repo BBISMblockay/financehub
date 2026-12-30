@@ -4990,7 +4990,7 @@
     // the Invoicing page it links to refuses one. An unread rail stays hidden.
     async function loadStripe() {
       const card = document.getElementById('stripeCard');
-      card.hidden = await window.SiloNav?.readBillingRail?.(db, _co) !== 'stripe';
+      card.hidden = await window.SiloNav?.readBillingRail?.(db) !== 'stripe';
       if (card.hidden) return;
       const tbody = document.getElementById('stripe-rows');
       const [connect, sub] = await Promise.all([

@@ -821,7 +821,8 @@
   // menu is drawn before the rail is read, and a read can fail, so a menu that
   // waits for "shopify" shows a Shopify merchant the page first and takes it
   // away after. The last answer is remembered per workspace, so a Stripe
-  // workspace's menu is whole from first paint and survives a failed read.
+  // workspace's menu is whole from first paint; it holds only until this load's
+  // own read comes back, and a read nobody answered hides the page again.
   const SHOPIFY_HIDDEN_PAGES = ['finance/invoicing'];
   const railKey = (companyId) => `silo:billing-rail:${companyId}`;
   const isRail = (value) => value === 'stripe' || value === 'shopify';
@@ -838,9 +839,8 @@
     return SHOPIFY_HIDDEN_PAGES.includes(id) && billingRail() !== 'stripe';
   }
   // The rail of one named workspace. The function answers 'stripe' for any id it
-  // does not know, a missing one included, so it is only asked about a real id.
+  // does not know, a missing one included, so callers pass a real id.
   async function railById(db, companyId) {
-    if (!companyId) return null;
     try {
       const { data, error } = await db.rpc('billing_source_for_company', { p_company: companyId });
       return !error && isRail(data) ? data : null;
@@ -858,11 +858,16 @@
   }
   /** Which rail bills the workspace on screen: 'stripe', 'shopify', or null when
    *  nobody could tell us. A page that would name a payment processor must treat
-   *  null as "do not". The server's own active workspace is asked first, because
-   *  `company` can be missing, or the wrong one, when its read failed. */
-  async function readBillingRail(db, company) {
-    return await railOfActive(db)
-      || (company?._staleReconcile ? null : await railById(db, company?.id));
+   *  null as "do not". Only the server says which workspace that is: the id a
+   *  tab has cached can belong to another one, and nothing marks it when the
+   *  read that would have corrected it failed. */
+  async function readBillingRail(db) {
+    const rail = await railOfActive(db);
+    if (rail) return rail;
+    try {
+      const { data, error } = await db.rpc('active_company_id');
+      return error || typeof data !== 'string' ? null : await railById(db, data);
+    } catch { return null; }
   }
   async function refreshRail(db, company) {
     const announce = () => {
@@ -872,13 +877,16 @@
     // because the read below may never answer for the new one.
     if (railState?.companyId !== company?.id) railState = null;
     announce();
-    if (!company?.id || company._staleReconcile) return;
-    // Only an answer about this id is remembered under it.
-    const own = await railById(db, company.id);
-    if (own) try { global.localStorage.setItem(railKey(company.id), own); } catch { /* read again next load */ }
-    const rail = own || await railOfActive(db);
-    if (!rail) return;
+    if (!company?.id) return;
+    const own = company._staleReconcile ? null : await railById(db, company.id);
+    const rail = own || (company._staleReconcile ? null : await railOfActive(db));
+    // 'stripe' is remembered only from an answer about this id. 'shopify' always
+    // is: an old 'stripe' left behind would offer the page again next load.
+    const keep = own || (rail === 'shopify' ? rail : null);
+    if (keep) try { global.localStorage.setItem(railKey(company.id), keep); } catch { /* read again next load */ }
     if (global.__SILO_CONFIG__?.getActiveCompany?.()?.id !== company.id) return;
+    // Nobody answered: unknown, unless an earlier read on this page did.
+    if (!rail && railState) return;
     railState = { companyId: company.id, rail };
     announce();
   }
