@@ -102,3 +102,22 @@ test('an unreadable demo flag fails the run even when every store synced', async
   })();
   assert.deepEqual(exits, [1]);
 });
+
+// This repository's Actions logs are public.
+test("a company's no-SKU stock is stored with its run and never printed", async () => {
+  const out = [], stored = [];
+  const log = (...m) => out.push(m.join(' '));
+  await orchestrator({
+    ensureShopifyAccessToken: async () => {}, reportSkippedStages: async () => {}, ensureOrderWebhooks: async () => ({}),
+    stageEnabled: (k) => k === 'inventory_snapshot',
+    startJob: async () => 1, finishJob: async (_, status, payload) => stored.push(payload), record() {},
+    runInventorySnapshot: async () => ({ inventory_rows_upserted: 2, no_sku_stock: { products: 3, units: 98765, value: 43210.5 } }),
+    console: { log, error: log, warn: log }, supabase: {},
+    loadConnections: async () => [{ id: 'a', company_entity_id: 'a', shop_domain: 'a.test' }],
+    orderFactsHeldElsewhere: async () => ({}), runCommissions: async () => ({}), runOutcomeReport: () => ({ exitCode: 0 }),
+    process: { env: {}, exit() {} },
+  })();
+  assert.equal(stored[0].no_sku_stock.units, 98765);
+  assert.ok(out.some((m) => m.includes('inventory_rows_upserted')), 'the rest of the result is still printed');
+  assert.ok(!/98765|43210|no_sku_stock/.test(out.join('\n')), out.join('\n'));
+});

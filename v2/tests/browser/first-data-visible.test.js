@@ -13,6 +13,10 @@
 //   FIRST_DATA_MUTATION=no-so-far        a day still running reads as finished
 //   FIRST_DATA_MUTATION=no-catalog       Products opens on the empty Pipeline
 //   FIRST_DATA_MUTATION=always-catalog   a company with a pipeline loses its landing tab
+//   FIRST_DATA_MUTATION=variant-named-no-sku  a real SKU is hidden by its variant's name
+//   FIRST_DATA_MUTATION=sku-count        products with no SKU are counted as SKUs
+//   FIRST_DATA_MUTATION=title-as-sku     a product with no SKU shows its title as one
+//   FIRST_DATA_MUTATION=dark-total       the Total row's name is dark on dark
 //   FIRST_DATA_MUTATION=empty-catalog    nothing synced, and it still opens on Catalog
 const assert = require('node:assert/strict');
 const { startSuite } = require('../lib/harness');
@@ -25,6 +29,10 @@ const MUTATIONS = {
   'no-so-far': [SALES, 'state.partialDay = newest >= today;', ''],
   'no-catalog': [PRODUCTS, 'await openOnCatalog();', '{}'],
   'always-catalog': [PRODUCTS, '!allTrackerItems.length && !allSamples.length && ', ''],
+  'variant-named-no-sku': [PRODUCTS, ' && r.sku===r.product_title', ''],
+  'sku-count': [PRODUCTS, 'ctRows.filter(ctSku).length', 'ctRows.length'],
+  'title-as-sku': [PRODUCTS, "r.variant_title==='No SKU' && r.sku===r.product_title ? null : (r.sku||null)", 'r.sku||null'],
+  'dark-total': [SALES, '    .ov-tbl tbody tr.ov-total td.m-store strong { color:var(--bcn-band-ink); }\n', ''],
   'empty-catalog': [PRODUCTS, 'if(error||!data?.length) return;\n    // Someone', '// Someone'],
 };
 const mutation = process.env.FIRST_DATA_MUTATION || '';
@@ -67,6 +75,7 @@ const comp = (asOf, total, qty) => ({
       label: document.getElementById('kpiDayLabel').textContent,
       pill: document.getElementById('lastRefreshPill').textContent,
       rows: document.getElementById('rowCount').textContent,
+      totalInk: [...document.querySelectorAll('tr.ov-total td.m-store, tr.ov-total td.m-store strong')].map((n) => getComputedStyle(n).color),
     }));
   };
 
@@ -83,6 +92,7 @@ const comp = (asOf, total, qty) => ({
     return page.evaluate(() => ({
       tab: document.querySelector('.bcn-tab--active[data-tab]').dataset.tab,
       body: document.getElementById('ctBody').textContent,
+      skus: document.getElementById('ctKpiSkus').textContent,
     }));
   };
 
@@ -93,6 +103,7 @@ const comp = (asOf, total, qty) => ({
       assert.equal(s.label, 'Dec 29 Total so far');
       assert.match(s.pill, /2026-12-29/);
       assert.equal(s.rows, '1 location');
+      assert.equal(s.totalInk[1], s.totalInk[0], 'the Total label is readable on its band');
     });
     await check('a store with only older sales in the summary shows today too', async () => {
       const s = await sales([comp('2026-12-14', 2360.75, 5)], ['2026-12-14', TODAY]);
@@ -118,6 +129,23 @@ const comp = (asOf, total, qty) => ({
       const p = await products({});
       assert.equal(p.tab, 'catalog');
       assert.match(p.body, /Dev Tee/);
+    });
+    await check('a product with no SKU says it has none; a SKU that reads like its title is shown', async () => {
+      const row = (id, title, extra) => ({ id, company_entity_id: CO, sku: title, product_title: title, tags: [], updated_at: '2026-12-29', ...extra });
+      const p = await products({ products_master: [
+        row('pm-2', 'Ski Wax', { variant_title: 'No SKU' }),
+        row('pm-3', 'TEE-9', { variant_title: null }),
+        row('pm-4', 'Mixed Cap', { variant_title: 'No SKU' }),
+        row('pm-6', 'Odd Tee', { sku: 'ODD-1', variant_title: 'No SKU' }),
+        row('pm-5', 'Mixed Cap', { sku: 'CAP-1', variant_title: 'Red' }),
+      ] });
+      const times = (text) => p.body.split(text).length - 1;
+      assert.equal(p.tab, 'catalog');
+      assert.equal(times('Ski Wax'), 1);
+      assert.equal(times('TEE-9'), 2);
+      assert.equal(times('ODD-1'), 1, 'a variant that is really called No SKU keeps its SKU');
+      assert.equal(p.skus, '3', 'only real SKUs are counted');
+      assert.equal(times('CAP-1'), 1, 'one real SKU is named, not counted as two');
     });
     await check('a company with a pipeline still opens on it', async () => {
       const p = await products({ product_tracker: [{ id: 't1', product_title: 'New cap', photo_complete: 'pending' }] });

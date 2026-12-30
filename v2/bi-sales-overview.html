@@ -139,6 +139,7 @@
     .ov-tbl tbody tr.ov-total td.m-cy { color:var(--bcn-band-ink); }
     .ov-tbl tbody tr.ov-total td.m-py { color:var(--bcn-band-ink-2); }
     .ov-tbl tbody tr.ov-total td.m-store { background:var(--bcn-band); }
+    .ov-tbl tbody tr.ov-total td.m-store strong { color:var(--bcn-band-ink); }
     .ov-tbl tbody tr.ov-total:hover td { background:var(--bcn-band); }
 
     /* Var% pills — color + arrow glyph together, never color alone. */
@@ -271,10 +272,10 @@
           <span style="font-family:var(--bcn-mono);font-size:10px;text-transform:uppercase;letter-spacing:.12em;color:var(--bcn-ink-3)">Reports</span>
         </div>
         <h1>Sales Performance Overview</h1>
-        <div class="bcn-header-sub">Day / MTD / YTD vs. prior year, by store, through the last complete day.</div>
+        <div class="bcn-header-sub">Day / MTD / YTD vs. prior year, by store.</div>
         <details class="silo-header-details">
           <summary>About these numbers</summary>
-          <p>The in-progress day is excluded so CY and PY always compare full days. Refreshes automatically after nightly sync — see <a href="/v2/sales-verification.html">Sales Report</a> for row-level detail.</p>
+          <p>A day still in progress is marked "so far". Refreshes automatically after nightly sync — see <a href="/v2/sales-verification.html">Sales Report</a> for row-level detail.</p>
         </details>
       </div>
       <div class="bcn-header-actions">
