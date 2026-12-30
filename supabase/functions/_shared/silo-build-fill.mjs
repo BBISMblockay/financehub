@@ -135,8 +135,8 @@ function countedDay(words, base, row, whole, dated) {
   if (counts.length !== 1) return undefined;
   const [said, net, n, again, how, unit] = counts[0], business = /^(business|working)/.test(how || '');
   if (again && again !== n) return undefined;
-  // Net terms run from the invoice, and so may any payment: not where the row
-  // gives such a day, in its words or in another column.
+  // Net terms run from the invoice, and so may anything asked in one: where the
+  // row gives such a day, only a sentence that plainly asks for something else.
   const every = flat(whole), written = /\bdate\b|\b(?:shipped|delivered)\b|\d[\/.-]\d{1,2}[\/.-]\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d|\d (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/.test(every);
   const invoiced = dated || /\b(?:invoice|ship|shipping|issue|bill|billing) ?date\b|\b(?:dated|invoiced|issued)\b/.test(every) || (written && (net || /\b(?:invoice|bill|statement)s?\b/.test(every)));
   let found = 0;
@@ -145,7 +145,8 @@ function countedDay(words, base, row, whole, dated) {
     if (/[\p{L}\p{N}]$/u.test(all.slice(0, i)) && /^[\p{L}\p{N}]/u.test(w)) { if (/\d$/.test(before)) continue; return undefined; }
     const start = before.split(/[.!?;](?= )|¶/).pop().trimStart(), rest = after.split(/[.!?;](?= |$)|¶/)[0], own = FROM_THIS.test(after);
     const around = [start, rest.replace(FROM_THIS, '').replace(/\bafter (?:that|which|this)\b/g, '')];
-    if (invoiced && (net || /\b(?:pay(?:ment|able|ing)?|paid|invoices?|bills?|balance|terms|due)\b(?! method)/.test(around.join(' ')))) return undefined;
+    const asked = around.join(' ').replace(/\bpayment (?:method|card)\b/g, ' card ');
+    if (invoiced && (net || !/\b(?:reply|respond|confirm|card|get back|let us know)\b/.test(asked) || /\b(?:pay\w*|paid|invoices?|bills?|balance|terms|due|remit\w*|settle\w*)\b/.test(asked))) return undefined;
     const joined = /(?:\d|[\/⁄–—−~-]|\b(?:to|or|and|half)) ?$/.test(before);
     const led = net ? !joined && !/^ ?[\/⁄,–—−~-] ?\d/.test(after) : LEAD.test(before) || (own && !joined);
     if (!led || !TAIL.test(after) || around.some((t) => OTHER.some((o) => o.test(t))) || (NOT.test(start) && !/\b(?:if|unless)\b/.test(start))) return undefined;
