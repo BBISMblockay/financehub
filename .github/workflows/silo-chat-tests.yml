@@ -173,6 +173,7 @@ on:
       - 'supabase/verify_v2_schema.d/canvas_ai_usage.sql'
       - '.github/workflows/silo-chat-tests.yml'
       - 'scripts/lib/each-guard.sh'
+      - 'scripts/lib/at-once.sh'
   pull_request:
     paths: *prompt_paths
   # Everything, once a day, whatever changed.
@@ -193,13 +194,19 @@ jobs:
   prompt:
     name: Prompt assembly + request handler
     runs-on: ubuntu-latest
+    # Steps are written as usual and run four at a time by the last one
+    # (scripts/lib/at-once.sh), each in its own copy of the checkout.
+    defaults: { run: { shell: 'bash scripts/lib/at-once.sh keep {0}' } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      # Bare checkout on purpose, same stance as the v3 unit job: if this
-      # ever needs an install step, that is a regression worth failing over.
+      - name: Install isolated PostgreSQL test dependency
+        shell: bash
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+      # No install on purpose, same stance as the v3 unit job: only the
+      # database suites below may lean on the one above.
       - name: Run prompt assertions
         run: node supabase/functions/silo-chat/prompt.test.mjs
       - name: Run native navigation capability tests
@@ -347,7 +354,6 @@ jobs:
       # installs, so it runs in the same step order.
       - name: Run the click-to-connect database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node --test scripts/tests/mcp-directory-database.test.mjs
       - name: The click-to-connect guards, removed, must break it
         run: |
@@ -400,19 +406,10 @@ jobs:
       # source-level test could have seen.
       - name: Run the Ask SILO actions database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node --test scripts/tests/ask-silo-actions-database.test.mjs
-      - name: The migration's guards, removed, must break it
-        run: |
-          set -u
-          bash scripts/lib/each-guard.sh ASK_SILO_ACTIONS_MUTATION 4 300 \
-            'node --test scripts/tests/ask-silo-actions-database.test.mjs' -- \
-            nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon routineclientwrites routinecadencesql rulelockedtoitem rulenodedupe rulenolease rulenocap ruleauthorityperrecord rulevaluenotoffered ruleceiling ruleownergone ruleraisegrant ruleauthoritygrant rulefindergrant rulefinderwrites rulefinderunscoped rulepinclock ruledeclaration ruleapprovecase rulededupeafterlimit rulependingafterlimit ruledbday adidealive launchfinderday bookingfinderstatus bookingfuture releasestarted startreleased sweepanykind typedanydate typedtextlong
-      # A PO with its lines from Beacon by PO Builder's rules (20261219041000).
       - name: Beacon PO with lines, and its guards removed
         run: |
           set -u
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-po-draft-lines-database.test.mjs
           for m in norole otherco nodedupe retrytwice anyfinger costneeded; do
             if BEACON_PO_LINES_MUTATION="$m" node scripts/tests/beacon-po-draft-lines-database.test.mjs >/dev/null 2>&1; then
@@ -423,7 +420,6 @@ jobs:
       - name: Beacon field receipts database suite, and its guards removed must break it
         run: |
           set -u
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-field-receipts-database.test.mjs
           for m in noxmin anyop anycompanion nochanges noexpect; do
             if BEACON_RECEIPT_MUTATION="$m" node scripts/tests/beacon-field-receipts-database.test.mjs >/dev/null 2>&1; then
@@ -435,7 +431,6 @@ jobs:
       - name: Beacon create review database suite, and its guards removed must break it
         run: |
           set -u
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-record-create-database.test.mjs
           for m in norun undeclared noreplay anyparent noenum norequired anynamed anycompany; do
             if BEACON_CREATE_MUTATION="$m" node scripts/tests/beacon-record-create-database.test.mjs >/dev/null 2>&1; then
@@ -447,7 +442,6 @@ jobs:
       - name: Every member action from the canvas (database), and its guards removed must break it
         run: |
           set -u
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-every-action-database.test.mjs
           for m in norun platform secret internal notworkspace noexpect delname norls noreplay pilot allcolumns nowhere noclear; do
             out=$(BEACON_EVERY_MUTATION="$m" node scripts/tests/beacon-every-action-database.test.mjs 2>&1) && {
@@ -458,7 +452,6 @@ jobs:
       - name: Remaining canvas actions (database), and their guards removed must break them
         run: |
           set -u
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-remaining-actions-database.test.mjs
           for m in costnocompare costnoswitch recvnostatus recvnopo recvnoline recvnoheld approvenoamount approvenogate approvenostatus nopilot; do
             out=$(BEACON_REMAINING_MUTATION="$m" node scripts/tests/beacon-remaining-actions-database.test.mjs 2>&1) && {
@@ -469,7 +462,6 @@ jobs:
       - name: Last page actions (database), and their guards removed must break them
         run: |
           set -u
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-last-page-actions-database.test.mjs
           for m in compnostatus compnogate paynocompare paidnolog recvnocompare stripeolder nopilot nofind; do
             out=$(BEACON_LAST_MUTATION="$m" node scripts/tests/beacon-last-page-actions-database.test.mjs 2>&1) && {
@@ -480,7 +472,6 @@ jobs:
       - name: PO line quantities (database), and their guards removed must break them
         run: |
           set -u
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-po-line-qty-database.test.mjs
           for m in nocompare noretail noswitch nowhole; do
             out=$(BEACON_QTY_MUTATION="$m" node scripts/tests/beacon-po-line-qty-database.test.mjs 2>&1) && {
@@ -491,7 +482,6 @@ jobs:
       - name: Canvas chats (database), and their guards removed must break them
         run: |
           set -u
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-chats-database.test.mjs
           for m in readall nobound; do
             out=$(BEACON_CHATS_MUTATION="$m" node scripts/tests/beacon-chats-database.test.mjs 2>&1) && {
@@ -501,7 +491,6 @@ jobs:
       - name: Beacon edit review database suite, and its guards removed must break it
         run: |
           set -u
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-record-edit-database.test.mjs
           for m in norun undeclared noexpect nowhere noreplay norls; do
             if BEACON_EDIT_MUTATION="$m" node scripts/tests/beacon-record-edit-database.test.mjs >/dev/null 2>&1; then
@@ -512,7 +501,6 @@ jobs:
       # who may approve, one link per send, proof before the record.
       - name: Run the affiliate outreach send database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/affiliate-outreach-send-database.test.mjs
       - name: The outreach send guards, removed, must break it
         run: |
@@ -527,7 +515,6 @@ jobs:
       # The invite an outreach link creates must not close that message (20261214235000).
       - name: Run the outreach send-keeps-draft database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/outreach-send-keeps-draft-database.test.mjs
       - name: The send-keeps-draft guards, removed, must break it
         run: |
@@ -543,7 +530,6 @@ jobs:
       # only to the address SILO holds, on the manager's own card, proof first.
       - name: Run the affiliate messages database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/affiliate-messages-database.test.mjs
       - name: The affiliate message guards, removed, must break it
         run: |
@@ -560,7 +546,6 @@ jobs:
       # deleting a merchant's sales history.
       - name: Run the remove-a-store database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/shopify-remove-store-database.test.mjs
       - name: The remove-a-store guards, removed, must break it
         run: |
@@ -582,7 +567,6 @@ jobs:
       # this proves is what is NOT shared.
       - name: Run the workspace-application database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node --test scripts/tests/mcp-workspace-clients-database.test.mjs
       - name: The workspace-application guards, removed, must break it
         run: |
@@ -594,7 +578,6 @@ jobs:
       # may return there, and which vendors send email is catalog data.
       - name: Run the outreach mailbox database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node --test scripts/tests/outreach-mail-connect-database.test.mjs
           set -u
           for m in nopage anyoffer nooffer; do
@@ -609,7 +592,6 @@ jobs:
       # row cannot be written for another person or company.
       - name: Run the found-items database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node --test scripts/tests/ask-silo-found-items-database.test.mjs
       - name: The found-items guards, removed, must break it
         run: |
@@ -647,18 +629,8 @@ jobs:
         run: node --test supabase/functions/silo-chat/choice.test.mjs
       # The handler's half of it, executed: who the list is read for, which
       # prompt block it rides in, and what a read keeps.
-      - name: The handler's found-items guards, removed, must break it
-        run: |
-          set -u
-          bash scripts/lib/each-guard.sh HANDLER_MUTATION 4 300 \
-            'node supabase/functions/silo-chat/handler.test.mjs' -- \
-            foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld savingany steadylost markerlost replaywrites replaycalls replayanywhere bankprefix stopignored stoptools stopdelivers stopcharges stopcard stopslow stopretries stopfirstsend stoproutes quickthinking quickeverywhere quickacts quickreview quickweb quickdraft quickempty canvasprefix quickonerate quickunpaid quickprefix figuresunread figuresloop figuresleft figuressilent figuresnoday figuresnoway abouteverywhere aboutlogged aboutquoted aboutfollowed aboutunkept aboutlost
-      # The ticket queue on real PostgreSQL. The function is granted to every
-      # signed-in member, so what it accepts is an assertion: each mutation
-      # lets a caller say something for themselves and must turn the suite red.
       - name: Run the failure-ticket database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node --test scripts/tests/ask-silo-failure-tickets-database.test.mjs
       - name: The ticket queue's guards, removed, must break it
         run: |
@@ -676,7 +648,6 @@ jobs:
 
       - name: Run the Ask SILO schema-map database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node --test scripts/tests/ask-silo-schema-map-database.test.mjs
       - name: The schema map's guards, removed, must break it
         run: |
@@ -690,7 +661,6 @@ jobs:
           done
       - name: Run the prompt keep-alive database suite
         run: |
-          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node --test scripts/tests/ask-silo-prompt-warm-database.test.mjs
       - name: The keep-alive's guards, removed, must break it
         run: |
@@ -707,7 +677,6 @@ jobs:
       - name: Execute canvas and proactive usage regressions
         run: |
           set -u
-          [ -d scripts/tests/finance-db/node_modules ] || (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/canvas-ai-usage-database.test.mjs
           for m in history-under-ask on-deck-refused failures-cost every-company summary-any-company \
                    asks-as-looks replay-refuses runner-as-ask client-label; do
@@ -738,3 +707,36 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      - name: Every step above has passed
+        if: always()
+        shell: bash
+        run: bash scripts/lib/at-once.sh run 4
+
+  # The two longest sweeps, apart: together they are half of this workflow.
+  sweeps:
+    name: Action and handler guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated PostgreSQL test dependency
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+      - name: The migration's guards, removed, must break it
+        run: |
+          set -u
+          bash scripts/lib/each-guard.sh ASK_SILO_ACTIONS_MUTATION 4 300 \
+            'node --test scripts/tests/ask-silo-actions-database.test.mjs' -- \
+            nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon routineclientwrites routinecadencesql rulelockedtoitem rulenodedupe rulenolease rulenocap ruleauthorityperrecord rulevaluenotoffered ruleceiling ruleownergone ruleraisegrant ruleauthoritygrant rulefindergrant rulefinderwrites rulefinderunscoped rulepinclock ruledeclaration ruleapprovecase rulededupeafterlimit rulependingafterlimit ruledbday adidealive launchfinderday bookingfinderstatus bookingfuture releasestarted startreleased sweepanykind typedanydate typedtextlong
+      # A PO with its lines from Beacon by PO Builder's rules (20261219041000).
+      - name: The handler's found-items guards, removed, must break it
+        run: |
+          set -u
+          bash scripts/lib/each-guard.sh HANDLER_MUTATION 4 300 \
+            'node supabase/functions/silo-chat/handler.test.mjs' -- \
+            foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld savingany steadylost markerlost replaywrites replaycalls replayanywhere bankprefix stopignored stoptools stopdelivers stopcharges stopcard stopslow stopretries stopfirstsend stoproutes quickthinking quickeverywhere quickacts quickreview quickweb quickdraft quickempty canvasprefix quickonerate quickunpaid quickprefix figuresunread figuresloop figuresleft figuressilent figuresnoday figuresnoway abouteverywhere aboutlogged aboutquoted aboutfollowed aboutunkept aboutlost
+      # The ticket queue on real PostgreSQL. The function is granted to every
+      # signed-in member, so what it accepts is an assertion: each mutation
+      # lets a caller say something for themselves and must turn the suite red.
