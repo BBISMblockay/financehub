@@ -109,6 +109,13 @@ export async function play({ page, visit, admin, company, userId, view, check, s
     check('the receipt has the file and the bill, and says it was not sent', slip.startsWith('Bill pay receipt Not sent To ') && [file, inv.vendor, inv.number, usd(inv.amount)].every((w) => slip.includes(w)), slip);
     check('it fits the screen', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await shot('receipt');
+    // Its amount changes after the row was read: the bill above says what the receipt says.
+    await shown(page, '[data-bill-receipt-open]').first().click();
+    await must(admin.from('payment_requests').update({ amount_due: inv.amount + 1 }).eq('id', one.id).eq('company_entity_id', company), 'change the test bill');
+    await shown(page, '[data-bill-receipt-open]').first().click();
+    await until(() => !!document.querySelector('[data-bill-receipt]'));
+    const both = await page.evaluate(() => ['[data-row-links] .rl-facts', '[data-bill-receipt]'].map((q) => document.querySelector(q)?.innerText || ''));
+    check('the bill above follows an amount changed since', both.every((w) => w.includes(usd(inv.amount + 1))), both);
     const claims = await must(admin.from('payment_request_forward_claims').select('payment_request_id').eq('payment_request_id', one.id), 'read what was sent');
     const [end] = await bills();
     check('nothing went to bill pay, and it is not paid', !claims.length && !end.melio_forwarded_at && end.workflow_status === 'approved' && !end.completed, { claims, end });

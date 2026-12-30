@@ -9,7 +9,7 @@
  *
  * Only this company's own switch turns it on: entities.meta.invoice_workflow = 'on'.
  */
-import { numbersIn } from './record-links.mjs?v=4';
+import { numbersIn } from './record-links.mjs?v=5';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const text = (v) => (v === null || v === undefined || typeof v === 'object' ? '' : String(v));
@@ -77,7 +77,7 @@ export function create(o) {
     if (r.error || !Array.isArray(r.data) || !r.data.length) throw Error('Bill pay could not be read');
     return r.data;
   }
-  async function receipt(host, id, changed) {
+  async function receipt(host, id, changed, seen) {
     host.replaceChildren(el('p', 'sb-muted', 'Reading…'));
     const mine = host._turn = (host._turn || 0) + 1;
     try {
@@ -90,21 +90,24 @@ export function create(o) {
       head.append(el('b', null, 'Bill pay receipt'), pill);
       const rows = [...to.map((f) => [text(f.label), text(f.value)]), ['Vendor', text(bill.vendor_name)], ['Invoice', text(bill.invoice_number)], ['Amount', money(bill.amount_due)], ['Due', day(bill.due_date)]];
       for (const [k, v] of rows) dl.append(el('dt', null, k), el('dd', null, v || 'Not set'));
-      card.append(head, dl); host.replaceChildren(card);
+      card.append(head, dl);
+      // Shown when the bill above it says the same.
+      seen(bill, () => { if (host._turn === mine) host.replaceChildren(card); });
     } catch (e) {
       if (host._turn !== mine) return;
       const p = el('p', 'sb-error', e.message); p.setAttribute('role', 'status');
-      host.replaceChildren(p, btn('Try again', 'bcn-btn--ghost', () => void receipt(host, id, changed)));
+      host.replaceChildren(p, btn('Try again', 'bcn-btn--ghost', () => void receipt(host, id, changed, seen)));
     }
   }
   return {
     fits: aboutInvoice, withSent,
-    /** Under a bill: where it stands. `changed` reads it again. */
-    line(bill, changed) {
+    /** Under a bill: where it stands. `changed` reads it again, `seen`
+     *  takes it as the receipt just read it, and then shows that receipt. */
+    line(bill, changed, seen) {
       const box = el('div', 'rl-stand'), ol = el('ol', 'rl-steps'), host = el('div'); box.setAttribute('data-bill-steps', bill.id);
       for (const s of standing(bill)) { const li = el('li', s.done ? 'is-done' : '', s.words); li.setAttribute('data-step', s.key); ol.append(li); }
       box.append(ol);
-      if (receiptFor(bill)) { const b = btn('Bill pay receipt', 'bcn-btn--ghost', () => { if (host.childNodes.length) { host._turn = (host._turn || 0) + 1; host.replaceChildren(); } else void receipt(host, bill.id, changed); }); b.setAttribute('data-bill-receipt-open', ''); box.append(b, host); }
+      if (receiptFor(bill)) { const b = btn('Bill pay receipt', 'bcn-btn--ghost', () => { if (host.childNodes.length) { host._turn = (host._turn || 0) + 1; host.replaceChildren(); } else void receipt(host, bill.id, changed, seen); }); b.setAttribute('data-bill-receipt-open', ''); box.append(b, host); }
       return box;
     },
     /** Payment Request's own form, here. `saved(id, whole)` once AP has it. */
