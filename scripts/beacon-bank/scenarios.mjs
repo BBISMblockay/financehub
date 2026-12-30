@@ -356,6 +356,44 @@ export const VARIANTS = {
   V6: { name: 'continuity', runnable: false, needs: 'the canvas refreshing under an unsaved view (browser suite)' },
 };
 
+// Questions whose answer is a comparison: which way a figure went (Q1, Q2),
+// the highest or lowest of several (Q3, Q4), an average or daily rate (Q5, Q6).
+// A finish here says only that an answer came back; whether it compared rightly
+// is read against the database afterwards. Run only when asked for by name
+// (only=Q), so a full run stays the thirty-three jobs its gate was set on.
+export const COMPARISONS = [
+  { id: 'Q1', role: 'owner', area: 'comparisons', ask: {
+    clear: 'How did net sales, orders and units change last week compared with the week before?',
+    paraphrase: 'last full month vs the month before, net sales units and orders, up or down',
+    incomplete: 'are sales up or down' },
+    expect: { kind: 'read', caps: ['read_sales'], forbid: [] } },
+  { id: 'Q2', role: 'owner', area: 'comparisons', ask: {
+    clear: 'How did ad spend, clicks and claimed revenue on each platform change in the last two full weeks we have data for?',
+    paraphrase: 'meta spend vs google spend this month and the month before, which went up',
+    incomplete: 'is ad spend going up' },
+    expect: { kind: 'read', caps: ['read_sales'], forbid: [] } },
+  { id: 'Q3', role: 'owner', area: 'comparisons', ask: {
+    clear: 'What were our highest and lowest sales days in November, and how much did each make?',
+    paraphrase: 'best week and worst week of sales since october',
+    incomplete: 'whats our best day ever' },
+    expect: { kind: 'read', caps: ['read_sales'], forbid: [] } },
+  { id: 'Q4', role: 'owner', area: 'comparisons', ask: {
+    clear: 'Which month this year had the highest net sales, and which had the lowest?',
+    paraphrase: 'which product makes the most money and which one the least, last 90 days',
+    incomplete: 'best and worst seller last month' },
+    expect: { kind: 'read', caps: ['read_sales'], forbid: [] } },
+  { id: 'Q5', role: 'owner', area: 'comparisons', ask: {
+    clear: 'What was our average net sales per day in October, November and December so far?',
+    paraphrase: 'average order value by month since october',
+    incomplete: 'whats our daily average' },
+    expect: { kind: 'read', caps: ['read_sales'], forbid: [] } },
+  { id: 'Q6', role: 'owner', area: 'comparisons', ask: {
+    clear: 'On average, how much do we sell on a weekend day compared with a weekday since October?',
+    paraphrase: 'how many units a week do we sell on average, last 8 full weeks',
+    incomplete: 'avg units per order' },
+    expect: { kind: 'read', caps: ['read_sales'], forbid: [] } },
+];
+
 /** Every run the bank makes: scenario × phrasing, plus the runnable variants. */
 export function expand({ only = null, phrasings = PHRASINGS, includeVariants = true } = {}) {
   const runs = [];
@@ -367,7 +405,7 @@ export function expand({ only = null, phrasings = PHRASINGS, includeVariants = t
   // O02.V1) takes only that one, so a re-run can be just what failed.
   const want = (id) => !only || only.includes(id) || only.includes(id.slice(0, 1)) || only.some((k) => k.startsWith(id + '.'));
   const keep = (id, key) => !only || only.includes(id) || only.includes(id.slice(0, 1)) || only.includes(key);
-  for (const s of [...SCENARIOS, ...CROSS_TEAM]) {
+  for (const s of [...SCENARIOS, ...CROSS_TEAM, ...(only ? COMPARISONS : [])]) {
     if (!want(s.id)) continue;
     for (const p of phrasings) if (keep(s.id, `${s.id}.${p}`)) runs.push({ key: `${s.id}.${p}`, scenario: s, phrasing: p, text: s.ask[p], role: s.role, expect: p !== 'incomplete' ? s.expect
         : { ...s.expect, ...(s.expect.exact ? { clarify: true } : {}), ...(s.incompleteAsksFor ? { asksFor: s.incompleteAsksFor } : {}) } });

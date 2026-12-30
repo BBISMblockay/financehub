@@ -89,6 +89,13 @@ await test('every run fills from the seeded words, and a missing record throws',
   for (const r of runs) assert.doesNotMatch(S.fill(r.text, values), /\{\w+\}/, r.key);
   assert.throws(() => S.fill('move {po}', {}), /no seeded value/);
 });
+await test('comparison questions run when asked for by name, and never in a full run', () => {
+  assert.ok(!S.expand().some((r) => r.key.startsWith('Q')));
+  assert.ok(!S.expand({ only: ['J'] }).some((r) => r.key.startsWith('Q')));
+  assert.equal(S.expand({ only: ['Q'] }).length, 18);
+  assert.deepEqual(S.expand({ only: ['Q3.clear'] }).map((r) => r.key), ['Q3.clear']);
+  for (const r of S.expand({ only: ['Q'] })) assert.ok(r.text && !/\{/.test(r.text) && S.ROLES[r.role] && r.expect.kind === 'read', r.key);
+});
 await test('variants a chat run cannot score are listed as not run, never passed', () => {
   const keys = S.expand().map((r) => r.key);
   for (const x of S.notRun()) assert.ok(!keys.includes(x.key), x.key);
