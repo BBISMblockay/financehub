@@ -21,7 +21,7 @@ const SHOWN = 3;
 export function noticeRule(spec, notify) {
   if (notify && (notify.when === 'any' || notify.when === 'never')) return { when: notify.when };
   const g = ((spec && spec.blocks) || []).find((b) => b && b.type === 'grid' && b.source), cols = (g && g.columns) || [];
-  const c = cols.find((x) => notify && x.name === notify.column) || cols.find((x) => x.fill || (g.replies && x.name === g.replies.words));
+  const c = cols.find((x) => notify && x.name === notify.column) || cols.find((x) => x.fill);
   return c ? { when: 'value', column: c.name } : { when: 'any' };
 }
 

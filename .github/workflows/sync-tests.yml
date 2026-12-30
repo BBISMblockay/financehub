@@ -373,8 +373,6 @@ on:
       # A tracker's findings and handing a record over.
       - 'scripts/tests/tracker-findings-handoffs-database.test.mjs'
       - 'supabase/migrations/20261229190000_tracker_findings_and_handoffs.sql'
-      - 'supabase/migrations/20261230060000_tracker_reply_notice.sql'
-      - 'supabase/verify_v2_schema.d/tracker_reply_notice.sql'
       # A stale change is refused once (stale-change-refused-once-database.test.mjs).
       - 'scripts/tests/stale-change-refused-once-database.test.mjs'
       - 'supabase/migrations/20261230070000_stale_change_is_refused_once.sql'
