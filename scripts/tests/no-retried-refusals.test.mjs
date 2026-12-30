@@ -9,7 +9,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 
 const DIR = new URL('../../supabase/migrations/', import.meta.url);
 const RETRIED = /errcode\s*=\s*'(?:40001|40P01)'|raise\s+(?:exception\s+)?sqlstate\s+'(?:40001|40P01)'|errcode\s*=\s*'?(?:serialization_failure|deadlock_detected)|raise\s+(?:exception\s+)?(?:serialization_failure|deadlock_detected)/i;
-const raises = (sql) => RETRIED.test(sql.replace(/--.*$/gm, ''));
+// Only whole comment lines go: two dashes later in a line may be inside a message.
+const raises = (sql) => RETRIED.test(sql.replace(/^\s*--.*$/gm, ''));
 // The ones that did, as they stood when 20261230070000 put their functions
 // right. Never add to this: a file is judged by being on it, not by its date,
 // because one with an earlier date can still be merged, and applied, later.
@@ -55,6 +56,6 @@ test('the production check looks for the same forms', () => {
   assert.ok(check.includes(RETRIED.source.replaceAll("'", "''").replaceAll('(?:', '(')), 'keep the two patterns the same');
 });
 test('and it knows one when it sees one', () => {
-  for (const bad of ["raise exception 'x' using errcode = '40001';", "raise exception 'x' using errcode='40001'", "raise exception 'x' using errcode = 'serialization_failure';", "raise sqlstate '40P01'"]) assert.ok(raises(bad), bad);
+  for (const bad of ["raise exception 'x' using errcode = '40001';", "raise exception 'x' using errcode='40001'", "raise exception 'x' using errcode = 'serialization_failure';", "raise sqlstate '40P01'", "raise exception 'This changed -- reload it.' using errcode = '40001';"]) assert.ok(raises(bad), bad);
   for (const good of ["raise exception 'x' using errcode = 'PT409';", "exception when sqlstate '40001' then null;", '-- never errcode = \'40001\'']) assert.ok(!raises(good), good);
 });
