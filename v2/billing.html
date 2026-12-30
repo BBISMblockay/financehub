@@ -89,7 +89,7 @@
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
   <link rel="stylesheet" href="v2-mobile.css" />
   <script src="v2-shell.js" defer></script>
-  <script src="nav-config.js"></script>
+  <script src="nav-config.js?v=billing-rail"></script>
   <script src="avatar.js"></script>
   <script src="workspace-settings.js"></script>
   <script src="silo-chrome.js"></script>
@@ -118,7 +118,7 @@
         <div class="ws-cols">
           <div>
 
-          <div class="bcn-card bil-card bil-credit" id="creditCard" aria-labelledby="creditTitle">
+          <div class="bcn-card bil-card bil-credit" id="creditCard" aria-labelledby="creditTitle" hidden>
             <div class="bil-card-head">
               <div class="bil-title" id="creditTitle">AI credit</div>
               <div class="bil-sub">Workspace balance</div>
@@ -173,7 +173,9 @@
                2026-12-11. It used to be in the markup, so it was on screen from
                first paint for every workspace -- including a Shopify-billed one
                -- until two round trips later JS hid the card. Nothing on this
-               page may name a payment processor before readRail() answers. -->
+               page may name a payment processor before readRail() answers. The AI
+               credit balance and Invoice history are Stripe's alone too, so they
+               ship hidden for the same reason. -->
           <div class="bcn-card bil-card" id="planCard" hidden>
             <div class="bil-card-head">
               <div>
@@ -195,7 +197,7 @@
             <div class="bil-body" id="invUsage"></div>
           </div>
 
-          <div class="bcn-card bil-card" id="invoiceCard">
+          <div class="bcn-card bil-card" id="invoiceCard" hidden>
             <div class="bil-card-head">
               <div class="bil-title"><span data-pay-icon="invoice"></span> Invoice history</div>
               <div class="bil-sub" id="invCount"></div>
@@ -485,6 +487,8 @@
    *  processor before then, so these three strings live here and not in the
    *  markup. */
   function applyStripeRail() {
+    el('creditCard').hidden = false;
+    el('invoiceCard').hidden = false;
     const sync = el('btnSync');
     if (sync) {
       sync.setAttribute('aria-label', 'Refresh from Stripe');
@@ -1025,29 +1029,13 @@
     } catch (e) { setStatus(e.message, 'neg', 12000); }
   }
 
-  /** Which rail bills this workspace, or null when nobody could tell us.
-   *
-   *  Review finding on #1482 (cycle 1, P2): a failed read used to fall back to
-   *  Stripe, which drew the plans grid and the top-up buttons -- the exact
-   *  off-platform offer requirement 1.2.1 refuses -- for a Shopify merchant
-   *  whose rail read happened to fail. So the rail is now either KNOWN or
-   *  unknown, and a failure is never read as "Stripe".
-   *
-   *  Two sources, because they fail separately: the rail function, and the
-   *  entitlement answer the pay gate reads on every page, which carries the
-   *  same `source`. Only when both fail is the rail unknown, and then the page
-   *  offers no way to pay at all until a reload settles it. */
+  /** Which rail bills this workspace, or null when nobody could tell us --
+   *  never "Stripe" for a failed read, which offered a Shopify merchant the
+   *  plans and top-ups requirement 1.2.1 refuses. Asked about the workspace the
+   *  server has active, through the reader every page shares. When it is
+   *  unknown the page offers no way to pay until a reload settles it. */
   async function readRail() {
-    try {
-      const { data, error } = await sb.rpc('billing_source_for_company', { p_company: _co?.id || null });
-      if (!error && (data === 'stripe' || data === 'shopify')) return data;
-    } catch (_) { /* fall through to the entitlement */ }
-    try {
-      const { data, error } = await sb.rpc('billing_entitlement');
-      const ent = Array.isArray(data) ? data[0] : data;
-      if (!error && ent && (ent.source === 'stripe' || ent.source === 'shopify')) return ent.source;
-    } catch (_) { /* unknown */ }
-    return null;
+    return await window.SiloNav?.readBillingRail?.(sb) || null;
   }
 
   /** No plans, no top-ups, no portal, no invoices -- and no claim about who
@@ -1062,10 +1050,7 @@
         <button class="bcn-btn bcn-btn--primary" id="btnRailRetry">Try again</button>
       </div>`;
     el('btnRailRetry')?.addEventListener('click', () => window.location.reload());
-    // The credit card would otherwise sit on "Loading…" for ever: its balance
-    // is the same on both rails, but the top-up buttons are not, so it is not
-    // drawn until the rail is known either.
-    el('credit').innerHTML = '<div class="bil-empty">Not shown while billing cannot be read.</div>';
+    el('creditCard').hidden = true;
     const foot = el('payFootnote');
     if (foot) { foot.textContent = ''; foot.hidden = true; }
     const disc = el('payDisclosure');

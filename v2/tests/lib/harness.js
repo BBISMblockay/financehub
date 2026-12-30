@@ -17,7 +17,7 @@
  *   fonts.googleapis.com  empty CSS
  *
  * open() options:
- *   edge             { 'function-name': { status, body, blob, contentType } }
+ *   edge             { 'function-name': { status, body, blob, contentType, delay } }
  *                    -- answers for an edge function the page calls with its
  *                    own fetch(). Every call is recorded on
  *                    window.__EDGE_CALLS__ with its url and headers, so a
@@ -997,7 +997,7 @@ async function startSuite(options = {}) {
               : { status: 400, body: { error: 'Unexpected fixture question: ' + question } })
             : Array.isArray(answers) ? (answers[n - 1] || answers[answers.length - 1]) : answers;
           const status = a && a.status ? a.status : 200;
-          return Promise.resolve({
+          const reply = {
             ok: status >= 200 && status < 300,
             status: status,
             json: function () { return Promise.resolve((a && a.body) || {}); },
@@ -1008,7 +1008,9 @@ async function startSuite(options = {}) {
               return Promise.resolve(new Blob([(a && a.blob) || JSON.stringify((a && a.body) || {})],
                 { type: (a && a.contentType) || 'application/json' }));
             },
-          });
+          };
+          // { delay: ms } answers late, the way __delay does for a query.
+          return new Promise(function (ok) { a && a.delay ? setTimeout(function () { ok(reply); }, a.delay) : ok(reply); });
         };
       }
     }, {
