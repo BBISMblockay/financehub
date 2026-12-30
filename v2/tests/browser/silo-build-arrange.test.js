@@ -52,13 +52,23 @@ const MUTATIONS = {
   // What is saved while blocks are being placed is the half-placed build.
   halfsaved: ['/silo-builds.mjs', '|| st.saving || st.arranging) return', '|| st.saving) return'],
   // Another tab's change throws the places away.
-  theirsonly: ['/silo-builds.mjs', 'else if (base) out.spec.blocks = placesOver(base, mine, out);', ''],
+  theirsonly: ['/silo-builds.mjs', 'else if (base) out.spec.blocks = placesOver(base, mine, out, lost);', ''],
   // A second press takes the placed blocks for how it was before.
   twopresses: ['/silo-builds.mjs', "    if (st.arranging) return;\n    if (st.reading", '    if (st.reading'],
   // A figure read again takes the cell from under somebody typing.
   typedover: ['/silo-builds.mjs', 'const at = !fresh && !st.arranging && arranged() && typing();', 'const at = null;'],
   // Leaving loses the places without a word.
   silentleave: ['/today-canvas.js', '(s.buildCtl.dirty || s.buildCtl.placing)', 's.buildCtl.dirty'],
+  // Tiles stay those of the build before another tab's change was taken in.
+  oldtiles: ['/silo-builds.mjs', 'if (redrawn) showFigures();', ''],
+  // Leaving while rows wait loses them and the places.
+  leavefilled: ['/silo-builds.mjs', '&& !loose() && !st.arranging; }', '&& !loose(); }'],
+  // Where the cell typed in is gone, the figures wait for ever.
+  waitforever: ['/silo-builds.mjs', 'if (st.figuresLater && !typing()) {', 'if (false) {'],
+  // Every place here goes over the ones set elsewhere.
+  allmine: ['/silo-builds.mjs', '|| (!whole && at(m) === at(was.get(b.id)))', ''],
+  // Two tabs that each took a block away leave nothing.
+  nothingleft: ['/silo-builds.mjs', 'return out.length ? out : now.spec.blocks;', 'return out;'],
   // A place off the grid is taken as given.
   offgrid: ['/silo-builds.mjs', "if (at) b.at = at; else delete b.at; }", '}'],
 };
@@ -275,7 +285,25 @@ const act = (id, what) => `.dw[data-widget-id="${id}"] [data-tile-do="${what}"]`
     await arranging(fill, 4); await fill.click(act('b5', 'copy')); await until(fill, () => document.querySelectorAll('[data-tile-do="move"]').length === 5); await fill.click(act('b6', 'remove')); await until(fill, () => document.querySelectorAll('[data-tile-do="move"]').length === 4); await fill.waitForTimeout(300);
     at = await places(fill); await fill.evaluate(theirs("(n) => { n.spec.blocks.find((b) => b.id === 'b2').text = 'AGAIN'; n.spec.blocks.push({ type: 'notes', id: 'b7', title: 'Theirs', text: 'new' }); }")); await done(fill); await fill.waitForTimeout(500);
     const now = await stored(fill); R.eq([await noted(fill), now.b1, now.b2, now.b5, now.b6], [['AGAIN', 'new'], at.b1, at.b2, at.b5, undefined], 'saved over by another tab, both the text and the places are kept');
-    R.eq(Object.keys(now).length, 5, 'with the copy made here and the block made there'); R.has(await text(fill, '#status'), 'Arrangement saved'); R.eq(fill.errors, []); await fill.close();
+    R.eq(Object.keys(now).length, 5, 'with the copy made here and the block made there'); R.has(await text(fill, '#status'), 'Arrangement saved');
+    const shown = await fill.evaluate(() => [[...document.querySelectorAll('[data-build-figures] .dw[data-widget-id]')].map((e) => e.dataset.widgetId).sort(), document.querySelectorAll('[data-build-figures] [data-build-grid] tbody tr[data-row]').length > 0, !!document.querySelector('[data-build-figures] > .sb-error')]);
+    R.eq(shown, [Object.keys(now), true, false], 'and every block, with the tracker, is on the page');
+    // Left while blocks are placed and a row waits: both are held, and are there again.
+    await arranging(fill, 5); await fill.focus(act('b5', 'move')); await fill.keyboard.press('Shift+ArrowDown'); await fill.waitForTimeout(200); const held = await places(fill);
+    await fill.$eval('[data-build-grid] tr[data-row="m2"] [aria-label="Amount"]', (e) => { e.value = '88'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+    await fill.evaluate(() => { const b = [...document.querySelectorAll('button, a')].find((x) => /← Today/.test(x.textContent)); b.click(); }); await fill.waitForTimeout(500);
+    R.has(await text(fill, '#status'), 'is not saved'); R.eq(await leaving(fill), true); await reopen(fill); await until(fill, () => !!document.querySelector('[data-arrange-done]'));
+    R.eq([(await places(fill)).b5, await fill.$eval('[data-build-grid] tr[data-row="m2"] [aria-label="Amount"]', (e) => e.value.replace(/[^0-9.]/g, ''))], [held.b5, '88'], 'come back to, it is as it was left'); await done(fill); await fill.waitForTimeout(500);
+    R.eq([(await stored(fill)).b5, await fill.evaluate(() => String(window.__FIXTURE_TABLES__.silo_builds[0].rows.find((r) => r._key === 'm2').Amount))], [held.b5, '88']); R.eq(fill.errors, []);
+    const merged = await fill.evaluate(async () => {
+      const { laidOver } = window.SiloBuilds, P = (x) => ({ x, y: 0, w: 4, h: 3 }), N = (id, x, more) => ({ type: 'notes', id, title: id, text: '', ...(x == null ? {} : { at: P(x) }), ...more });
+      const run = (a, b, c) => { const lost = [], S = (blocks) => ({ title: 't', rows: [], spec: { kind: 'report', sources: [], blocks } }), out = laidOver(S(a), S(b), S(c), lost); return [out.spec.blocks.map((x) => x.id + ':' + (x.at ? x.at.x : '-')).join(' '), lost]; };
+      const ten = Array.from({ length: 9 }, (_, i) => N('b' + (i + 1), 0));
+      return [run([N('b1', 0), N('b2', 4)], [N('b1', 0)], [N('b2', 4)]), run([N('b1', 0), N('b2', 4)], [N('b1', 8), N('b2', 4)], [N('b1', 0), N('b2', 6)]),
+        run([N('b1', 0)], [N('b1')], [N('b1', 0), N('b2', 4)]), run([N('b1')], [N('b1', 0), N('b2', 4, { title: 'Total' })], [N('b1', 0), N('b3', 4, { title: 'Total' })]),
+        run(ten, [...ten, N('b10', 4, { title: 'Mine' })], [...ten, N('b10', 8, { title: 'Theirs' })])[1]];
+    });
+    R.eq(merged, [['b2:4', []], ['b1:8 b2:6', []], ['b1:- b2:-', []], ['b1:0 b3:4', []], ['Mine']], 'two tabs: never empty, each keeps its moves, Reset holds, one total, and what did not fit is named'); await fill.close();
 
     const SLOW = { ...SALES, spec: { ...SALES.spec, blocks: [{ ...SALES.spec.blocks[0], at: { x: 0, y: 0, w: 12, h: 4 } }, { type: 'notes', id: 'b3', title: 'Notes', text: '', at: { x: 0, y: 4, w: 12, h: 3 } }] } };
     const cell = '[data-build-notes] textarea';
@@ -284,7 +312,11 @@ const act = (id, what) => `.dw[data-widget-id="${id}"] [data-tile-do="${what}"]`
     await live.fill('.tc-cmd input[name="q"]', 'open executive watch tracker'); await live.press('.tc-cmd input[name="q"]', 'Enter'); await until(live, (c) => !!document.querySelector(c), cell); await live.waitForTimeout(700);
     await live.evaluate(() => { window.__NET__ = 9000; }); await live.click(cell); await live.keyboard.type('abcde'); const reading = live.evaluate(() => window.__CTL__.again().then(() => 1)); await live.waitForTimeout(400); await reading; await live.keyboard.type('fghij');
     R.eq(await live.$eval(cell, (e) => [e.value, document.activeElement === e]), ['abcdefghij', true], 'a figure read again leaves the cell being typed in');
-    await live.press(cell, 'Tab'); await live.waitForTimeout(1200); R.eq(await live.$eval(cell, (e) => e.value), 'abcdefghij'); await live.close();
+    // The cell goes with a redraw, and the browser never says it lost it.
+    const net = () => live.evaluate(() => JSON.stringify((window.__CTL__.tile('b1') || {}).rows || ''));
+    await live.evaluate(() => { window.__NET__ = 12345; window.addEventListener('blur', (e) => e.stopImmediatePropagation(), true); }); await live.focus(cell); await live.evaluate(() => window.__CTL__.again().then(() => 1)); R.eq((await net()).includes('12345'), false);
+    await live.evaluate(() => { const b = [...document.querySelectorAll('[data-silo-build] button')].find((x) => x.textContent.trim() === 'Versions'); if (b) b.click(); }); await live.waitForTimeout(1200); R.has(await net(), '12345', 'and is drawn once that cell is gone');
+    await live.waitForTimeout(200); R.eq(await live.$eval(cell, (e) => e.value), 'abcdefghij'); await live.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String(e && e.stack || e));
   } finally {

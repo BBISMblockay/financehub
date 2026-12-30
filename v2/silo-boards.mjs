@@ -324,7 +324,7 @@ export function tiles(node, o) {
       latest = build;
       if (!ready || !runtime) return;
       for (const b of build.spec.blocks) {
-        const was = views.get(b.id), now = was && ownFigure(build)(b);
+        const was = views.get(b.id), now = was && b.view && ownFigure(build)(b);
         if (!now || JSON.stringify([was.rows, was.note]) === JSON.stringify([now.rows, now.note])) continue;
         views.set(b.id, now);
         void runtime.refreshWidget(b.id);

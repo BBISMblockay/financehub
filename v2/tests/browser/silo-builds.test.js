@@ -169,9 +169,9 @@ reopenold: ['/today-canvas.js', "going = going.filter(function (s) { return s.bu
   // A change SILO made is saved before the person pressed Save.
   keepsdraft: ['/silo-builds.mjs', "  const itself = () => !st.wait && !!st.build.id", "  const itself = () => !!st.build.id"],
   // What a scheduled run saved meanwhile is written over.
-  overrun: ['/silo-builds.mjs', "        st.build = laidOver(st.saved, st.build, there); st.saved", "        st.build = { ...st.build, version: there.version }; st.saved"],
+  overrun: ['/silo-builds.mjs', "        st.build = laidOver(st.saved, st.build, there, st.lost); st.saved", "        st.build = { ...st.build, version: there.version }; st.saved"],
   // What was typed while a run saved is dropped.
-  lostcell: ['/silo-builds.mjs', "        st.build = laidOver(st.saved, st.build, there); st.saved", "        st.build = there; st.saved"],
+  lostcell: ['/silo-builds.mjs', "        st.build = laidOver(st.saved, st.build, there, st.lost); st.saved", "        st.build = there; st.saved"],
   // What SILO wrote late goes over what a person saved in another tab.
   fillwins: ['/silo-builds.mjs', "      if (sameAsk && (row[n] ?? '') === '') {", "      if (sameAsk) {"],
   // A row asked again in another tab stops waiting.

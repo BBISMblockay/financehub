@@ -496,29 +496,35 @@ const fillAsk = (b) => {
     fills: g.columns.filter((c) => c.fill).map((c) => [c.name, c.type, c.options || null, c.fill]) }) : null);
 };
 /** The blocks this person moved, added or took away since `base`, over what
- *  somebody else has saved since. What the other changed or added stays. */
-function placesOver(base, mine, now) {
-  const bare = ({ at: _at, ...b }) => JSON.stringify(sorted(b)), placed = (l) => JSON.stringify(l.map((b) => [b.id, b.at ? sorted(b.at) : null]).sort());
+ *  somebody else has saved since. What the other changed or added stays; an
+ *  added block that can't go in is named in `lost`. */
+function placesOver(base, mine, now, lost) {
+  const bare = ({ at: _at, ...b }) => JSON.stringify(sorted(b)), kind = ({ id: _id, ...b }) => bare(b), at = (b) => JSON.stringify(b.at ? sorted(b.at) : null);
+  const placed = (l) => JSON.stringify(l.map((b) => [b.id, at(b)]).sort()), free = ({ at: _at, ...b }) => b;
   if (placed(base.spec.blocks) === placed(mine.spec.blocks)) return now.spec.blocks;
   const was = new Map(base.spec.blocks.map((b) => [b.id, b])), here = new Map(mine.spec.blocks.map((b) => [b.id, b])), cols = (now.spec.blocks.find((b) => b.type === 'grid') || {}).columns || [];
+  // Handed back to SILO, or placed where the other has no places: all of it.
+  const reset = V.isArranged(base) && !V.isArranged(mine), whole = !V.isArranged(now), theirs = now.spec.blocks.filter((b) => !was.has(b.id)).map(kind);
   const out = now.spec.blocks.filter((b) => here.has(b.id) || !was.has(b.id) || b.type === 'grid' || bare(b) !== bare(was.get(b.id))).map((b) => {
-    const m = was.has(b.id) && here.get(b.id); if (!m || m.type !== b.type) return b;
-    const { at: _at, ...rest } = b; return m.at ? { ...rest, at: { ...m.at } } : rest;
+    if (reset) return free(b);
+    const m = was.has(b.id) && here.get(b.id); if (!m || m.type !== b.type || (!whole && at(m) === at(was.get(b.id)))) return b;
+    return m.at ? { ...free(b), at: { ...m.at } } : free(b);
   });
   let n = Math.max(0, ...[...out, ...mine.spec.blocks].map((b) => Number(String(b.id).slice(1)) || 0));
   for (const b of mine.spec.blocks) {
-    if (was.has(b.id) || out.length >= BLOCKS_MOST || b.type === 'kpi' && out.filter((x) => x.type === 'kpi').length >= KPIS_MOST) continue;
-    if (b.view && !V.cleanView(b, cols, b.type).view || b.source && !now.spec.sources.some((x) => x.id === b.source)) continue;
+    if (was.has(b.id) || theirs.includes(kind(b))) continue;
+    if (out.length >= BLOCKS_MOST || (b.type === 'kpi' && out.filter((x) => x.type === 'kpi').length >= KPIS_MOST)
+      || (b.view && !V.cleanView(b, cols, b.type).view) || (b.source && !now.spec.sources.some((x) => x.id === b.source))) { lost.push(b.title || b.type); continue; }
     out.push({ ...clone(b), id: out.some((x) => x.id === b.id) ? 'b' + (n += 1) : b.id });
   }
-  return out;
+  return out.length ? out : now.spec.blocks;
 }
 /** What this person typed since `base`, laid over what is saved now: by row and
  *  column where both still have them, with rows they added or took away. */
-export function laidOver(base, mine, now) {
+export function laidOver(base, mine, now, lost = []) {
   const out = clone(now), g = out.spec.blocks.find((b) => b.type === 'grid');
   if (base && JSON.stringify(sorted(designOf(base))) === JSON.stringify(sorted(designOf(now)))) out.spec = clone(mine.spec);
-  else if (base) out.spec.blocks = placesOver(base, mine, out);
+  else if (base) out.spec.blocks = placesOver(base, mine, out, lost);
   if (!g) return out;
   const was = new Map(((base && base.rows) || []).map((r) => [String(r._key), r])), here = new Map((mine.rows || []).map((r) => [String(r._key), r]));
   const own = g.columns.filter((c) => !c.field).map((c) => c.name);
@@ -1216,6 +1222,8 @@ export function mount(host, build, o) {
   const notSaved = (m) => { st.problem = m; say(m, 'error'); };
   const whySaved = (e) => (/row-level security|permission|42501/i.test(String(e && e.message)) ? 'Not saved: your access does not allow this change.' : 'Not saved: ' + String(e && e.message || e));
   const kept = (row) => { st.saved = clone({ ...st.build, ...row }); delete st.saved.did; };
+  /** Being placed, with something in it that Done or Cancel has yet to save. */
+  const waiting = () => !!st.arranging && !!(st.moved || st.dirty);
   const itself = () => !st.wait && !!st.build.id && mine() && !!o.companyId;
   function soon() {
     clearTimeout(st.timer);
@@ -1233,7 +1241,8 @@ export function mount(host, build, o) {
   }
   async function keepNow() {
     // A redraw only where something on it changed: nobody's typing is interrupted.
-    let over = !!st.problem;
+    let over = !!st.problem, redrawn = false;
+    st.lost = [];
     st.saving = true; st.problem = ''; flagHead();
     try {
       for (let tries = 0; ; tries++) {
@@ -1255,11 +1264,14 @@ export function mount(host, build, o) {
         if (tries >= 3) throw new Error('it keeps changing. Try again.');
         // Whatever is half typed counts as typed.
         const at = document.activeElement; if (at && root.contains(at) && at.blur) at.blur();
-        st.build = laidOver(st.saved, st.build, there); st.saved = clone(there); over = true;
+        const drawn = JSON.stringify(st.build.spec);
+        st.build = laidOver(st.saved, st.build, there, st.lost); st.saved = clone(there); over = true;
+        if (JSON.stringify(st.build.spec) !== drawn) redrawn = true;
       }
       if (o.onSaved) o.onSaved(clone(st.build));
     } catch (e) { notSaved(whySaved(e)); over = true; } finally {
       st.saving = false; if (over) draw(); else flagHead();
+      if (redrawn) showFigures();
       if (st.dirty && !st.problem) soon();
     }
   }
@@ -1584,7 +1596,7 @@ export function mount(host, build, o) {
     // The tracker stands in one of these tiles, so nothing is drawn over a cell
     // that is being typed in.
     const at = !fresh && !st.arranging && arranged() && typing();
-    if (at) { if (!st.figuresLater) { st.figuresLater = true; at.addEventListener('blur', () => setTimeout(() => { st.figuresLater = false; if (root.isConnected) showFigures(); }, 250), { once: true }); } return; }
+    if (at) { if (!st.figuresLater) { st.figuresLater = true; at.addEventListener('blur', () => setTimeout(() => { if (st.figuresLater && root.isConnected) { st.figuresLater = false; showFigures(); } }, 250), { once: true }); } return; }
     figures.node.classList.toggle('sb-phone', !!st.phone);
     figures.tiles.arrange(st.arranging && !st.phone ? placing : null);
     figures.tiles.show(clone(st.build), st.data).then(() => { if (st.toBlock) { const b = root.querySelector('.dw[data-widget-id="' + st.toBlock + '"]'); st.toBlock = null; if (b) { b.scrollIntoView({ block: 'nearest' }); const m = b.querySelector('[data-tile-do="move"]'); if (m) m.focus({ preventScroll: true }); } } }).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });
@@ -1683,7 +1695,8 @@ export function mount(host, build, o) {
     if (!moved) { soon(); return; }
     if (!itself()) { say('Save to keep it', 'info'); return; }
     await keep();
-    if (!st.problem) say('Arrangement saved', 'pos');
+    if (st.problem) return;
+    if (st.lost && st.lost.length) say('Saved without ' + st.lost.join(', ') + ': this build was changed elsewhere.', 'warn'); else say('Arrangement saved', 'pos');
   }
   function placingBar(acts) {
     const done = btn('Done', 'bcn-btn--primary', () => { void placedNow(true); }); done.setAttribute('data-arrange-done', '');
@@ -1918,6 +1931,8 @@ export function mount(host, build, o) {
       else if (b.type === 'what_if') drawWhatIf(body, b, bi, ctl);
     });
     wireGrid();
+    // The cell the figures waited for went with this redraw.
+    if (st.figuresLater && !typing()) { st.figuresLater = false; showFigures(); }
     if (st.arranging) return;
     const next = st.build.spec.next || [];
     const form = el('form', 'sb-revise');
@@ -1957,10 +1972,10 @@ export function mount(host, build, o) {
   }
   return { root, get build() { return clone(st.build); }, get dirty() { return st.dirty; },
     /** Edited here, or a change to a saved build: not to be lost by leaving. */
-    get unsaved() { return mine() && (loose() && (!!st.build.id || st.touched) || !!st.arranging && !!st.moved); },
-    get placing() { return !!st.arranging && !!st.moved; },
+    get unsaved() { return mine() && (loose() && (!!st.build.id || st.touched) || waiting()); },
+    get placing() { return waiting(); },
     /** Typed and on its way to being saved by itself; `settle` does it now. */
-    get saving() { return st.dirty && !loose(); }, settle: keep, asked, save, refresh: run,
+    get saving() { return st.dirty && !loose() && !st.arranging; }, settle: keep, asked, save, refresh: run,
     /** One figure as drawn, for a question about something on it. */
     tile: (id) => (figures ? figures.tiles.tile(id) : null),
     /** An email not opened yet, read in full. */
