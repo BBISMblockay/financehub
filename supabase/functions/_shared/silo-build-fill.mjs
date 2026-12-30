@@ -96,8 +96,13 @@ function namesDay(words, date, from) {
   });
 }
 /** The day these words count to from `base`, where they hold one count of days
- *  and nothing else that could be one. A model gets business days wrong. */
-function countedDay(words, base) {
+ *  and nothing else that could be one. A model gets business days wrong. What
+ *  stands around them in the row can say otherwise: a range, a part of a day,
+ *  or a count from some other day ("30 days after delivery"). */
+const COUNT_ELSEWHERE = /\d\s*(?:[.,–—-]|to|or|and)\s*\d+\s*(?:(?:business|working|calendar)\s+)?(?:day|week|hour)|(?:day|week|hour)s?\s+(?:before|after|from|of|prior|following|until|till|past|past due|overdue|late|ago)\b(?!\s+(?:today|now|receipt|receiving|this)\b)/;
+function countedDay(words, base, row) {
+  const flat = (v) => String(v ?? '').normalize('NFKC').toLowerCase().replace(/[*_\s]+/g, ' ').trim(), w = flat(words), all = flat(row), i = all.indexOf(w);
+  if (COUNT_ELSEWHERE.test(i < 0 ? w : all.slice(Math.max(0, i - 8), i + w.length + 24))) return undefined;
   const said = plain(String(words ?? '').toLowerCase().replace(/\p{L}+/gu, (w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w)));
   const counts = [...said.matchAll(/(?<= )(?:(\d{1,3}) (business |working |calendar )?(days?|weeks?|hours?)(?! (?:past due|overdue|late|ago) )|net (\d{1,3}))(?= )/g)];
   if (counts.length !== 1) return undefined;
@@ -127,8 +132,9 @@ export function dateFromRow(col, date, words, row, columns, today) {
     if (!stamp || asksField(col.fill, name)) tells.push(v.replace(/(\d)T(\d)/, '$1 $2'));
   }
   const days = stamps.flatMap(stampDays);
-  if (!tells.some((t) => holds(t, words))) return undefined;
-  return date && namesDay(words, date, days.length ? days : [today]) ? date : countedDay(words, days[0] || today);
+  const told = tells.find((t) => holds(t, words));
+  if (told === undefined) return undefined;
+  return date && namesDay(words, date, days.length ? days : [today]) ? date : countedDay(words, days[0] || today, told);
 }
 
 async function callModel({ fetchImpl, apiKey, body, deadline, clock }) {

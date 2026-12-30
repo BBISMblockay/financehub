@@ -19,6 +19,7 @@
 //   fromtoday  "tomorrow" counts from the run, not from the day it was sent
 //   uncounted  a count of days the model got wrong leaves the cell blank
 //   weekendcounts Saturday and Sunday are business days
+//   elsewhere  "30 days after delivery" is counted from the day it was sent
 //   rownames   a source field called row stands in for the row's number
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,7 +29,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_FILL_MUTATION || '';
-const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts'];
+const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const dir = await mkdtemp(join(tmpdir(), 'build-fill-'));
 await cp(new URL('../../supabase/functions/', import.meta.url), dir, { recursive: true });
@@ -52,8 +53,9 @@ if (MUT === 'rownames') await swap(FILL, 'from: about,', 'from: about, ...about,
 if (MUT === 'purposeless') await swap(FILL, 'const system = why ?', 'const system = false ?');
 if (MUT === 'runforgets') await swap(RUN, 'purpose: build.spec?.words?.purpose?.t, ', '');
 if (MUT === 'anydate') await swap(FILL, "if (c.type === 'date' && may", "if (false && may");
-if (MUT === 'uncounted') await swap(FILL, ': countedDay(words, days[0] || today)', ': undefined');
+if (MUT === 'uncounted') await swap(FILL, ': countedDay(words, days[0] || today, told)', ': undefined');
 if (MUT === 'weekendcounts') await swap(FILL, "![0, 6].includes(at.getUTCDay())) left -= 1", 'true) left -= 1');
+if (MUT === 'elsewhere') await swap(FILL, 'if (COUNT_ELSEWHERE.test(', 'if (false && COUNT_ELSEWHERE.test(');
 if (MUT === 'sentday') await swap(FILL, 'date && namesDay(words, date, days.length ? days : [today])', 'date');
 if (MUT === 'stampwords') await swap(FILL, 'if (!stamp || asksField(col.fill, name)) tells', 'tells');
 if (MUT === 'anyfield') await swap(FILL, 'asksField(col.fill, name)', "holds(col.fill, name)");
@@ -258,6 +260,9 @@ test('a date goes in only on words of the row that name it', async () => {
   assert.equal(await fill(melio, null, 'in 5 business days', { received: '2026-12-23T09:55:37Z' }), '2026-12-30', 'over a weekend');
   assert.equal(await fill('Update it within 3 days.', '2026-12-26', 'within 3 days', { received: '2026-12-22T23:33:14Z' }), '2026-12-25');
   for (const [full, words] of [['Pay by January 4', 'January 4'], ['60 days past due', '60 days past due'], ['Open 3 days, closed 4 days', 'Open 3 days, closed 4 days'], ['Between 5 and 7 hours', '7 hours']]) assert.equal(await fill(full, null, words), '', words);
+  // Not a count from the day it was sent, also where the words given leave that out.
+  for (const [full, words] of [['It takes 1.5 days', '1.5 days'], ['In 3-5 days', '5 days'], ['Pay 30 days after delivery', '30 days'], ['Send it 3 days before the event', '3 days'], ['Within 1,000 days', '1,000 days'], ['Within 10 days of the invoice date', 'Within 10 days']]) assert.equal(await fill(full, null, words), '', full);
+  for (const [full, words, day] of [['Update it within 3 days. After that it closes.', 'within 3 days', '2027-01-01'], ['Within 3 days of receipt', 'Within 3 days', '2027-01-01'], ['Reply 2 days from today', '2 days', '2026-12-31']]) assert.equal(await fill(full, null, words), day, full);
   assert.equal(await fill('Balance of $4.00 and 1,004', '2027-01-04', 'Balance of $4.00 and 1,004'), '', 'an amount is not a day');
   // The source's own stamp, only for a column that asks for that field.
   const asking = (words, name = 'Received') => ({ columns: cols.map((c) => (c.fill ? { ...c, fill: words } : c.name === 'Received' ? { ...c, name } : c)) });
