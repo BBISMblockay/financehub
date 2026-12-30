@@ -146,6 +146,8 @@ export async function play({ page, visit, admin, company, userId, view, check, s
   check('two rows: exactly those two were sent, as they are now', rows?.canvas_about.what === 'rows' && rows.canvas_about.rows.length === 2 && Math.abs(rows.canvas_about.rows.reduce((n, r) => n + Number(r.Amount), 0) - sum(two)) < 0.001, rows?.canvas_about);
   const moved = await page.locator('[data-beside]:not([hidden]) [data-about-moved]').first().innerText().catch(() => '');
   check('two rows: the page says what changed', says(moved, now), moved);
+  const line = await page.locator('[data-beside]:not([hidden]) [data-about-of]').first().innerText().catch(() => '');
+  check('two rows: the line over the answer has the total as it is now', !!line && (await chip()).startsWith(line), [line, await chip()]);
   await besideIt('two rows', changed);
   await closeBeside(); await drop();
 

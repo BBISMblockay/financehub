@@ -230,6 +230,7 @@ window.__QUERIES__ = [];
           }
           if (f.op === 'ilike') return matchIlike(v, f.val);
           if (f.op === 'like') return matchLike(v, f.val);
+          if (f.op === 'imatch') return v != null && new RegExp(f.val, 'i').test(String(v));
           if (f.op === 'contains') return Object.keys(f.val).every(function (k) { return f.val[k].every(function (x) { return ((v || {})[k] || []).indexOf(x) !== -1; }); });
           if (f.op === 'in') return (f.vals || []).map(String).indexOf(String(v)) !== -1;
           if (f.op === 'is') {
@@ -298,6 +299,8 @@ window.__QUERIES__ = [];
       neq:    function (col, val) { q.filters.push({ op: 'neq', col: col, val: val }); return api; },
       like:   function (col, val) { q.filters.push({ op: 'like', col: col, val: val }); return api; },
       ilike:  function (col, val) { q.filters.push({ op: 'ilike', col: col, val: val }); return api; },
+      // The operators with no method of their own; one not listed here throws.
+      filter: function (col, op, val) { if (op !== 'imatch') throw new Error('fixture filter: ' + op); q.filters.push({ op: op, col: col, val: val }); return api; },
       // PostgREST's .not(col, op, val). Implemented for real, not stubbed to
       // a no-op: products.html builds its product-type list with
       // .not('product_type','is',null), and a no-op would hand it the null

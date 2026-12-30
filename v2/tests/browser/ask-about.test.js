@@ -95,6 +95,8 @@ const MUTATIONS = {
   textlost: ['/silo-builds.mjs', '(full.has(String(r._key)) ? { ...r, _full: full.get(String(r._key)) } : r)', 'r'],
   // Rows that could not be read are left old without a word.
   rowsunsaid: ['/silo-builds.mjs', 'if (out.gridError && (st.build.rows || []).length) old.push(', 'if (false) old.push('],
+  // The line over the answer keeps the total from before.
+  oldline: ['/today-canvas.js', 'if (got.said) a.about.said = got.said;', ''],
   // Money that moved reads as a bare number.
   baremoney: ['/today-canvas.js', 'm.money && !isNaN(Number(v))', 'false'],
   // A price is added up.
@@ -204,6 +206,7 @@ const tick = (page, name) => page.check(`input[aria-label="Ask about ${name}"]`)
     R.eq(sent.rows[0].units, 25, 'read again before it is sent');
     R.has(await page.$eval('[data-about-moved]', (e) => e.textContent).catch(() => ''), 'units is now 25, was 20', 'the change is said');
     R.eq(await chip(page), '2 selected · 37 units', 'the chip is as it is now');
+    R.eq(await page.locator('[data-beside] [data-about-of]').innerText(), '2 selected · 37 units', 'and so is the line over the answer');
     await until(page, () => /25/.test((document.querySelector('#grid tr.is-asked') || {}).innerText || ''));
     R.ok('and so is the tile, still picked', true);
     await page.evaluate(() => { window.__LATE__ = [{ po_number: 'PO-1', vendor: 'North Mill', units: 25, unit_price: 3 }]; });
