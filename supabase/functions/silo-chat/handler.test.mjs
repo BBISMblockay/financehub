@@ -214,6 +214,8 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     figuressilent: ['rawText += unconfirmedNote(figures, days);', ''],
     //   HANDLER_MUTATION=figuresnoday   ...or a wrong weekday is not
     figuresnoday: ['unconfirmedNote(figures, days)', 'unconfirmedNote(figures)'],
+    //   HANDLER_MUTATION=figuresnoway   a change said the wrong way round goes out
+    figuresnoway: [', ...wrongDirections(answer)]', ']'],
     quickprefix: [': start.quick\n        ? {', ': false\n        ? {'],
     //   HANDLER_MUTATION=viewseverywhere blocks made from a tracker's rows are offered where they are off
     viewseverywhere: ['viewsOn(workspaceMeta, buildContext)', 'true'],
@@ -4099,13 +4101,17 @@ await test('a figure no result supports goes back once, then to the full model, 
   eq((await ask(BASIC, SEVEN)).json.answer, 'Sun 21 Dec 2025 was quiet.', 'weekday');
   assert(JSON.stringify(day.sent[2].messages).includes('21 Dec 2025 was a Sunday, not a Monday'), 'it was not told the day');
 
+  const way = installModel([LOOKED, say('Units fell from 52 to 71.'), say('Units rose from 52 to 71.')]);
+  eq((await ask(BASIC, SEVEN)).json.answer, 'Units rose from 52 to 71.', 'direction');
+  assert(JSON.stringify(way.sent[2].messages).includes('is a rise, not a fall'), 'it was not told which way');
+
   // The answer it was asked about, when there is nobody else to write it.
   const credit = creditDb({ open: (a) => (a.p_model === 'claude-test' ? { ok: false, reason: 'insufficient_credit' } : { ok: true, mode: 'enforce', held_micros: 1 }) });
   installModel([LOOKED, say('You sold 3,694 units.'), say('You sold 3,694 units.')]);
   const alone = await askMetered(BASIC, credit, SEVEN);
   assert(alone.json.answer.startsWith('You sold 3,694 units.') && alone.json.answer.includes('**Not confirmed:** 3,694'), alone.json.answer);
 
-  for (const wrong of ['You sold 3694 units.', 'Mon 21 Dec 2025 was quiet.']) {
+  for (const wrong of ['You sold 3694 units.', 'Mon 21 Dec 2025 was quiet.', 'Units fell from 52 to 71.']) {
     installModel([LOOKED, say(wrong), say(wrong)]);
     const { json: left } = await askMetered(BASIC, credit, SEVEN);
     assert(left.answer.startsWith(wrong) && left.answer.includes('**Not confirmed:**'), left.answer);

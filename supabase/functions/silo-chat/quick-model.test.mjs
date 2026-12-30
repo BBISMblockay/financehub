@@ -21,8 +21,8 @@ test('changes, builds, go-aheads and what-ifs do not', () => {
   }
   for (const q of ['what has Sam been working on?', 'What products should I buy more of for spring? Where are the gaps?', 'why did sales fall last week', 'do you think this is right',
     'Which products should be reordered this spring?', 'How many units of the cap should be ordered?', 'Which invoices should be paid first?',
-    'is it worth reordering the cap', 'what would you recommend for the slow sellers']) assert.deepEqual(start(q), { quick: false, reason: 'weighs_up' }, q);
-  for (const q of ['how many POs are open', 'sales yesterday by location', 'who is working today', 'what is on hand for the cap']) assert.equal(start(q).quick, true, q);
+    'is it worth reordering the cap', 'did the spring sale work', 'is the new bundle working?', 'did the email help', 'compare it to a normal week', 'any unusual refunds today', 'what would you recommend for the slow sellers']) assert.deepEqual(start(q), { quick: false, reason: 'weighs_up' }, q);
+  for (const q of ['how many POs are open', 'sales yesterday by location', 'who is working today', 'what is on hand for the cap', 'compare last week to the week before', 'what work orders are open']) assert.equal(start(q).quick, true, q);
   assert.equal(start('sales last week', { needsFull: true }).reason, 'needs_full');
   assert.equal(start('sales last week', { on: false }).reason, 'off');
 });
@@ -42,7 +42,7 @@ test('a question for a connected app starts on the full model, by the workspace 
 });
 
 test('the small model is told not to disown an earlier answer for want of its look-up, to list every row, and to look twice', () => {
-  for (const words of [/look-ups behind them are left out here only to save room/, /never add a correction to one/, /Keep any estimate or doubt an earlier answer stated/, /asks where a figure came from, call hand_over/, /means every row, in a table/, /look a second way/, /never call an item out of stock from one location/, /A day your own dates left out is not missing data/, /count only what lacks it in all of them/]) assert.match(Q.QUICK_RULE, words);
+  for (const words of [/look-ups behind them are left out here only to save room/, /never add a correction to one/, /Keep any estimate or doubt an earlier answer stated/, /asks where a figure came from, call hand_over/, /means every row, in a table/, /look a second way/, /never call an item out of stock from one location/, /A day your own dates left out is not missing data/, /count only what lacks it in all of them/, /average, daily rate or multiple, have the query return it/, /highest, lowest, best or worst, compare it with every row/]) assert.match(Q.QUICK_RULE, words);
 });
 
 test('on by the workspace, or by a bank ask that says so', () => {

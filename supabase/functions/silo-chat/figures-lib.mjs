@@ -285,6 +285,52 @@ export function unmatchedFigures(text, given) {
   return [...new Set(stated.filter((s) => !near(s)).map((s) => s.said))];
 }
 
+// "$1,594", "28", "2.4x", "-$1.2M", "16%", with what kind of number it is.
+const QTY = '(-?\\$?\\s?\\d(?:[\\d,]*\\d)?(?:\\.\\d+)?\\s?(?:%|x\\b|(?:k|K|M|million|thousand|B|billion)\\b)?)';
+const FELL = 'fell|falls?|falling|dropp?(?:ed|ing|s)?|declin(?:ed?|es|ing)|decreas(?:ed?|es|ing)|slipp?(?:ed|ing|s)?|down|shr[aiu]nk|collapsed|plunged|sank|tumbled|eased';
+const ROSE = 'rose|rises?|rising|risen|grew|grows?|growing|increas(?:ed?|es|ing)|climb(?:ed|s|ing)?|jump(?:ed|s|ing)?|up|gain(?:ed|s)?|surged|soared|doubled|tripled';
+const BETWEEN = new RegExp(`\\bfrom ${QTY}([^.;!?\\d\\n]{0,40}?) to ${QTY}(?!\\d|[.,]\\d|\\s?(?:of\\s)?(?:st|nd|rd|th|am|pm|[-–]|(?:${MONTHS.join('|')})))`, 'gi');
+const LAST_WAY = new RegExp(`.*\\b(?:(${FELL})|(${ROSE}))\\b`, 'is');
+/** As far from its verb as a pair of figures is still that verb's. */
+const NEAR_VERB = /^[^\u2013\u2014;:()\d$]{0,60}(?:\d[\d.,]*%,?\s*)?$/;
+/** A verb with no direction, or a turn to something else, ends the last one. */
+const NO_WAY = /\b(?:went|goes|going|moved?|rang\w+|chang\w+|swung|shift\w*|ran|was|were|is|are|while|but|whereas|though|although|against|rank\w*|position|place|than|not)\b|n['’]t\b/i;
+/** @param {string} raw @returns {{ value: number, kind: string } | null} */
+function quantity(raw) {
+  const m = /^(-?)(\$?)\s?([\d,]+(?:\.\d+)?)\s?(\D*)$/.exec(raw.trim());
+  if (!m) return null;
+  const unit = m[4].trim().toLowerCase();
+  if (!m[2] && !unit && /^(?:19|20)\d\d$/.test(m[3])) return null;
+  return { value: Number(m[3].replace(/,/g, '')) * (SCALE[unit] ?? 1) * (m[1] ? -1 : 1), kind: m[2] || (unit in SCALE ? '' : unit) };
+}
+
+/** Changes an answer says went one way whose own two figures go the other.
+ *  Needs nothing but the sentence, so there is nothing to be unsure of; a
+ *  sentence it cannot read is left alone.
+ *  @param {string} text @returns {string[]} */
+export function wrongDirections(text) {
+  const out = new Set();
+  const check = (fell, a, b, said) => {
+    const from = quantity(a); const to = quantity(b);
+    if (!from || !to || from.kind !== to.kind || from.value === to.value || (to.value < from.value) === fell) return;
+    out.add(`"${said.replace(/\s+/g, ' ').trim()}" is a ${fell ? 'rise' : 'fall'}, not a ${fell ? 'fall' : 'rise'}`);
+  };
+  for (const line of String(text || '').replace(/\*/g, '').split(/\n|(?<=[.!?;])\s/)) {
+    let way = null; let at = 0;
+    for (const m of line.matchAll(BETWEEN)) {
+      const lead = line.slice(at, m.index);
+      const w = LAST_WAY.exec(lead);
+      if (w) way = !NEAR_VERB.test(lead.slice(w[0].length)) || NO_WAY.test(lead.slice(w[0].length)) || /\b(?:rank\w*|position|place|not|never)\b|n['’]t\b/i.test(lead) ? null : Boolean(w[1]);
+      // "fell from 28 to 22, and value from 5 to 3": the verb carries over a
+      // plain "and", and over nothing else.
+      else if (!/^[^,]{0,30},?\s*(?:and\s)?[^,\d]{0,40}$/.test(lead) || NO_WAY.test(lead)) way = null;
+      if (way !== null) check(way, m[1], m[3], `${way ? 'fell' : 'rose'} ${m[0]}`);
+      at = m.index + m[0].length;
+    }
+  }
+  return [...out];
+}
+
 /** What to tell the model that wrote it. The draft itself is not shown again,
  *  so there is nothing for it to take back in front of the person.
  *  @param {string[]} figures @param {string[]} days */

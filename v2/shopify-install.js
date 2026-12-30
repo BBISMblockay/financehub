@@ -25,7 +25,7 @@
   };
 
   const PLAN_NOTE = {
-    connect: 'Connects this store. Sync stays off until you turn it on in Integrations.',
+    connect: 'Connects this store and starts its first import.',
     refresh: 'Already connected through this app — refreshes its access.',
     refuse: 'Already connected another way. Remove that connection in Integrations first.',
   };
@@ -78,7 +78,7 @@
   /** Where a person goes once the store is on a workspace. A reviewer who is
    *  left on a page that only says "connected" has been stopped, not finished:
    *  a workspace billed by Shopify needs to pick a plan next, and every other
-   *  one needs to turn sync on. The rail is read from the database rather than
+   *  one can watch its import on Integrations. The rail is read from the database rather than
    *  assumed, and a failed read simply means Integrations. The link stays on
    *  the page, so a blocked redirect is still a way forward rather than a dead
    *  end. */
@@ -89,6 +89,26 @@
       rail = data;
     } catch (_) { /* unknown rail: Integrations is right for everyone else */ }
     return rail === 'shopify' ? '/v2/billing.html' : '/v2/integrations.html';
+  }
+
+  /** Ask the server to run the import this connect queued NOW rather than at
+   *  the next quarter hour. Bounded and best effort: the job is already queued,
+   *  so nothing here may hold the person up or read as a failed connect. */
+  async function startImport(cfg, token, jobId) {
+    if (!jobId) return;
+    try {
+      await fetch(`${cfg.SUPABASE_URL}/functions/v1/integration-bootstrap-wake`, {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: cfg.SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ job_id: jobId }),
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch (_) { /* still queued; the worker's schedule runs it */ }
   }
 
   /** Let the person read what happened before the page moves. */
@@ -185,12 +205,14 @@
           setStatus(out.data.error || 'Workspace created.', 'warn');
           return;
         }
+        await startImport(cfg, sess.session.access_token, out.data.import_job_id);
         const next = await continueTo(db, out.data.company_entity_id);
         $('siSub').innerHTML = `<span class="si-store">${esc(shop)}</span> is connected to `
           + `<strong>${esc(out.data.company || name)}</strong>. `
+          + (out.data.import_job_id ? 'Its import is starting. ' : '')
           + (next === '/v2/billing.html'
             ? 'Taking you to Billing to choose your plan. <a href="/v2/billing.html">Go now</a>.'
-            : 'Taking you to <a href="/v2/integrations.html">Integrations</a> to turn on sync.');
+            : 'Taking you to <a href="/v2/integrations.html">Integrations</a>.');
         setStatus('✓ Workspace created and store connected.', 'pos');
         goOn(next);
       }, { once: false });
@@ -242,11 +264,13 @@
         try { localStorage.setItem('silo:company:switched', String(Date.now())); } catch (_) { /* ignore */ }
         const verb = out.data.outcome === 'refreshed' ? 'reconnected' : 'connected';
         list.hidden = true; $('siActions').hidden = true; or.hidden = true;
+        await startImport(cfg, sess.session.access_token, out.data.import_job_id);
         const next = await continueTo(db, pick.value);
         $('siSub').innerHTML = `<span class="si-store">${esc(shop)}</span> is ${verb}. `
+          + (out.data.import_job_id ? 'Its import is starting. ' : '')
           + (next === '/v2/billing.html'
             ? 'Taking you to Billing to choose your plan. <a href="/v2/billing.html">Go now</a>.'
-            : 'Taking you to <a href="/v2/integrations.html">Integrations</a> to turn on sync.');
+            : 'Taking you to <a href="/v2/integrations.html">Integrations</a>.');
         setStatus(`✓ Store ${verb}.`, 'pos');
         goOn(next);
         return;

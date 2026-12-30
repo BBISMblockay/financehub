@@ -302,6 +302,7 @@ on:
       - 'supabase/functions/shopify-app-install/**'
       - 'supabase/functions/shopify-install-claim/**'
       - 'supabase/migrations/*shopify_app_install.sql'
+      - 'supabase/migrations/*shopify_connect_starts_import.sql'
       - 'v2/shopify-install.html'
       - 'v2/shopify-install.js'
       - 'scripts/tests/shopify-auth.test.mjs'
@@ -3262,7 +3263,7 @@ jobs:
       - name: The Shopify install guards, removed, must break it
         run: |
           set -u
-          for m in no-hmac any-claimer stale-ok loose-consume append-park found-unnamed found-ignores-refusal; do
+          for m in no-hmac any-claimer stale-ok loose-consume append-park found-unnamed found-ignores-refusal no-import-id; do
             if SHOPIFY_INSTALL_MUTATION="$m" node scripts/tests/shopify-install.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"
               exit 1
@@ -3964,7 +3965,7 @@ jobs:
       - name: The Shopify install claim guards, removed, must break it
         run: |
           set -u
-          for m in grant-back exec-granted overwrite multi-park no-actor drop-refresh; do
+          for m in grant-back exec-granted overwrite multi-park no-actor drop-refresh no-start no-reopen-start ignore-pause ignore-history snapshot-counts failed-counts spent-job reuse-attempts no-first-days resume-old-plan old-import-counts keep-cooldown queue-fails-claim start-granted; do
             if SHOPIFY_INSTALL_DB_MUTATION="$m" node scripts/tests/shopify-install-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"
               exit 1

@@ -2795,6 +2795,18 @@
     return ctLoading;
   }
 
+  // A company with synced products and nothing in the pipeline or samples opens
+  // on Catalog, not on an empty Pipeline that reads as "nothing imported".
+  async function openOnCatalog(){
+    let q=sb.from('products_master').select('id').limit(1);
+    if(_co?.id) q=q.eq('company_entity_id',_co.id);
+    const {data,error}=await q;
+    if(error||!data?.length) return;
+    // Someone who already pressed something keeps their place.
+    if(activeTab!=='tracker'||document.querySelector('.smp-drawer.open')) return;
+    switchTab('catalog');
+  }
+
   async function loadCatalog(){
     let countQ=sb.from('products_master').select('id',{count:'exact',head:true});
     if(_co?.id) countQ=countQ.eq('company_entity_id',_co.id);
@@ -3114,6 +3126,7 @@
       const tabParam=qp.get('tab');
       if(tabParam==='samples'||tabParam==='catalog') switchTab(tabParam);
       else if(tabParam==='pipeline') switchTab('tracker');
+      else if(!allTrackerItems.length && !allSamples.length && !qp.has('item') && !qp.has('sample')) await openOnCatalog();
       const photoParam=qp.get('photo');
       if(photoParam && tabParam==='pipeline'){ $('ptPhotoFilter').value=photoParam; renderTrackerTable(); }
       SiloCombo.syncAll();
