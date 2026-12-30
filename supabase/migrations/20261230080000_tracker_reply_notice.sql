@@ -2,9 +2,14 @@
 --
 -- A grid that looks for replies writes them in a column of its own on rows
 -- that stay. Until now only a row's arrival, or its filled column, was told.
--- The answer joins the row's key in what has been told, so the same answer
--- read again is silent and the next one is not. Same switch as before
--- (entities.meta.tracker_notices). Re-runnable.
+-- The message it came in (`_look.id`) joins the row's key in what has been told:
+-- the same message read again is silent, the next one is told, also where it
+-- says what an earlier one did. A row told before this has no message on record;
+-- if it leaves and comes back it is taken as told. Same switch as before
+-- (entities.meta.tracker_notices).
+--
+-- And a run that could not search the mailbox for every row stores what it did
+-- read ('partial'), as the runner always meant: this refused its rows. Re-runnable.
 
 alter table public.silo_build_told add column if not exists answer text not null default '';
 do $$ begin
@@ -43,7 +48,7 @@ begin
     raise exception 'Not the runner' using errcode = '42501';
   end if;
   if p_outcome not in ('ok', 'partial', 'failed', 'skipped') then raise exception 'Unknown outcome' using errcode = '22023'; end if;
-  if p_rows is not null and (jsonb_typeof(p_rows) <> 'array' or p_outcome <> 'ok') then
+  if p_rows is not null and (jsonb_typeof(p_rows) <> 'array' or p_outcome not in ('ok', 'partial')) then
     raise exception 'Only a successful row array may replace the grid' using errcode = '22023';
   end if;
   select * into v_was from public.silo_builds where id = p_build for update;
@@ -83,24 +88,27 @@ begin
   -- New to the tracker on this run, or filled in on it. One still waiting to
   -- be filled is counted on the run that fills it.
   with before as (
-    select o.r ->> '_key' as k, o.r ? '_due' as due, case when v_reply then btrim(coalesce(o.r ->> v_col, '')) end as had
+    select o.r ->> '_key' as k, o.r ? '_due' as due, case when v_reply then btrim(coalesce(o.r ->> v_col, '')) end as had,
+           nullif(o.r -> '_look' ->> 'id', '') as msg
       from jsonb_array_elements(case when jsonb_typeof(v_was.rows) = 'array' then v_was.rows else '[]'::jsonb end) o(r)
   ), found as (
     select x.r ->> '_key' as k, min(x.n) as n,
-           case when v_reply then md5(min(btrim(coalesce(x.r ->> v_col, '')))) else '' end as answer,
+           case when v_reply then md5(min(coalesce(nullif(x.r -> '_look' ->> 'id', ''), btrim(coalesce(x.r ->> v_col, ''))))) else '' end as answer,
+           bool_or(exists (select 1 from before b where b.k = x.r ->> '_key')) as here,
            min(btrim(coalesce(case when v_col is not null then x.r ->> v_col
              else (select e.value from jsonb_each_text(x.r) e where left(e.key, 1) <> '_' and btrim(coalesce(e.value, '')) <> ''
                     order by array_position(array(select c ->> 'name' from jsonb_array_elements(v_was.spec -> 'blocks') b(v), jsonb_array_elements(case when jsonb_typeof(b.v -> 'columns') = 'array' then b.v -> 'columns' else '[]'::jsonb end) c where b.v ->> 'type' = 'grid'), e.key) nulls last limit 1) end, ''))) as says
       from jsonb_array_elements(p_rows) with ordinality x(r, n)
      where coalesce(x.r ->> '_key', '') <> ''
        and not exists (select 1 from before b where b.k = x.r ->> '_key' and not (v_col is not null and b.due)
-             and not (v_reply and b.had <> btrim(coalesce(x.r ->> v_col, ''))))
+             and not (v_reply and case when b.msg is null or nullif(x.r -> '_look' ->> 'id', '') is null
+                                       then b.had <> btrim(coalesce(x.r ->> v_col, '')) else b.msg <> x.r -> '_look' ->> 'id' end))
        and (not v_reply or x.r -> '_ai' ->> v_col = x.r ->> v_col)
        and (v_col is null or (not x.r ? '_due' and btrim(coalesce(x.r ->> v_col, '')) not in ('', 'false')))
      group by 1
   ), fresh as (
     select f.* from found f
-     where not exists (select 1 from public.silo_build_told t where t.build_id = p_build and t.row_key = f.k and t.answer = f.answer)
+     where not exists (select 1 from public.silo_build_told t where t.build_id = p_build and t.row_key = f.k and (t.answer = f.answer or (v_reply and t.answer = '' and not f.here)))
   )
   select count(*)::integer, array_agg(f.k order by f.n), array_agg(f.answer order by f.n), (array_agg(f.says order by f.n))[1] into v_n, v_keys, v_answers, v_first from fresh f;
   if v_n = 0 then return true; end if;

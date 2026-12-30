@@ -10,11 +10,14 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 
 const MUT = process.env.FINDINGS_DB_MUTATION || '';
 export const MUTS = {
-  toldagain: ['     where not exists (select 1 from public.silo_build_told t where t.build_id = p_build and t.row_key = f.k and t.answer = f.answer)\n', ''],
-  oldrows: ["       and not exists (select 1 from before b where b.k = x.r ->> '_key' and not (v_col is not null and b.due)\n             and not (v_reply and b.had <> btrim(coalesce(x.r ->> v_col, ''))))\n", ''],
-  answermissed: ["\n             and not (v_reply and b.had <> btrim(coalesce(x.r ->> v_col, '')))", ''],
+  toldagain: ["     where not exists (select 1 from public.silo_build_told t where t.build_id = p_build and t.row_key = f.k and (t.answer = f.answer or (v_reply and t.answer = '' and not f.here)))\n", ''],
+  oldrows: ["       and not exists (select 1 from before b where b.k = x.r ->> '_key' and not (v_col is not null and b.due)\n             and not (v_reply and case when b.msg is null or nullif(x.r -> '_look' ->> 'id', '') is null\n                                       then b.had <> btrim(coalesce(x.r ->> v_col, '')) else b.msg <> x.r -> '_look' ->> 'id' end))\n", ''],
+  answermissed: ["\n             and not (v_reply and case when b.msg is null or nullif(x.r -> '_look' ->> 'id', '') is null\n                                       then b.had <> btrim(coalesce(x.r ->> v_col, '')) else b.msg <> x.r -> '_look' ->> 'id' end)", ''],
   typedtells: ["       and (not v_reply or x.r -> '_ai' ->> v_col = x.r ->> v_col)\n", ''],
-  firstansweronly: [' and t.answer = f.answer', ''],
+  firstansweronly: ["(t.answer = f.answer or (v_reply and t.answer = '' and not f.here))", 'true'],
+  samewords: ["coalesce(nullif(x.r -> '_look' ->> 'id', ''), btrim(coalesce(x.r ->> v_col, '')))", "btrim(coalesce(x.r ->> v_col, ''))"],
+  cameback: [" or (v_reply and t.answer = '' and not f.here)", ''],
+  partlost: ["p_outcome not in ('ok', 'partial')", "p_outcome <> 'ok'"],
   replyunsaid: ["\n   where c.v ->> 'name' = p_notify ->> 'column' or coalesce(c.v ->> 'fill', '') <> '' or c.v ->> 'name' = v_grid -> 'replies' ->> 'words'", "\n   where c.v ->> 'name' = p_notify ->> 'column' or coalesce(c.v ->> 'fill', '') <> ''"],
   stillwaiting: ["not x.r ? '_due' and ", ''],
   filledlater: [' and not (v_col is not null and b.due)', ''],
@@ -47,7 +50,7 @@ export const MUTS = {
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
 let sql = await readFile(new URL('../../supabase/migrations/20261229190000_tracker_findings_and_handoffs.sql', import.meta.url), 'utf8');
 // It says two of those functions again, for a new answer on a row already there.
-let later = await readFile(new URL('../../supabase/migrations/20261230060000_tracker_reply_notice.sql', import.meta.url), 'utf8');
+let later = await readFile(new URL('../../supabase/migrations/20261230080000_tracker_reply_notice.sql', import.meta.url), 'utf8');
 if (MUT) {
   if (!(sql + later).includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
   [sql, later] = [sql, later].map((x) => x.split(MUTS[MUT][0]).join(MUTS[MUT][1]));
@@ -210,6 +213,21 @@ assert.deepEqual(await rule(null, {}), { when: 'any' });
   assert.deepEqual((await said()).slice(1), ['Late orders: 1 new reply | Now Jan 12'], 'the next answer, and not what a person typed');
   await go([at('1', 'Now Jan 12'), at('2', 'b'), at('3', 'c')]);
   assert.deepEqual((await said()).slice(2), ['Late orders: 2 new replies | b, and 1 more'], 'one notice a run, new rows too');
+  // By message: the same words in a later one are told, one message under two readings is not.
+  const from = (k, words, id) => ({ ...at(k, words), _look: { of: 'x', at: 1, id } }), rest = [at('2', 'b'), at('3', 'c')];
+  await go([from('1', 'Now Jan 12', 'm0'), ...rest]); assert.equal((await said()).length, 3, 'a message put on record for an answer already there');
+  await go([from('1', 'Jan 8', 'm1'), ...rest]); await go([from('1', 'Jan 15', 'm2'), ...rest]); await go([from('1', 'Jan 8', 'm3'), ...rest]); await go([from('1', 'Jan 8.', 'm3'), ...rest]);
+  assert.deepEqual((await said()).slice(3), ['Jan 8', 'Jan 15', 'Jan 8'].map((w) => 'Late orders: 1 new reply | ' + w), 'Jan 8, Jan 15, and Jan 8 again');
+  await go([at('1', ''), ...rest]); await go([from('1', 'Jan 8', 'm3'), ...rest]); assert.equal((await said()).length, 6, 'the last one, gone for a run');
+  // Told before messages were on record; it left and came back.
+  await owner('insert into public.silo_build_told (build_id, row_key, company_entity_id, notification_id) select $1, $2, $3, id from public.silo_notifications where source_id = $1 limit 1', [PO, '9', A]);
+  await go([...rest, from('9', 'old', 'm4')]); assert.equal((await said()).length, 6, 'taken as told');
+  await go([...rest, from('9', 'new', 'm5')]); assert.deepEqual((await said()).slice(6), ['Late orders: 1 new reply | new'], 'and its next one is told');
+  // The mailbox could not be searched for every row: what was read is kept.
+  const v = (await owner('select version from public.silo_builds where id = $1', [PO]))[0].version; await as(null);
+  await rows('select public.silo_build_store_run_v2($1, $2, $3, $4, $5, 0)', [PO, v, JSON.stringify([...rest, from('9', 'newer', 'm6')]), 'partial', 'n']);
+  const kept = (await owner('select rows, last_run_outcome from public.silo_builds where id = $1', [PO]))[0];
+  assert.deepEqual([kept.rows.length, kept.rows[2].Reply, kept.last_run_outcome, (await said()).length], [3, 'newer', 'partial', 8]);
 }
 
 // A run that stops working is told once, and that is over when it works.
