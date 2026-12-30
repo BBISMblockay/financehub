@@ -91,15 +91,28 @@ export async function mayRaise(script, admin, company, user, method, url, body, 
   if (table === 'payment_request_files') return (await bills(admin, company, user)).includes(row.payment_request_id);
   return row.workflow_status === 'new' && !row.completed && !row.melio_forwarded_at && /^WEEK-\d+$/.test(row.invoice_number || '');
 }
-/** The files of these bills, out of storage: deleting a bill leaves them. */
+/** The files of these bills, out of storage, until none is listed: deleting a
+ *  bill leaves them. Returns the bills that still have some, which must stay,
+ *  since only their ids say where those files are. */
 export async function dropFiles(admin, ids) {
-  const left = [];
+  const kept = [];
   for (const id of ids) {
-    const { data, error } = await admin.storage.from(BUCKET).list(id, { limit: 100 });
-    const paths = (data || []).map((f) => `${id}/${f.name}`), gone = !error && paths.length ? await admin.storage.from(BUCKET).remove(paths) : { error };
-    if (gone.error) left.push(`${BUCKET}: ${gone.error.message}`);
+    let empty = false;
+    for (let i = 0; i < 20 && !empty; i += 1) {
+      const { data, error } = await admin.storage.from(BUCKET).list(id, { limit: 100 });
+      if (error || !data) break;
+      if (!data.length) { empty = true; break; }
+      if ((await admin.storage.from(BUCKET).remove(data.map((f) => `${id}/${f.name}`))).error) break;
+    }
+    if (!empty) kept.push(id);
   }
-  return left;
+  return kept;
+}
+/** What the player has, gone, files first. Returns what is left. */
+export async function finish(admin, company, user, makes, raises) {
+  const rows = await owned(admin, company, [user], makes), kept = raises ? await dropFiles(admin, rows.payment_requests || []) : [];
+  if (kept.length) rows.payment_requests = rows.payment_requests.filter((id) => !kept.includes(id));
+  return [...await clear(admin, company, [user], rows), ...(kept.length ? [`${kept.length} bills kept: their files could not be deleted`] : [])];
 }
 
 /** One of the bank's users as it stands. A live play changes nobody: a user
@@ -195,7 +208,7 @@ export async function begin(admin, args, script) {
   const me = await person(admin, args.company, script.who, args.emailDomain);
   const second = await person(admin, args.company, Object.keys(PEOPLE).find((w) => w !== script.who), args.emailDomain);
   const makes = script.makes || OWNED;
-  if (script.raises && args.reset) await dropFiles(admin, await bills(admin, args.company, me.id));
+  if (script.raises && args.reset && (await dropFiles(admin, await bills(admin, args.company, me.id))).length) throw new Error('live: the files of an earlier run could not be deleted; run it again');
   await startClean(admin, args.company, [me.id], args.reset, makes);
   return { me, second, makes };
 }
@@ -223,10 +236,8 @@ async function main() {
     for (const name of ['desktop', 'phone']) views[name] = await view(browser, name, { args, admin, url, anon, person: me, second, other, script, checks });
   } finally {
     await browser.close();
-    const files = script.raises ? await dropFiles(admin, await bills(admin, args.company, me.id)) : [];
-    const left = await clear(admin, args.company, [me.id], await owned(admin, args.company, [me.id], makes));
+    const left = await finish(admin, args.company, me.id, makes, script.raises);
     const { error } = await admin.from('beacon_chats').delete().eq('company_entity_id', args.company).eq('created_by', me.id).gte('created_at', since);
-    left.push(...files);
     if (error) left.push(`beacon_chats: ${error.code || error.message}`);
     checks.push({ view: 'after', what: 'its records are gone', ok: !left.length, detail: left });
     writeFileSync(join(args.out, 'live.json'), JSON.stringify({ at: since, play: args.play, base: args.base, checks, views }, null, 2));

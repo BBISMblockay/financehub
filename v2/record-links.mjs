@@ -175,7 +175,7 @@ export function create(o) {
   /** One bill read again, where it stands: what is open under it stays open. */
   async function again(p, x, old) {
     try {
-      const [rec] = await read(table('payment_requests', BILL).eq('id', x.rec.id));
+      const [rec] = await o.steps.withSent(await read(table('payment_requests', BILL).eq('id', x.rec.id)));
       if (at !== p || !rec || !old.line.isConnected) return;
       x.rec = rec; const next = stand(p, x, old.act); old.line.replaceWith(next.line); old.steps.replaceWith(next.steps);
     } catch { /* it stays as it was read */ }
@@ -190,7 +190,14 @@ export function create(o) {
     if (possible.length && !p.none) { const none = btn('None of these', 'bcn-btn--ghost', () => { p.none = true; paint(p); }); none.setAttribute('data-bill-none', ''); box.append(none); return; }
     const add = btn('Add this bill', 'bcn-btn--primary', () => {
       p.adding = o.steps.add(({ id, filesComplete }) => {
-        if (at !== p) return;
+        // The row was closed, or another opened, while it was on its way: it is
+        // that row's bill all the same, and nothing that is open now moves.
+        if (at !== p) {
+          const row = p.row();
+          if (row && !(row._pick || {}).bill) p.pick('bill', id);
+          if (at && at.key === p.key) void load(at);
+          return;
+        }
         // Its file is not with it yet: the form stays, and says so.
         if (filesComplete) { p.adding.close(); p.adding = null; }
         pick(p, { id }, true);
@@ -283,6 +290,10 @@ export function create(o) {
     const row = p.row(), picks = row ? Object.entries(row._pick || {}).filter(([t, id]) => (t === 'bill' || t === 'po') && id).map(([type, id]) => ({ type, id })) : [];
     try {
       const [found, own] = await Promise.all([row ? find(saidBy(row, p.columns())) : { linked: [], possible: [] }, chosen(picks)]);
+      if (o.steps) {
+        const all = [...found.linked, ...found.possible, ...own].filter((x) => typeOf(x.rec) === 'bill'), sent = await o.steps.withSent(all.map((x) => x.rec));
+        all.forEach((x, i) => { x.rec = sent[i]; });
+      }
       if (p.turn !== mine) return;
       p.found = found; p.chosen = own;
     } catch { if (p.turn !== mine) return; p.error = true; }

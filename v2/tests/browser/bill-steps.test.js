@@ -20,11 +20,19 @@ const SHOTS = process.env.V2_SHOT_DIR, MUT = process.env.BILL_STEPS_MUTATION || 
 const S = 'bill-steps.mjs', L = 'record-links.mjs', T = 'today-canvas.js', P = 'payment-request2.js', W = 'board-work.mjs';
 const MUTATIONS = {
   // Approved is taken for sent.
-  approvedissent: [S, 'done: !!sent });', 'done: approved });'],
+  approvedissent: [S, "done: state === 'sent' };", "done: w === 'approved' };"],
   // A bill that is not approved has a receipt.
   anyreceipt: [S, "=== 'approved' && bill.completed !== true", "!== 'paid' && bill.completed !== true"],
   // One already sent has one again.
-  sentagain: [S, '&& !text(bill.melio_forwarded_at)', ''],
+  sentagain: [S, "&& bill.sent.state === 'no'", ''],
+  // Only one provider's own mark counts as sent.
+  onlymark: [S, "if (mine.length || text(bill.melio_forwarded_at) || (c && c.state === 'sent'))", 'if (text(bill.melio_forwarded_at))'],
+  // A send nobody heard back from is taken for none.
+  sendingisno: [S, "return c ? { state: 'unconfirmed', at: text(c.claimed_at) } : ", 'return '],
+  // Whether it went could not be read, and it says it did not.
+  unreadisno: [S, "if (log.error || claim.error) throw Error('Bill pay could not be read');", ''],
+  // The row is closed while its bill is on its way, and never has it.
+  latelost: [L, "if (row && !(row._pick || {}).bill) p.pick('bill', id);", ''],
   // It says it was sent.
   saysent: [S, "'Not sent');", "'Sent');"],
   // The receipt is drawn from what the row said a while ago.
@@ -89,14 +97,19 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
   R.test('1. where a bill stands', () => {});
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'bill-steps-'));
   for (const f of [S, L, 'silo-build-core.mjs']) fs.writeFileSync(path.join(dir, f), transform('/' + f, fs.readFileSync(path.join(V2, f), 'utf8')));
-  const M = await import(pathToFileURL(path.join(dir, S)).href), stands = (b) => M.standing(b).map((s) => s.words + (s.done ? '+' : '-')).join('|');
+  const M = await import(pathToFileURL(path.join(dir, S)).href), gone = (b, log, claim) => M.sentBy({ id: 1, ...b }, (log || []).map((a) => ({ payment_request_id: 1, ...a })), (claim || []).map((c) => ({ payment_request_id: 1, ...c }))), stands = (b, log, claim) => M.standing({ ...b, sent: gone(b, log, claim) }).map((s) => s.words + (s.done ? '+' : '-')).join('|');
   R.eq(stands({ workflow_status: 'new' }), 'Submitted+|Waiting for approval-|Not sent to bill pay-');
   R.eq(stands({ workflow_status: 'needs_info' }), 'Submitted+|Needs information-|Not sent to bill pay-');
   R.eq(stands({ workflow_status: 'approved' }), 'Submitted+|Approved+|Not sent to bill pay-', 'approved is not sent');
   R.eq(stands({ workflow_status: 'approved', melio_forwarded_at: '2026-12-24T19:00:00Z' }), 'Submitted+|Approved+|Sent to bill pay Dec 24, 2026+', 'sent is not paid');
   R.eq(stands({ workflow_status: 'paid' }), 'Submitted+|Approved+|Not sent to bill pay-|Marked paid+', 'paid some other way is not sent');
   R.eq(stands({ workflow_status: 'rejected', completed: true }), 'Submitted+|Rejected+');
-  const may = (b) => M.receiptFor({ workflow_status: 'approved', completed: false, ...b });
+  const was = { workflow_status: 'approved' }, noon = '2026-12-24T19:00:00Z';
+  for (const [log, claim] of [[[{ activity_type: 'forwarded_to_bill_pay', created_at: noon }]], [[{ activity_type: 'forwarded_to_melio', created_at: noon }]], [[], [{ state: 'sent', sent_at: noon }]]]) R.eq(stands(was, log, claim), 'Submitted+|Approved+|Sent to bill pay Dec 24, 2026+', 'whichever way that was kept');
+  R.eq(stands(was, [], [{ state: 'sending', claimed_at: noon }]), 'Submitted+|Approved+|Bill pay not confirmed Dec 24, 2026-', 'neither sent nor not');
+  R.eq(stands(was, [{ activity_type: 'comment', created_at: noon }, { activity_type: 'forwarded_to_bill_pay', created_at: noon, payment_request_id: 2 }]), 'Submitted+|Approved+|Not sent to bill pay-', 'another bill, or another entry, says nothing');
+  const may = (b, claim) => { const x = { workflow_status: 'approved', completed: false, ...b }; return M.receiptFor({ ...x, sent: gone(x, [], claim) }); };
+  R.eq([may({}, [{ state: 'sending' }]), may({}, [{ state: 'sent' }])].join(), 'false,false');
   R.eq([may({}), may({ workflow_status: 'new' }), may({ workflow_status: 'paid' }), may({ completed: true }), may({ melio_forwarded_at: 'x' })].join(), 'true,false,false,false,false', 'a receipt only for one approved and not gone');
   R.eq(['Invoice attached', 'Your bill', '#7001', 'Lunch', 'Order 7001'].map((words) => M.aboutInvoice({ words })).join(), 'true,true,true,false,false');
 
@@ -105,7 +118,9 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
   const open = async (t) => {
     const p = await suite.open('/v2/today.html?canvas=beacon&build=' + BUILD, t, opts); await until(p, () => document.querySelector('[data-canvas-build] tr[data-row="a"]'));
     // What is inserted is there to be read, as in the database.
-    await p.evaluate(() => { const had = new Set(); setInterval(() => { for (const q of window.__QUERIES__) if (q._op === 'insert' && q.table === 'payment_requests' && !had.has(q)) { had.add(q); window.__FIXTURE_TABLES__.payment_requests = [...window.__FIXTURE_TABLES__.payment_requests, { completed: false, melio_forwarded_at: null, ...q.rows }]; } }, 5); });
+    await p.evaluate(() => { const q = window.__QUERIES__, push = q.push.bind(q); q.push = (x) => {
+      if (x._op === 'insert' && x.table === 'payment_requests' && !(window.__FAIL_WRITES__ || []).some((f) => f.table === x.table && f.times > 0)) window.__FIXTURE_TABLES__.payment_requests = [...window.__FIXTURE_TABLES__.payment_requests, { completed: false, melio_forwarded_at: null, ...x.rows }];
+      return push(x); }; });
     return p;
   };
   const inserted = (page, t) => page.evaluate((x) => window.__QUERIES__.filter((q) => q._op === 'insert' && q.table === x).map((q) => q.rows), t);
@@ -170,6 +185,15 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
     await page.evaluate((b) => { window.__FIXTURE_TABLES__.payment_requests = window.__FIXTURE_TABLES__.payment_requests.map((x) => (x.id === b ? { ...x, melio_forwarded_at: '2026-12-29T19:00:00Z' } : x)); }, id(5));
     await page.click('[data-bill-receipt-open]');
     R.ok('one sent since has none, and says so', await until(page, () => /Sent to bill pay Dec 29, 2026/.test(document.querySelector('[data-bill-steps]')?.innerText || '')) && await page.locator('[data-bill-receipt], [data-bill-receipt-open]').count() === 0, await side(page));
+    const claimed = async (table, rows) => { await page.evaluate(([t, r, b]) => { const f = window.__FIXTURE_TABLES__; f.payment_requests = f.payment_requests.map((x) => (x.id === b ? { ...x, melio_forwarded_at: null } : x)); f.payment_request_activity = []; f.payment_request_forward_claims = []; f[t] = r; }, [table, rows, id(5)]); await page.click('[data-side-close]'); await openRow(page, 'd'); };
+    const of5 = { payment_request_id: id(5), company_entity_id: CO.id };
+    await claimed('payment_request_activity', [{ id: 'x1', ...of5, activity_type: 'forwarded_to_bill_pay', created_at: '2026-12-28T19:00:00Z' }]);
+    R.eq([await steps(page), await page.locator('[data-bill-receipt-open]').count()].join(), 'Submitted+|Approved+|Sent to bill pay Dec 28, 2026+,0', 'sent to another provider');
+    await claimed('payment_request_forward_claims', [{ ...of5, state: 'sending', claimed_at: '2026-12-28T19:00:00Z', sent_at: null }]);
+    R.eq([await steps(page), await page.locator('[data-bill-receipt-open]').count()].join(), 'Submitted+|Approved+|Bill pay not confirmed Dec 28, 2026-,0', 'one not confirmed has no receipt either');
+    await page.evaluate(() => { window.__FIXTURE_BROKEN__ = ['payment_request_forward_claims']; });
+    await page.click('[data-side-close]'); await openRow(page, 'd');
+    R.ok('one that cannot be read is not called not sent', /could not be read/.test(await side(page)) && !/Not sent/.test(await side(page)), await side(page));
     R.eq(await sends(page), 0, 'nothing was sent anywhere');
     R.eq(errors.join(), '', 'no error on the page');
 
@@ -187,6 +211,21 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
     await broke.evaluate(() => { window.__FIXTURE_TABLES__.payment_requests = window.__FIXTURE_TABLES__.payment_requests.map((x) => (x.invoice_number === '7001' ? { ...x, workflow_status: 'approved' } : x)); });
     await g.getByRole('button', { name: 'Retry this request' }).click();
     R.ok('it is the row\'s bill, and the form still says what is missing', await until(broke, () => /Chosen by you/.test(document.querySelector('[data-row-links]')?.innerText || '') && /Contact AP about any remaining documents/.test(document.querySelector('[data-bill-add]')?.innerText || '')), await side(broke));
+
+    R.test('5d. the row is closed while its bill is on its way', () => {});
+    const late = await open(tables());
+    await openRow(late, 'a'); await late.click('[data-bill-add-open]');
+    // Its reference is not in the email, so only the submission can link it.
+    const h = await fillIn(late, { vendor_name: 'Harbor Mill', amount_due: '640.15', invoice_number: 'ZX-9', due_date: '2027-01-15' });
+    await late.evaluate(() => { const was = navigator.locks.request.bind(navigator.locks); window.__HELD__ = new Promise((go) => { window.__GO__ = go; }); navigator.locks.request = (n, o, f) => (String(n).startsWith('silo-pr2:') ? was(n, o, async (l) => { window.__WAITS__ = true; await window.__HELD__; return f(l); }) : was(n, o, f)); });
+    await h.locator('input[id$=reviewed]').check(); await h.getByRole('button', { name: 'Submit to AP' }).click();
+    R.ok('it is on its way', await until(late, () => window.__WAITS__ === true));
+    await late.click('[data-side-close]'); await openRow(late, 'd');
+    await late.evaluate(() => window.__GO__());
+    R.ok('it is saved on the row it was added from', await until(late, () => window.__QUERIES__.some((q) => { const rows = q.table === 'silo_builds' && q._op === 'update' && (q.patch || q.rows || {}).rows; const b = window.__FIXTURE_TABLES__.payment_requests.find((x) => x.invoice_number === 'ZX-9'); return !!rows && !!b && (rows.find((r) => r._key === 'a')._pick || {}).bill === b.id && !rows.find((r) => r._key === 'd')._pick; })));
+    R.ok('and the row that is open stays as it is', /Quiet Dye House/.test(await side(late)) && !/ZX-9/.test(await side(late)), await side(late));
+    await late.click('[data-side-close]'); await openRow(late, 'a');
+    R.ok('it has its bill, and offers no other', /ZX-9/.test(await side(late)) && await late.locator('[data-bill-add-open]').count() === 0, await side(late));
 
     R.test('6. off, and on a phone', () => {});
     const off = await open(tables({ email_links: 'on' })); await openRow(off, 'a');

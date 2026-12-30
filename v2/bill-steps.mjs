@@ -21,27 +21,47 @@ const money = (v) => (v === null || v === undefined || v === '' || !Number.isFin
 /** Whether an email reads as one about an invoice at all. */
 export const aboutInvoice = (said) => /\b(?:invoices?|bills?|statements?)\b/i.test(said.words) || numbersIn(said.words).some((n) => n.led === 'bill');
 
+const SENDS = ['forwarded_to_bill_pay', 'forwarded_to_melio'];
+/** Whether a bill went to bill pay, whoever that is: its log, the older mark on
+ *  the bill, or the claim its send took. A claim left at sending is neither. */
+export function sentBy(bill, log, claim) {
+  const mine = (log || []).filter((a) => a.payment_request_id === bill.id && SENDS.includes(a.activity_type)).map((a) => text(a.created_at)).sort();
+  const c = (claim || []).find((x) => x.payment_request_id === bill.id);
+  if (mine.length || text(bill.melio_forwarded_at) || (c && c.state === 'sent')) return { state: 'sent', at: mine[mine.length - 1] || text(bill.melio_forwarded_at) || text(c && c.sent_at) };
+  return c ? { state: 'unconfirmed', at: text(c.claimed_at) } : { state: 'no', at: '' };
+}
 /** Where a bill stands, each a fact of its own: approved is not sent, and sent
- *  is not paid. */
+ *  is not paid. `bill.sent` is what sentBy said. */
 export function standing(bill) {
-  const w = text(bill.workflow_status).trim().toLowerCase() || 'new', sent = text(bill.melio_forwarded_at);
+  const w = text(bill.workflow_status).trim().toLowerCase() || 'new', { state, at } = bill.sent, on = day(at) && ' ' + day(at);
+  const pay = { key: 'bill_pay', words: state === 'sent' ? 'Sent to bill pay' + on : state === 'unconfirmed' ? 'Bill pay not confirmed' + on : 'Not sent to bill pay', done: state === 'sent' };
   const steps = [{ key: 'submitted', words: 'Submitted', done: true }];
-  if (w === 'rejected' || w === 'cancelled') return [...steps, { key: w, words: w[0].toUpperCase() + w.slice(1), done: true }];
+  if (w === 'rejected' || w === 'cancelled') return [...steps, { key: w, words: w[0].toUpperCase() + w.slice(1), done: true }, ...(state === 'no' ? [] : [pay])];
   const approved = w === 'approved' || w === 'paid';
   steps.push({ key: 'approval', words: approved ? 'Approved' : w === 'needs_info' ? 'Needs information' : 'Waiting for approval', done: approved });
-  steps.push({ key: 'bill_pay', words: sent ? 'Sent to bill pay' + (day(sent) && ' ' + day(sent)) : 'Not sent to bill pay', done: !!sent });
+  steps.push(pay);
   if (w === 'paid') steps.push({ key: 'paid', words: 'Marked paid', done: true });
   return steps;
 }
-/** Its receipt is only for one that is approved, and has not gone yet. */
-export const receiptFor = (bill) => text(bill.workflow_status).trim().toLowerCase() === 'approved' && bill.completed !== true && !text(bill.melio_forwarded_at);
+/** Its receipt is only for one that is approved, and surely has not gone yet. */
+export const receiptFor = (bill) => text(bill.workflow_status).trim().toLowerCase() === 'approved' && bill.completed !== true && bill.sent.state === 'no';
 
 /** o = { db, companyId, userId } */
 export function create(o) {
+  /** Each bill with whether it was sent. One that cannot be read stops it: it
+   *  is never taken for not sent. */
+  async function withSent(bills) {
+    const ids = bills.map((b) => b.id);
+    if (!ids.length) return bills;
+    const from = (t, cols) => o.db.from(t).select(cols).eq('company_entity_id', o.companyId).in('payment_request_id', ids);
+    const [log, claim] = await Promise.all([from('payment_request_activity', 'payment_request_id,activity_type,created_at').in('activity_type', SENDS), from('payment_request_forward_claims', 'payment_request_id,state,claimed_at,sent_at')]);
+    if (log.error || claim.error) throw Error('Bill pay could not be read');
+    return bills.map((b) => ({ ...b, sent: sentBy(b, log.data, claim.data) }));
+  }
   const one = async (id) => {
     const r = await o.db.from('payment_requests').select('id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,melio_forwarded_at').eq('company_entity_id', o.companyId).eq('id', id).maybeSingle();
     if (r.error || !r.data) throw Error('This bill could not be read');
-    return r.data;
+    return (await withSent([r.data]))[0];
   };
   /** The address and files the bill-pay action itself would use, only read. */
   async function facts(id) {
@@ -73,7 +93,7 @@ export function create(o) {
     }
   }
   return {
-    fits: aboutInvoice,
+    fits: aboutInvoice, withSent,
     /** Under a bill: where it stands. `changed` reads it again. */
     line(bill, changed) {
       const box = el('div', 'rl-stand'), ol = el('ol', 'rl-steps'), host = el('div'); box.setAttribute('data-bill-steps', bill.id);
