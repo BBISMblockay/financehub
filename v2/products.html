@@ -2747,6 +2747,9 @@
   let ctRows=[], ctGroups=[], ctSelected=new Set(), ctEditing=null, ctLoaded=false, ctLoading=null;
   let ctPage=0; const CT_PAGE_SIZE=100;
 
+  // A product with no SKU is stored under its title; show that it has none.
+  const ctSku=r=>r.sku && r.sku!==r.product_title ? r.sku : null;
+
   function ctBuildGroups(){
     const map=new Map();
     for(const r of ctRows){
@@ -2756,7 +2759,7 @@
         g={ key, product_title:r.product_title||'(untitled)', product_type:r.product_type||null,
           vendor_original:r.vendor_original||null, subcategory:r.subcategory||null,
           department:r.department||null, tags:new Set(r.tags||[]), notes:r.notes||null,
-          skuIds:[r.id], sampleSku:r.sku||null, updated_at:r.updated_at||null };
+          skuIds:[r.id], sampleSku:ctSku(r), updated_at:r.updated_at||null };
         map.set(key,g);
       } else {
         g.skuIds.push(r.id);
@@ -2765,7 +2768,7 @@
         if(!g.subcategory) g.subcategory=r.subcategory||null;
         if(!g.department) g.department=r.department||null;
         if(!g.notes) g.notes=r.notes||null;
-        if(!g.sampleSku) g.sampleSku=r.sku||null;
+        if(!g.sampleSku) g.sampleSku=ctSku(r);
         (r.tags||[]).forEach(t=>g.tags.add(t));
         if(r.updated_at && (!g.updated_at || r.updated_at>g.updated_at)) g.updated_at=r.updated_at;
       }
@@ -2985,7 +2988,7 @@
   function ctOpenEditor(group){
     if(!group) return; // products_master rows come from Shopify sync — no ad-hoc "new row" here
     ctEditing=group;
-    $('ctDrawerRef').textContent=group.skuIds.length>1?(group.skuIds.length+' SKUs'):(group.sampleSku||'1 SKU');
+    $('ctDrawerRef').textContent=group.skuIds.length>1?(group.skuIds.length+' SKUs'):(group.sampleSku||'No SKU');
     $('ctDrawerTitle').textContent=group.product_title||'Catalog Row';
     $('ctFldSku').textContent=group.skuIds.length>1
       ? `${group.skuIds.length} variants (e.g. ${group.sampleSku||'—'})`

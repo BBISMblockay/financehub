@@ -13,6 +13,8 @@
 //   FIRST_DATA_MUTATION=no-so-far        a day still running reads as finished
 //   FIRST_DATA_MUTATION=no-catalog       Products opens on the empty Pipeline
 //   FIRST_DATA_MUTATION=always-catalog   a company with a pipeline loses its landing tab
+//   FIRST_DATA_MUTATION=title-as-sku     a product with no SKU shows its title as one
+//   FIRST_DATA_MUTATION=dark-total       the Total row's name is dark on dark
 //   FIRST_DATA_MUTATION=empty-catalog    nothing synced, and it still opens on Catalog
 const assert = require('node:assert/strict');
 const { startSuite } = require('../lib/harness');
@@ -25,6 +27,8 @@ const MUTATIONS = {
   'no-so-far': [SALES, 'state.partialDay = newest >= today;', ''],
   'no-catalog': [PRODUCTS, 'await openOnCatalog();', '{}'],
   'always-catalog': [PRODUCTS, '!allTrackerItems.length && !allSamples.length && ', ''],
+  'title-as-sku': [PRODUCTS, 'r.sku && r.sku!==r.product_title ? r.sku : null', 'r.sku||null'],
+  'dark-total': [SALES, '    .ov-tbl tbody tr.ov-total td.m-store strong { color:var(--bcn-band-ink); }\n', ''],
   'empty-catalog': [PRODUCTS, 'if(error||!data?.length) return;\n    // Someone', '// Someone'],
 };
 const mutation = process.env.FIRST_DATA_MUTATION || '';
@@ -67,6 +71,7 @@ const comp = (asOf, total, qty) => ({
       label: document.getElementById('kpiDayLabel').textContent,
       pill: document.getElementById('lastRefreshPill').textContent,
       rows: document.getElementById('rowCount').textContent,
+      totalInk: [...document.querySelectorAll('tr.ov-total td.m-store, tr.ov-total td.m-store strong')].map((n) => getComputedStyle(n).color),
     }));
   };
 
@@ -93,6 +98,7 @@ const comp = (asOf, total, qty) => ({
       assert.equal(s.label, 'Dec 29 Total so far');
       assert.match(s.pill, /2026-12-29/);
       assert.equal(s.rows, '1 location');
+      assert.equal(s.totalInk[1], s.totalInk[0], 'the Total label is readable on its band');
     });
     await check('a store with only older sales in the summary shows today too', async () => {
       const s = await sales([comp('2026-12-14', 2360.75, 5)], ['2026-12-14', TODAY]);
@@ -118,6 +124,12 @@ const comp = (asOf, total, qty) => ({
       const p = await products({});
       assert.equal(p.tab, 'catalog');
       assert.match(p.body, /Dev Tee/);
+    });
+    await check('a product with no SKU is listed, and says it has none', async () => {
+      const p = await products({ products_master: [{ id: 'pm-2', company_entity_id: CO, sku: 'Ski Wax',
+        product_title: 'Ski Wax', tags: [], updated_at: '2026-12-29' }] });
+      assert.equal(p.tab, 'catalog');
+      assert.equal(p.body.split('Ski Wax').length - 1, 1);
     });
     await check('a company with a pipeline still opens on it', async () => {
       const p = await products({ product_tracker: [{ id: 't1', product_title: 'New cap', photo_complete: 'pending' }] });

@@ -15,6 +15,7 @@ import {
   resolveLocation,
   isLocationMapped,
   runInventorySnapshot,
+  runCatalogSync,
 } from '../lib/shopify-sync-core.mjs';
 import * as edge from '../../supabase/functions/shopify-sync-run/lib/shopify-sync-core.mjs';
 import { createFakeSupabase } from './lib/fake-supabase.mjs';
@@ -319,6 +320,70 @@ await test('the guard also covers a mapping that owns the store tag', async () =
     deepEq([rows.length, rows[0].total_available_quantity, rows[0].location],
       [1, 3, 'Retail Floor'], 'only the mapped location wrote');
     deepEq([res.locations_unmapped, res.locations_skipped], [0, 1], 'the unmapped one was skipped');
+  } finally { restore(); }
+});
+
+// A product with no SKU. Fourteen of the seventeen products Shopify puts in a
+// new test store have none, and Products and Inventory showed only the other
+// three. Its sales were always recorded, under its title, so its stock and its
+// catalog row carry the title too.
+const noSkuFixture = {
+  locations: [{ id: 1, name: 'Main Warehouse' }],
+  variants: [
+    { id: 10, product_id: 100, sku: 'SKU-1', inventory_item_id: 1000, price: '20.00', title: 'Default Title', inventory_management: 'shopify' },
+    { id: 11, product_id: 101, sku: '', inventory_item_id: 1001, price: '10.00', title: 'Ice', barcode: 'B1', inventory_management: 'shopify' },
+    { id: 12, product_id: 101, sku: null, inventory_item_id: 1002, price: '12.00', title: 'Dawn', inventory_management: 'shopify' },
+    { id: 13, product_id: 102, sku: null, inventory_item_id: 1003, price: '25.00', title: '$25', inventory_management: null },
+    // A different product with the same title as 101.
+    { id: 14, product_id: 103, sku: null, inventory_item_id: 1004, price: '10.00', title: 'Default Title', inventory_management: 'shopify' },
+    // A no-SKU product whose title IS another variant's SKU.
+    { id: 15, product_id: 104, sku: null, inventory_item_id: 1005, price: '1.00', title: 'Default Title', inventory_management: 'shopify' },
+    // Nothing to call it: no SKU, and a product nobody returned.
+    { id: 16, product_id: 999, sku: null, inventory_item_id: 1006, price: '1.00', title: 'Default Title', inventory_management: 'shopify' },
+  ],
+  products: [
+    { id: 100, title: 'Steelhead Tee', product_type: 'Tops' },
+    { id: 101, title: ' Complete Snowboard ', product_type: 'snowboard' },
+    { id: 102, title: 'Gift Card', product_type: 'giftcard' },
+    { id: 103, title: 'Complete Snowboard', product_type: 'snowboard' },
+    { id: 104, title: 'SKU-1', product_type: 'odd' },
+  ],
+  levelsByLocation: {
+    1: [1000, 1001, 1002, 1003, 1004, 1005, 1006].map((id, i) => ({ inventory_item_id: id, available: i === 3 ? null : i + 1 })),
+  },
+};
+
+for (const [label, run] of [['core', runInventorySnapshot], ['edge', edge.runInventorySnapshot]]) {
+  await test(`${label}: a product with no SKU has its stock under its title, one row`, async () => {
+    const supabase = createFakeSupabase();
+    const restore = stubShopify(noSkuFixture);
+    try {
+      await run(supabase, { ...invConn }, { batchId: 'b7' });
+      const rows = supabase.calls.upserts.filter((u) => u.table === 'inventory_on_hand').flatMap((u) => u.rows);
+      const board = rows.filter((r) => r.variant_sku === 'Complete Snowboard');
+      deepEq(board.map((r) => [r.product_title, r.total_available_quantity, r.total_available_inventory_value, r.variant_title, r.variant_barcode]),
+        [['Complete Snowboard', 10, 106, null, null]], 'variants and same-title products summed into one row');
+      deepEq(rows.filter((r) => r.variant_sku === 'Gift Card').length, 0, 'an item Shopify keeps no count for is not out of stock');
+      deepEq(rows.filter((r) => r.product_title === 'Steelhead Tee').map((r) => [r.variant_sku, r.total_available_quantity]),
+        [['SKU-1', 1]], 'a product with a SKU is untouched');
+      deepEq(rows.some((r) => !r.variant_sku), false, 'no row without a name');
+    } finally { restore(); }
+  });
+}
+
+await test('a product with no SKU is in the catalog once, under its title', async () => {
+  const supabase = createFakeSupabase();
+  const restore = stubShopify(noSkuFixture);
+  try {
+    await runCatalogSync(supabase, { ...invConn, scopes_granted: ['read_products'] }, { batchId: 'b8' });
+    const rows = supabase.calls.upserts.filter((u) => u.table === 'products_master').flatMap((u) => u.rows);
+    deepEq(rows.map((r) => [r.sku, r.product_title, r.variant_title, r.barcode]).sort(), [
+      ['Complete Snowboard', 'Complete Snowboard', null, null],
+      ['Gift Card', 'Gift Card', null, null],
+      ['SKU-1', 'Steelhead Tee', null, null],
+    ], 'one row each, and a real SKU keeps its own row');
+    const map = supabase.calls.upserts.filter((u) => u.table === 'shopify_product_skus').flatMap((u) => u.rows);
+    deepEq(map.filter((r) => r.sku === null).length, 6, 'the variant map still says there is no SKU');
   } finally { restore(); }
 });
 

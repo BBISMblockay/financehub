@@ -24,6 +24,19 @@ async function sha256Hex(parts) {
     .join('');
 }
 
+/** The name a variant is filed under: its SKU, or its product's title when the
+ *  merchant never gave it one.
+ *
+ *  The title is not a new convention. A sold line with no SKU is already
+ *  recorded in sales_by_day under its title, so stock and catalog use the same
+ *  name and the two sides meet. Every no-SKU variant of a product shares it, so
+ *  those variants are ONE row and their stock is summed. */
+export function variantKey(variant, product) {
+  if (variant?.sku) return { sku: variant.sku, standIn: false };
+  const title = (product?.title || '').trim();
+  return title ? { sku: title, standIn: true } : null;
+}
+
 export async function hashRow(parts) {
   return sha256Hex(parts);
 }
@@ -1783,23 +1796,29 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
   const invItemById = new Map();
 
   for (const v of variants) {
-    if (!v?.sku) continue;
-    const p = productById.get(String(v.product_id)) || {};
+    const p = productById.get(String(v?.product_id)) || {};
+    const key = variantKey(v, p);
+    if (!key) continue;
+    // Shopify keeps no count for this one (a gift card, a warranty). Filed
+    // under a title it would only read as a product that is out of stock.
+    if (key.standIn && v.inventory_management === null) continue;
     const imageUrl =
       p.image?.src || (Array.isArray(p.images) && p.images[0]?.src) || null;
     const unitPrice = variantUnitPrice(v);
 
     invItemById.set(String(v.inventory_item_id), {
-      sku: v.sku,
-      product_id: v.product_id != null ? String(v.product_id) : null,
+      sku: key.sku,
+      // Demand for a no-SKU product is recorded per title, and attaches to
+      // every stock row carrying it, so two products sharing a title are one row.
+      product_id: !key.standIn && v.product_id != null ? String(v.product_id) : null,
       unit_price: unitPrice,
-      product_title: (p.title || '').trim() || v.sku,
-      variant_title: v.title && v.title !== 'Default Title' ? v.title : null,
+      product_title: (p.title || '').trim() || key.sku,
+      variant_title: !key.standIn && v.title && v.title !== 'Default Title' ? v.title : null,
       product_type:
         p.product_type ||
         p.product_category?.product_taxonomy_node?.full_name ||
         null,
-      variant_barcode: v.barcode || null,
+      variant_barcode: (!key.standIn && v.barcode) || null,
       product_image_url: imageUrl,
     });
   }
