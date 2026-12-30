@@ -30,6 +30,8 @@ const MUTATIONS = {
   'retry-dead': [["setStoresState('loading'); loadConnections();\n      });", '});']],
   'failed-refresh-hides-rows': [["if (!_storesRead) setStoresState('failed');", "renderConnections([]); setStoresState('failed');"]],
   'refused-waits': [["setStoresState(adminError ? 'failed' : 'refused');", '']],
+  'failure-stays': [['      clearStoresError();\n', '']],
+  'clears-any-message': [['_storesError && line.textContent === _storesError', '_storesError']],
   'boot-failure-waits': [['if (!_storesAsked) storesFailed(e);', '']],
   'unconnected-cannot-add': [["style.display = state === 'ready' ? '' : 'none';", "style.display = 'none';"]],
 };
@@ -107,6 +109,7 @@ const seen = (page) => page.evaluate(() => window.__SEEN__.length);
     await page.waitForFunction(() => window.__STATE__ && window.__STATE__() !== null);
     return page;
   };
+  const statusShown = (page) => page.evaluate(() => { const l = document.getElementById('status'); return l.hidden ? '' : l.textContent; });
   const rowShown = (page) => page.waitForFunction(() => window.__STATE__()?.row, null, { timeout: 15000 });
 
   try {
@@ -157,6 +160,18 @@ const seen = (page) => page.evaluate(() => window.__SEEN__.length);
     await rowShown(failed).catch(() => {});
     R.eq((await state(failed)).row, true, 'Try again brings the store in');
     R.eq(JSON.stringify(await wrongFrames(failed)), '[]', 'with no wrong frame on the way');
+    R.eq(await statusShown(failed), '', 'and the failure message goes with it');
+    // A later refresh fails and the next one recovers: same, but a line some
+    // other action wrote in between is not this read's to take down.
+    const refresh = (broken) => failed.evaluate((b) => { window.__FIXTURE_BROKEN__ = b; return loadConnections(); }, broken);
+    await refresh(['shopify_connections']);
+    R.has(await statusShown(failed), 'Failed to load connections', 'a refresh that fails says so');
+    await refresh([]);
+    R.eq(await statusShown(failed), '', 'and the next good one clears it');
+    await refresh(['shopify_connections']);
+    await failed.evaluate(() => setStatus('Klaviyo key refused', 'neg'));
+    await refresh([]);
+    R.eq(await statusShown(failed), 'Klaviyo key refused', 'another action\'s message is left alone');
     await failed.close();
 
     // ── The connection drops, before or during the read.

@@ -1811,10 +1811,20 @@
       try { await readConnections(); } catch (e) { storesFailed(e); }
     }
 
+    // The failure message has no timeout, so the read that recovers takes it
+    // down, and only it: another action may have written the line since.
+    let _storesError = '';
+    function clearStoresError() {
+      const line = document.getElementById('status');
+      if (_storesError && line.textContent === _storesError) line.hidden = true;
+      _storesError = '';
+    }
+
     // A refresh that fails leaves the rows already on screen alone; only a
     // page that has never read its stores says it could not.
     function storesFailed(error) {
-      setStatus('Failed to load connections: ' + (error?.message || error), 'neg');
+      _storesError = 'Failed to load connections: ' + (error?.message || error);
+      setStatus(_storesError, 'neg');
       if (!_storesRead) setStoresState('failed');
     }
 
@@ -1830,6 +1840,7 @@
       await loadLiveFreshness();
       await loadEnrolmentEvidence(data || []);
       _storesRead = true;
+      clearStoresError();
       setStoresState('ready');
       renderConnections(data || []);
       syncBackfillPolling(data || []);

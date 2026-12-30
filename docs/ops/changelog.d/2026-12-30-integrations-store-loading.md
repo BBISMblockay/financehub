@@ -8,8 +8,8 @@ was one press away the whole time.
 `v2/integrations.html` now starts on "Loading stores…", with the totals as dashes and no way to add a
 store. The read decides what follows: the stores, the same empty state and Add button as before,
 "Admin access required", or "Stores could not be loaded" with Try again. A refresh that fails leaves
-the rows already on screen alone.
+the rows already on screen alone, and the next read that works takes its message down.
 
 Test: `v2/tests/browser/integrations-store-loading.test.js` records every frame from the press on the
-Integrations tab to the store row, with 11 mutations. Static files only: no migration, no function
+Integrations tab to the store row, with 13 mutations. Static files only: no migration, no function
 to deploy.
