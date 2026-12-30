@@ -9,6 +9,20 @@ const blank = (v) => v === undefined || v === null || (typeof v === 'string' && 
 const said = (v) => String(v).trim().toLowerCase();
 const named = (cols, n) => { const t = text(n, 40); return t ? (cols || []).find((c) => c.name === t) || (cols || []).find((c) => c.from === t) : null; };
 
+/* ----------------------------------------------------------- finished rows */
+export const STATUS_NAME = /\b(status|stage)\b/i;
+const PAID_NAME = /^(date paid|paid|paid (on|at|date)|payment date)$/i;
+const SETTLED = /^(paid|paid in full|cancell?ed|void|voided|rejected|closed|done|completed?|resolved|dismissed|archived|ignored?|not an issue|not needed|no action( needed)?)$/i;
+export const plain = (v) => String(v ?? '').trim().replace(/_/g, ' ');
+/** The row itself says it is over, so its due date no longer runs. A status
+ *  decides, and where there are several they must all say so; only without
+ *  one does a payment date speak for it. */
+export function settled(row, cols) {
+  const said = cols.filter((c) => STATUS_NAME.test(plain(c.name)) && plain(row[c.name]));
+  if (said.length) return said.every((c) => SETTLED.test(plain(row[c.name])));
+  return cols.some((c) => PAID_NAME.test(plain(c.name)) && (row[c.name] === true || /^(true|yes|\d{4}-\d{2}-\d{2}.*)$/i.test(plain(row[c.name]))));
+}
+
 /* ---------------------------------------------------------------- filters */
 export const FILTERS_MAX = 4;
 export const PICKS_MAX = 20;
@@ -101,12 +115,12 @@ export function briefState(block, rows, columns, o) {
 
 /* ---------------------------------------------------------------- actions */
 export const ACTIONS_MAX = 4;
-// Work that pays, files a bill or leaves SILO, which the catalog does not all
-// mark as money.
-const MONEY_TOO = new Set(['file_invoice_as_payment_request', 'set_payment_request_state', 'call_connected_tool']);
+// Work on a bill, an invoice or a payment, or that leaves SILO, which the
+// catalog does not all mark as money.
+const MONEY_TOO = /^call_connected_tool$|(^|_)(bills?|invoices?|pay|payments?|payouts?|refunds?|deposits?)(_|$)/;
 /** Whether a build set to "no money actions" refuses this one. What the
  *  catalog says nothing about is refused too. entry = { money } or undefined. */
-export const moneyAction = (skill, entry) => MONEY_TOO.has(skill) || !entry || entry.money !== false;
+export const moneyAction = (skill, entry) => MONEY_TOO.test(String(skill)) || !entry || entry.money !== false;
 export const noMoney = (spec) => spec?.money === 'off';
 /** The buttons a build shows: [{ skill, label }]. */
 export function cleanActions(raw, skills) {

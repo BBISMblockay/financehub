@@ -28,11 +28,11 @@
 // that said plainly, because the far side may or may not have sent it -- and
 // the email stays claimed in SILO, where a person can put it back.
 
-// Bundles _shared/silo-build-core.mjs and silo-build-fill.mjs: a merge that changes only the shared
+// Bundles _shared/silo-build-core.mjs, silo-build-fill.mjs and silo-build-brief.mjs: a merge that changes only the shared
 // file deploys nothing, so a change there touches this folder too (last:
 // 2026-12-29, a date is only one the row names).
 import { cleanColumn, cleanDetail, needsFill, COLUMNS_MAX, FILL_LIMIT } from '../_shared/silo-build-core.mjs';
-import { fillRows } from '../_shared/silo-build-fill.mjs';
+import { fillRows, writeBrief } from '../_shared/silo-build-fill.mjs';
 import { cleanDraftChanges, meansNewest } from './po-email-changes.mjs';
 import { callTool as callToolInDialect, listTools, McpError, pickRecordProof } from './mcp-client.mjs';
 // One place refreshes a token, and one place decides that a sign-in is over.
@@ -264,6 +264,18 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
         if (error instanceof Refusal) return reply({ error: error.message }, error.status);
         console.error('[silo-action-run] fill failed', { message: String(error?.message || error) });
         return reply({ error: 'The new rows could not be filled in.' }, 500);
+      }
+    }
+
+    // THE BRIEF OVER A PERSON'S OWN BUILD, from the rows their page holds. It
+    // answers with sentences and the rows they stand on; nothing is written.
+    if (String(body?.mode || '') === 'brief') {
+      try {
+        return reply({ ok: true, ...(await briefBuildRows({ body, caller, admin, env, fetchImpl, userId: identity.user.id })) });
+      } catch (error) {
+        if (error instanceof Refusal) return reply({ error: error.message }, error.status);
+        console.error('[silo-action-run] brief failed', { message: String(error?.message || error) });
+        return reply({ error: 'The brief could not be written.' }, 500);
       }
     }
 
@@ -2284,6 +2296,24 @@ async function fillBuildRows({ body, caller, admin, env, fetchImpl, now, userId 
     ai: { db: admin, fetchImpl, apiKey: env('ANTHROPIC_API_KEY'), model: env('BUILD_FILL_MODEL'), companyId: company, userId, sourceRef: build, newId: () => crypto.randomUUID() },
   });
   return { patches, unread, stopped };
+}
+
+async function briefBuildRows({ body, caller, admin, env, fetchImpl, userId }) {
+  const id = typeof body.build_id === 'string' && /^[0-9a-f-]{36}$/i.test(body.build_id) ? body.build_id : null;
+  if (!id) throw new Refusal('Save the build first.', 400);
+  const { data: company, error } = await caller.rpc('active_company_id');
+  if (error || !company) throw new Refusal('Choose a workspace first.', 409);
+  // As the caller: only their own saved build, in the workspace they are in.
+  const { data: build, error: readError } = await caller.from('silo_builds').select('id,created_by').eq('id', id).eq('company_entity_id', company).maybeSingle();
+  if (readError) throw new Refusal('The build could not be read.', 502);
+  if (!build || build.created_by !== userId) throw new Refusal('Only its owner can write its brief.', 403);
+  const { data: entity, error: switchError } = await caller.from('entities').select('meta').eq('id', company).maybeSingle();
+  if (switchError || entity?.meta?.build_briefs !== 'on') throw new Refusal('Briefs are not switched on for this workspace.', 403);
+  const columns = (Array.isArray(body.columns) ? body.columns : []).slice(0, COLUMNS_MAX).map(cleanColumn).filter(Boolean);
+  const rows = (Array.isArray(body.rows) ? body.rows : []).slice(0, 60)
+    .filter((r) => r && typeof r === 'object' && !Array.isArray(r) && r._key != null && JSON.stringify(r).length <= 40000).map((r) => ({ ...r, _key: String(r._key).slice(0, 200) }));
+  return await writeBrief({ rows, columns, title: body.title, purpose: body.purpose, deadline: Date.now() + FILL_MS,
+    ai: { db: admin, fetchImpl, apiKey: env('ANTHROPIC_API_KEY'), model: env('BUILD_FILL_MODEL'), companyId: company, userId, sourceRef: id, newId: () => crypto.randomUUID() } });
 }
 
 async function callConnectedTool({ label, connectionId, toolName, args, caller, admin, fetchImpl, now, userId }) {

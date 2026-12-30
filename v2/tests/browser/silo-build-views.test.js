@@ -28,7 +28,7 @@ const MUTATIONS = {
   // A status changed in the table leaves the figure as it was.
   stale: ['/silo-builds.mjs', '    if (figures) figures.tiles.rows(st.build);\n    freshCards();', '    freshCards();'],
   // ...or its card.
-  stalecards: ['/silo-builds.mjs', '    freshCards();\n    flagHead();', '    flagHead();'],
+  stalecards: ['/silo-builds.mjs', '    freshCards(); freshBriefs();\n    flagHead();', '    flagHead();'],
   // A pressed figure narrows nothing.
   nofilter: ['/silo-builds.mjs', '.filter((i) => !filter || filter.keys.has(String(rows[i]._key)))', ''],
   // The cards go on showing every row.
@@ -40,7 +40,7 @@ const MUTATIONS = {
   // A newer block is dropped on opening.
   dropsnewer: ['/silo-builds.mjs', 'return newer(b);', 'return false;'],
   // Somebody else's figures are drawn from no rows.
-  falsezero: ['/silo-builds.mjs', '(rowsHere() ? figure(b, block) : null)', 'figure(b, block)'],
+  falsezero: ['/silo-builds.mjs', '(rowsHere() ? figure(shown(b), block) : null)', 'figure(b, block)'],
   // A renamed column loses the figures on it.
   losesrename: ['/silo-build-views.mjs', ' || cols.find((c) => c.from === name)', ''],
   // A block that went with its column goes unsaid.
@@ -55,7 +55,7 @@ const MUTATIONS = {
   // A column renamed takes out a block this page does not know.
   losesnewer: ['/silo-builds.mjs', 'if (!b.view || newer(b)) return [b];', 'if (!b.view) return [b];'],
   // What was found to be no issue still counts as open.
-  stillopen: ['/silo-builds.mjs', '|not an issue', ''],
+  stillopen: ['/silo-build-brief.mjs', '|not an issue', ''],
   // A keyboard cannot press a figure.
   nokeys: ['/silo-boards.mjs', "(e.key === 'Enter' || e.key === ' ')", 'false'],
 };
@@ -235,7 +235,7 @@ async function page0(suite) {
     await page.close();
 
     R.test('6. a block this page does not know is kept', async () => {});
-    const n = await open(TABLES(BUILD([VIEWS[0], VIEWS[3], { type: 'brief', id: 'b9', title: 'Morning brief', text: 'x', links: ['m1'], view: { of: 'count', by: 'Kind' } }])));
+    const n = await open(TABLES(BUILD([VIEWS[0], VIEWS[3], { type: 'gauge', id: 'b9', title: 'Morning brief', text: 'x', links: ['m1'], view: { of: 'count', by: 'Kind' } }])));
     R.has(await text(n, '[data-build-newer]'), 'Morning brief');
     await n.selectOption('[data-row="m4"] [aria-label="Status"]', 'Done');
     await n.locator('[data-build-grid] th', { hasText: 'Amount' }).locator('.sb-col-more').click();
@@ -244,8 +244,8 @@ async function page0(suite) {
     R.eq(await n.locator('[data-build-newer]').count(), 1, 'through a column renamed');
     const through = await n.evaluate(([base]) => { const B = window.SiloBuilds, was = B.normalise(base), g = was.spec.blocks.find((b) => b.type === 'grid');
       const made = { title: was.title, spec: { ...was.spec, blocks: [{ ...g, columns: g.columns.map((c) => (c.name === 'Amount' ? { ...c, name: 'Total', from: 'Amount' } : c)) }] }, rows: [] };
-      const out = B.applyRevision(was, made, 'revise'); return JSON.stringify(out.spec.blocks.find((b) => b.id === 'b9')); }, [BUILD([VIEWS[0], { type: 'brief', id: 'b9', title: 'Brief', view: { where: { kind: 'expression', expr: 'Total > 0' } } }])]);
-    R.eq(through, JSON.stringify({ type: 'brief', id: 'b9', title: 'Brief', view: { where: { kind: 'expression', expr: 'Total > 0' } } }), 'and one renamed by SILO, whatever is in it');
+      const out = B.applyRevision(was, made, 'revise'); return JSON.stringify(out.spec.blocks.find((b) => b.id === 'b9')); }, [BUILD([VIEWS[0], { type: 'gauge', id: 'b9', title: 'Brief', view: { where: { kind: 'expression', expr: 'Total > 0' } } }])]);
+    R.eq(through, JSON.stringify({ type: 'gauge', id: 'b9', title: 'Brief', view: { where: { kind: 'expression', expr: 'Total > 0' } } }), 'and one renamed by SILO, whatever is in it');
     await n.click('[data-build-save]');
     await until(n, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'), null, 12000).catch(() => {});
     const saved = await n.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'silo_builds' && q._op === 'update').map((q) => JSON.stringify(q)).pop() || '');

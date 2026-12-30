@@ -15,8 +15,9 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=8';
-import * as V from './silo-build-views.mjs?v=2';
+import * as C from './silo-build-core.mjs?v=9';
+import * as V from './silo-build-views.mjs?v=3';
+import * as B from './silo-build-brief.mjs?v=1';
 import * as R from './silo-reply-match.mjs?v=4';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
@@ -117,7 +118,7 @@ export function normalise(raw) {
     if (!b || typeof b !== 'object') return false;
     // Made by a newer page than this one: kept as it is, so a save here never loses it.
     if (!C.BLOCK_TYPES.includes(b.type)) return newer(b);
-    if (b.view || b.type === 'cards') {
+    if (b.type !== 'brief' && (b.view || b.type === 'cards')) {
       const made = V.cleanView(b, cols, b.type);
       if (!made.view) return false;
       b.view = made.view; if (made.show) b.show = made.show;
@@ -129,19 +130,23 @@ export function normalise(raw) {
       if (grid || !Array.isArray(b.columns) || (b.source && !ids.has(b.source))) return false;
       grid = true;
       b.columns = b.columns.map(C.cleanColumn).filter(Boolean).slice(0, C.COLUMNS_MAX);
-      for (const [k, v] of [['sort', C.cleanSort(b.sort, b.columns)], ['detail', C.cleanDetail(b.detail)], ['replies', C.cleanReplies(b.replies, b.columns)]]) if (v) b[k] = v; else delete b[k];
+      for (const [k, v] of [['pay', B.cleanPay(b.pay, b.columns)], ['sort', C.cleanSort(b.sort, b.columns)], ['detail', C.cleanDetail(b.detail)], ['replies', C.cleanReplies(b.replies, b.columns)]]) if (v) b[k] = v; else delete b[k];
       return b.columns.length > 0;
     }
+    if (b.type === 'filters') { const made = B.cleanFilters(b, cols); if (made.columns) b.columns = made.columns; return !!made.columns; }
+    if (b.type === 'brief') { const made = B.cleanBrief(b, cols); if (!made.view) return false; delete b.lines; delete b.of; delete b.source; Object.assign(b, made); return true; }
+    if (b.type === 'actions') { b.items = B.cleanActions(b.items); return b.items.length > 0; }
     if (b.type === 'checklist') return Array.isArray(b.items);
     if (b.type === 'notes') return typeof b.text === 'string';
     if (b.type === 'what_if') return !!(b.calculation && global().SiloBeaconTrackers?.cleanCalculation?.(b.calculation));
     return false;
-  }).slice(0, 12).filter((b, i, all) => !b.view || newer(b) || all.some((x) => x.type === 'grid')));
+  }).slice(0, 12).filter((b, i, all) => !(b.view || b.type === 'filters') || newer(b) || all.some((x) => x.type === 'grid')));
   for (const b of blocks) if ('at' in b) { const at = V.cleanAt(b.at); if (at) b.at = at; else delete b.at; }
   if (!blocks.some((b) => !newer(b))) return null;
   const out = {
     title: raw.title.trim().slice(0, 100),
     spec: { ...(typeof spec.kind === 'string' ? { kind: spec.kind } : {}), ...askIds(spec.asks), ...(Object.keys(C.cleanWords(spec.words)).length ? { words: C.cleanWords(spec.words) } : {}), sources, blocks,
+      ...(spec.money === 'off' ? { money: 'off' } : {}),
       ...(Array.isArray(spec.next) ? { next: spec.next.filter((n) => n && str(n.label, 40) && str(n.ask, 300)).slice(0, 4) } : {}) },
     rows: (Array.isArray(raw.rows) ? raw.rows : []).filter((r) => r && typeof r === 'object' && r._key != null).slice(0, C.ROWS_MAX),
     // Left undefined when the answer said nothing about it, so a revision
@@ -480,7 +485,8 @@ export function changeOf(q, build) {
   const names = g ? g.columns.flatMap((c) => c.name.toLowerCase().split(/[^\p{L}\p{N}]+/u)).filter((w) => w.length > 3) : [];
   return names.some((n) => said.split(/[^\p{L}\p{N}]+/u).some((w) => w === n || w === n + 's')) || /\b(?:this|it|them|each)\b/.test(said) ? 'maybe' : '';
 }
-const designOf = (x) => ({ title: x.title, words: x.spec.words || null, blocks: x.spec.blocks, sources: x.spec.sources, schedule: x.schedule || null });
+// What SILO last wrote in a brief comes from the rows, and is no part of it.
+const designOf = (x) => ({ title: x.title, words: x.spec.words || null, money: x.spec.money || null, blocks: x.spec.blocks.map((b) => { if (b.type !== 'brief') return b; const { lines: _l, of: _o, ...rest } = b; return rest; }), sources: x.spec.sources, schedule: x.schedule || null });
 /** Whether a change left the build exactly as it was. */
 export function sameBuild(a, b) {
   const words = !!(b.did && b.did.lines);
@@ -495,6 +501,8 @@ const fillAsk = (b) => {
   return JSON.stringify(g ? sorted({ ...readAsk(b, g), purpose: (b.spec.words && b.spec.words.purpose && b.spec.words.purpose.t) || '', detail: g.detail || null,
     fills: g.columns.filter((c) => c.fill).map((c) => [c.name, c.type, c.options || null, c.fill]) }) : null);
 };
+/** A block's rule over the rows as it is kept: a brief picks rows as cards do. */
+const ruleOf = (b, cols) => { const made = V.cleanView(b, cols, b.type === 'brief' ? 'cards' : b.type); if (b.type === 'brief') delete made.show; return made; };
 /** The blocks this person moved, added or took away since `base`, over what
  *  somebody else has saved since. What the other changed or added stays; an
  *  added block that can't go in is named in `lost`. */
@@ -514,7 +522,7 @@ function placesOver(base, mine, now, lost) {
   for (const b of mine.spec.blocks) {
     if (was.has(b.id) || theirs.includes(kind(b))) continue;
     if (out.length >= BLOCKS_MOST || (b.type === 'kpi' && out.filter((x) => x.type === 'kpi').length >= KPIS_MOST)
-      || (b.view && !V.cleanView(b, cols, b.type).view) || (b.source && !now.spec.sources.some((x) => x.id === b.source))) { lost.push(b.title || b.type); continue; }
+      || (b.view && !ruleOf(b, cols).view) || (b.source && !now.spec.sources.some((x) => x.id === b.source))) { lost.push(b.title || b.type); continue; }
     out.push({ ...clone(b), id: out.some((x) => x.id === b.id) ? 'b' + (n += 1) : b.id });
   }
   return out.length ? out : now.spec.blocks;
@@ -526,6 +534,12 @@ export function laidOver(base, mine, now, lost = []) {
   if (base && JSON.stringify(sorted(designOf(base))) === JSON.stringify(sorted(designOf(now)))) out.spec = clone(mine.spec);
   else if (base) out.spec.blocks = placesOver(base, mine, out, lost);
   if (!g) return out;
+  // A brief written there since, where none was written here.
+  for (const b of out.spec.blocks) if (b.type === 'brief') {
+    const same = (x) => x && x.id === b.id && x.type === 'brief', there = now.spec.blocks.find(same), here = mine.spec.blocks.find(same), then = base && base.spec.blocks.find(same);
+    const by = here && here.of && here.of !== (then && then.of) ? here : there; if (!by) continue;
+    delete b.lines; delete b.of; if (by.lines && by.of) { b.lines = clone(by.lines); b.of = by.of; }
+  }
   const was = new Map(((base && base.rows) || []).map((r) => [String(r._key), r])), here = new Map((mine.rows || []).map((r) => [String(r._key), r]));
   const own = g.columns.filter((c) => !c.field).map((c) => c.name);
   const mg = mine.spec.blocks.find((b) => b.type === 'grid') || {};
@@ -544,6 +558,7 @@ export function laidOver(base, mine, now, lost = []) {
       if (sameAsk && (row[n] ?? '') === '') { row[n] = m[n]; row._ai = { ...row._ai, [n]: m[n] }; }
     }
     if (sameAsk && m._full && !row._full) row._full = m._full;
+    if (!same(m._checks, w._checks)) { if (m._checks) row._checks = m._checks; else delete row._checks; }
     // A wait that ended or began here, unless the row's own changed there too.
     if (sameAsk && !same(m._due, w._due) && same(r._due, w._due)) for (const k of ['_due', '_miss']) { if (k in m) row[k] = m[k]; else delete row[k]; }
     return row;
@@ -573,7 +588,7 @@ export function sameDesign(a, b) {
 export function contextOf(build, mode, edited) {
   const { asks: _asks, words: _words, ...spec } = clone(build.spec);
   const instructions = Object.fromEntries(C.linesOf(build).filter((l) => l.text).map((l) => [l.key, l.text]));
-  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, _look, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
+  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, _look, _checks, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
 }
 
 /* What is stored. */
@@ -605,6 +620,9 @@ async function post(o, body, failed) {
 }
 export const readApp = (o, source) => post(o, { mode: 'call', connection: source.connection, connection_id: source.connection_id, tool: source.tool, arguments: source.arguments || {} }, source.connection + ' could not be read.');
 /** The rows waiting for SILO, read in full and filled in as this person. */
+function briefFor(o, build, b, rows) {
+  return post(o, { mode: 'brief', build_id: build.id, title: b.title || '', columns: build.spec.blocks.find((x) => x.type === 'grid').columns, ...(build.spec.words && build.spec.words.purpose ? { purpose: build.spec.words.purpose.t } : {}), rows: rows.slice(0, 60).map(({ _checks, _ai, ...r }) => r) });
+}
 function fillFor(o, build, grid, source, due) {
   return post(o, { mode: 'fill', ...(source.kind === 'app' ? { connection: source.connection, detail: grid.detail } : {}), columns: grid.columns, ...(build.spec.words && build.spec.words.purpose ? { purpose: build.spec.words.purpose.t } : {}), rows: due, ...(build.id ? { build_id: build.id } : {}) }, 'The new rows could not be filled in.');
 }
@@ -699,17 +717,8 @@ export function pastDue(name, raw, now = new Date()) {
   return due < today;
 }
 
-const STATUS_NAME = /\b(status|stage)\b/i, PAID_NAME = /^(date paid|paid|paid (on|at|date)|payment date)$/i;
-const SETTLED = /^(paid|paid in full|cancell?ed|void|voided|rejected|closed|done|completed?|resolved|dismissed|archived|ignored?|not an issue|not needed|no action( needed)?)$/i;
-const plain = (v) => String(v ?? '').trim().replace(/_/g, ' ');
-/** The row itself says it is over, so its due date no longer runs. A status
- *  decides, and where there are several they must all say so; only without
- *  one does a payment date speak for it. */
-export function settled(row, cols) {
-  const said = cols.filter((c) => STATUS_NAME.test(plain(c.name)) && plain(row[c.name]));
-  if (said.length) return said.every((c) => SETTLED.test(plain(row[c.name])));
-  return cols.some((c) => PAID_NAME.test(plain(c.name)) && (row[c.name] === true || /^(true|yes|\d{4}-\d{2}-\d{2}.*)$/i.test(plain(row[c.name]))));
-}
+const STATUS_NAME = B.STATUS_NAME, plain = B.plain;
+export const settled = B.settled;
 /** A status as a person reads it: "in_review" is "In review". */
 export function statusWords(name, value) {
   const v = String(value ?? '').trim();
@@ -845,6 +854,17 @@ function drawSide(row, grid, ctl) {
     const d = el('div'); d.append(el('dt', null, c.name)); const dd = el('dd'); dd.appendChild(cellInput(c, row[c.name], null, true, true)); d.appendChild(dd); dl.appendChild(d);
   });
   if (dl.children.length) box.appendChild(dl);
+  const pay = B.checksOf(row, grid.pay);
+  if (pay) {
+    const f = el('fieldset', 'sb-pay' + (pay.changed ? ' is-changed' : '')); f.setAttribute('data-row-checks', pay.verified ? 'verified' : 'open');
+    f.appendChild(el('legend', null, pay.verified ? 'Verified' : (pay.changed ? 'Bank details changed. ' : '') + 'Verify before paying'));
+    for (const [k, label] of B.CHECKS) {
+      const l = el('label'), t = el('input'); t.type = 'checkbox'; t.checked = pay.done[k]; t.disabled = !ctl.mine(); t.setAttribute('data-check', k);
+      t.addEventListener('change', () => ctl.tick(row._key, k, t.checked));
+      l.append(t, el('span', null, label)); f.appendChild(l);
+    }
+    box.appendChild(f);
+  }
   const read = ctl.reading(row);
   if (cellsOnly) return box;
   if (row._full) {
@@ -868,7 +888,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
   const head = el('div', 'bcn-card-header sb-grid-head');
   head.appendChild(el('h3', null, grid.title || build.title));
   const side = el('div', 'sb-row');
-  if (filter) {
+  if (filter && filter.label) {
     const x = btn(filter.label + ' ×', 'bcn-btn--ghost sv-filter', () => ctl.pick(null)); x.setAttribute('data-build-filter', ''); x.setAttribute('aria-label', 'Show every row, not only ' + filter.label);
     side.appendChild(x);
   }
@@ -904,7 +924,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
     } else th.textContent = c.name + arrow;
     hr.appendChild(th);
   });
-  const actions = grid.actions || [];
+  const actions = (grid.actions || []).filter((a) => !ctl.refuses(a.skill));
   const rows = build.rows || [];
   // The last column holds row actions and a manual row's remove: only drawn
   // when a row has one, so an empty or read-only grid has no blank column.
@@ -919,7 +939,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
     const tr = el('tr', [over ? 'sb-over' : '', open === String(r._key) ? 'is-open' : ''].filter(Boolean).join(' ') || null);
     tr.setAttribute('data-row', String(r._key));
     tr.dataset.at = String(ri);
-    const opens = grid.detail && !r._manual;
+    const pay = B.checksOf(r, grid.pay), opens = (grid.detail && !r._manual) || !!pay;
     if (opens) tr.addEventListener('click', (e) => { if (!e.target.closest('button, a, input, select, textarea')) ctl.openRow(r._key); });
     grid.columns.forEach((c, ci) => {
       const td = el('td');
@@ -942,6 +962,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
       }
       if (by) { const w = el('span', 'sb-by-silo'); by.setAttribute('data-by-silo', ''); w.append(cell, by); cell = w; }
       td.appendChild(cell);
+      if (!ci && pay && pay.changed && !pay.verified) { const m = el('span', 'bcn-pill bcn-pill--neg', 'Bank details changed'); m.setAttribute('data-row-changed', ''); td.appendChild(m); }
       if (!ci && r._miss) { const m = el('span', 'bcn-pill sb-bad', r._miss); m.setAttribute('data-row-miss', ''); td.appendChild(m); }
       tr.appendChild(td);
     });
@@ -1016,6 +1037,54 @@ function drawCards(host, build, b, ctl, only, open) {
   if (rows.length > CARDS_SHOWN) card.append(el('p', 'sb-muted sv-more', (rows.length - CARDS_SHOWN) + ' more in the table'));
   host.appendChild(card);
 }
+/** What narrows every block at once. What is picked is the reader's own, and
+ *  not part of the build. */
+function drawFilters(host, build, b, ctl) {
+  const card = el('section', 'bcn-card sb-filters'), bar = el('div', 'bcn-filter-bar'), cols = (build.spec.blocks.find((x) => x.type === 'grid') || {}).columns || [], on = ctl.picks();
+  card.setAttribute('data-build-filters', b.id);
+  for (const name of b.columns) {
+    const l = el('label', 'sb-filter'), s = el('select', 'bcn-field'); s.setAttribute('data-filter', name);
+    const all = el('option', null, 'All'); all.value = 'all'; s.appendChild(all);
+    const list = B.choicesOf(name, build.rows || [], cols, { over: (r) => settled(r, cols) });
+    if (name in on && !list.some(([v]) => v === on[name])) list.push([on[name], on[name] || 'Not set', 0]);
+    for (const [v, label, n] of list) { const x = el('option', null, statusWords(name, label) + ' (' + n + ')'); x.value = '=' + v; s.appendChild(x); }
+    s.value = name in on ? '=' + on[name] : 'all';
+    s.addEventListener('change', () => ctl.narrow(name, s.value === 'all' ? null : s.value.slice(1)));
+    l.append(el('span', null, name), s); bar.appendChild(l);
+  }
+  if (Object.keys(on).length) { const x = btn('Clear', 'bcn-btn--ghost', () => ctl.narrow(null)); x.setAttribute('data-filter-clear', ''); bar.appendChild(x); }
+  card.appendChild(bar); host.appendChild(card);
+}
+/** What SILO wrote over the rows, each line with the rows it stands on. */
+function drawBrief(host, build, b, ctl, canEdit) {
+  const grid = build.spec.blocks.find((x) => x.type === 'grid'), cols = grid ? grid.columns : [], card = el('section', 'bcn-card sb-brief'); card.setAttribute('data-build-brief', b.id);
+  const state = B.briefState(b, build.rows || [], cols, { over: (r) => settled(r, cols) }), busy = ctl.writing(b.id);
+  const head = el('div', 'bcn-card-header sb-grid-head'), side = el('div', 'sb-row'); head.append(el('h3', null, b.title || 'Brief'), side);
+  if (state === 'old') { const p = el('span', 'bcn-pill bcn-pill--warn', 'Rows changed since'); p.setAttribute('data-brief-old', ''); side.appendChild(p); }
+  if (canEdit && ctl.writes() && (busy || state === 'old' || state === 'due')) { const w = btn(busy ? 'Writing…' : state === 'due' ? 'Write it' : 'Update', 'bcn-btn--ghost', () => ctl.write(b.id)); w.disabled = busy; w.setAttribute('data-brief-write', ''); side.appendChild(w); }
+  card.appendChild(head);
+  const at = new Map((build.rows || []).map((r) => [String(r._key), r])), list = el('div', 'sb-brief-lines');
+  (b.lines || []).forEach((l, i) => {
+    const rows = l.rows.filter((k) => at.has(k)), p = el('div', 'sb-brief-line'); p.appendChild(el('p', null, l.t));
+    if (!rows.length) { list.appendChild(p); return; }
+    const to = el('div', 'sb-row');
+    for (const k of rows.slice(0, 3)) { const x = btn(cellWords(cols[0], at.get(k)[cols[0].name]) || 'Row', 'bcn-btn--ghost sb-brief-row', () => ctl.openRow(k)); x.setAttribute('data-brief-row', k); to.appendChild(x); }
+    if (rows.length > 3) { const x = btn('All ' + rows.length, 'bcn-btn--ghost sb-brief-row', () => ctl.pick(b.id, i)); x.setAttribute('data-brief-all', String(i)); to.appendChild(x); }
+    p.appendChild(to); list.appendChild(p);
+  });
+  if (!list.children.length) list.appendChild(el('p', 'sb-muted', state === 'none' ? 'No rows' : 'Not written yet'));
+  card.appendChild(list); host.appendChild(card);
+}
+/** SILO's own reviews, opened from a button. */
+function drawActions(host, b, ctl) {
+  const items = b.items.filter((a) => !ctl.refuses(a.skill));
+  const card = el('section', 'bcn-card sb-acts'); card.setAttribute('data-build-actions', b.id);
+  if (b.title) card.appendChild(el('div', 'bcn-card-header')).appendChild(el('h3', null, b.title));
+  const row = el('div', 'sb-row');
+  for (const a of items) { const x = btn(a.label, 'bcn-btn--ghost', () => ctl.openReview(a, null)); x.setAttribute('data-build-action', a.skill); row.appendChild(x); }
+  if (!items.length) row.appendChild(el('span', 'sb-muted', ctl.knows() ? 'No actions' : '…'));
+  card.appendChild(row); host.appendChild(card);
+}
 /** A block made on a newer page: it is there, and this page cannot draw it. */
 function drawNewer(host, b) {
   const card = el('section', 'bcn-card'); card.setAttribute('data-build-newer', b.type);
@@ -1076,7 +1145,7 @@ function drawWhatIf(host, b, bi, ctl) {
 export function mount(host, build, o) {
   const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null, touched: false, problem: '', question: null, draft: o.changed === true,
     // `wait`: something here is only kept by Save. Without it, what is typed saves itself.
-    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, pick: null, lines: { ...(o.lines || {}) }, more: false, arranging: false, phone: false, moved: false, auto: false, before: null, away: [], toBlock: null, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
+    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, pick: null, picks: {}, writing: null, briefTurn: null, lines: { ...(o.lines || {}) }, more: false, arranging: false, phone: false, moved: false, auto: false, before: null, away: [], toBlock: null, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
   delete st.build.did; delete st.build.edited; delete st.build.undone;
   // A change made from the instructions is shown where it was written, and
   // words whose change did not come back are still there to try again.
@@ -1102,23 +1171,33 @@ export function mount(host, build, o) {
   function keepViews(next) {
     const cols = grid().columns, lost = [];
     st.build.spec.blocks = st.build.spec.blocks.flatMap((b) => {
+      if (b.type === 'filters') { const kept = b.columns.flatMap((x) => (B.cleanFilters({ columns: [x] }, cols).columns || [])); return kept.length ? [{ ...b, columns: kept }] : []; }
       if (!b.view || newer(b)) return [b];
-      const n = next(b), made = V.cleanView(n, cols, n.type);
+      const n = next(b), made = ruleOf(n, cols);
       if (!made.view) { lost.push(b.title || 'Cards'); return []; }
       return [{ ...n, ...made }];
     });
+    const g = grid(); if (g.pay) { const pay = B.cleanPay(g.pay, cols); if (pay) g.pay = pay; else { delete g.pay; lost.push('Verify before paying'); } }
+    for (const k of Object.keys(st.picks)) if (!cols.some((c) => c.name === k)) delete st.picks[k];
     if (lost.length) { say(listed(lost) + ' stood on that column and went with it. Discard brings ' + (lost.length === 1 ? 'it' : 'them') + ' back.', 'error'); }
     showFigures();
+  }
+  /** The build with the rows its filters leave. */
+  function shown(build = st.build) {
+    const g = build.spec.blocks.find((b) => b.type === 'grid');
+    if (!g || !Object.keys(st.picks).length || !build.spec.blocks.some((b) => b.type === 'filters')) return build;
+    return { ...build, rows: B.narrowed(build.rows || [], g.columns, st.picks, { over: (r) => settled(r, g.columns) }) };
   }
   /** What the rows below are narrowed to: { label, keys }, or null. */
   function filterNow() {
     const p = st.pick, b = p && st.build.spec.blocks.find((x) => x.id === p.id && x.view);
-    const f = b && figure(st.build, b), keys = f && (p.value === null ? f.keys : f.groups.get(String(p.value)));
-    if (!keys) { st.pick = null; return null; }
+    const line = b && b.type === 'brief' ? (b.lines || [])[p.value] : null, now = shown(), f = b && !line && figure(now, b), keys = line ? line.rows : f && (p.value === null ? f.keys : f.groups.get(String(p.value)));
+    if (!keys) { st.pick = null; return now === st.build ? null : { label: '', keys: new Set(now.rows.map((r) => String(r._key))) }; }
+    if (line) { const left = new Set(now.rows.map((r) => String(r._key))); return { label: b.title || 'Brief', keys: new Set(keys.filter((k) => left.has(k))) }; }
     const when = p.value !== null && b.view.per && readableTime(p.value);
     return { label: b.title + (p.value === null ? '' : ': ' + (when || p.value)), keys: new Set(keys) };
   }
-  const members = () => { const f = st.pick && filterNow(); return f ? JSON.stringify([f.label, [...f.keys]]) : ''; };
+  const members = () => { const f = (st.pick || Object.keys(st.picks).length) && filterNow(); return f ? JSON.stringify([f.label, [...f.keys]]) : ''; };
   /** A typed cell moved its row in or out of what is picked. The table is left
    *  alone while someone is in it, or a press is under way, then drawn again. */
   function refilter() {
@@ -1133,7 +1212,26 @@ export function mount(host, build, o) {
   /** Whether the rows are here for this reader: someone else's are not shared. */
   const rowsHere = () => (st.build.rows || []).length > 0 || !st.reading && !st.readError && (mine() || !fromApp(st.build));
 
+  /** What the catalog says of each action, read once for a build that has some. */
+  let catalog = null, asking = null;
+  const learn = () => (asking ||= (async () => {
+    try { const r = await o.db.from('silo_action_capabilities').select('capability, money').limit(2000); if (r.error) throw r.error; catalog = new Map((r.data || []).map((x) => [x.capability, x])); } catch (_) { asking = null; return; }
+    if (root.isConnected && B.noMoney(st.build.spec)) quietDraw();
+  })());
+  const refuses = (skill) => { if (!B.noMoney(st.build.spec)) return false; if (!catalog) { void learn(); return true; } return B.moneyAction(skill, catalog.get(skill)); };
+
   const ctl = {
+    mine, refuses, knows: () => !B.noMoney(st.build.spec) || !!catalog, picks: () => st.picks, writes: () => !!(o.briefs && o.briefs()) && !!st.build.id, writing: (id) => st.writing === id,
+    write(id) { void writeBrief(id); },
+    narrow(name, value) {
+      if (name === null) st.picks = {}; else if (value === null) delete st.picks[name]; else st.picks[name] = value;
+      drawRows(); if (figures) figures.tiles.rows(st.build); freshBriefs();
+      const at = root.querySelector('[data-filter' + (name === null ? '' : '="' + CSS.escape(name) + '"') + ']'); if (at) at.focus({ preventScroll: true });
+    },
+    tick(key, check, on) {
+      const g = grid(); st.build.rows = st.build.rows.map((r) => (String(r._key) === String(key) ? B.ticking(r, g.pay, check, on, o.userId, new Date().toISOString()) : r)); typedNow(true);
+      const at = root.querySelector('[data-check="' + check + '"]'); if (at) at.focus({ preventScroll: true });
+    },
     pick(id, value = null) {
       st.pick = id === null || (st.pick && st.pick.id === id && st.pick.value === value) ? null : { id, value };
       drawRows();
@@ -1215,7 +1313,10 @@ export function mount(host, build, o) {
     setItem(bi, i, done) { st.build.spec.blocks[bi].items[i].done = done; typedNow(true); },
     setNotes(bi, text) { st.build.spec.blocks[bi].text = text.slice(0, 4000); typedNow(); },
     setCalculation(bi, calc) { st.build.spec.blocks[bi].calculation = calc; typedNow(); },
-    openReview(a, r) { if (o.openReview) o.openReview(a.skill, String(r[a.name_column] ?? '').slice(0, 150)); },
+    openReview(a, r) {
+      if (refuses(a.skill)) { say('This build has no money actions.', 'error'); return; }
+      if (o.openReview) o.openReview(a.skill, r ? String(r[a.name_column] ?? '').slice(0, 150) : '');
+    },
   };
 
   /** What went wrong with a save stays on the build until one goes through. */
@@ -1593,7 +1694,7 @@ export function mount(host, build, o) {
       node.setAttribute('data-build-figures', '');
       figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look,
         own: (id) => slots.get(id), fixed: (id) => (st.build.spec.blocks.find((b) => b.id === id) || {}).type === 'grid',
-        figure: (b, block) => (rowsHere() ? figure(b, block) : null), onPick: (id, value) => ctl.pick(id, value) }) };
+        figure: (b, block) => (rowsHere() ? figure(shown(b), block) : null), onPick: (id, value) => ctl.pick(id, value) }) };
     }
     // The tracker stands in one of these tiles, so nothing is drawn over a cell
     // that is being typed in.
@@ -1721,7 +1822,7 @@ export function mount(host, build, o) {
   function markDirty() {
     st.dirty = st.touched = true; st.seq++;
     if (figures) figures.tiles.rows(st.build);
-    freshCards();
+    freshCards(); freshBriefs();
     flagHead();
   }
   /** The cards as the rows are now, where a cell edit does not redraw the rest. */
@@ -1732,6 +1833,34 @@ export function mount(host, build, o) {
       const at = document.createDocumentFragment(); drawCards(at, st.build, b, ctl, filter && filter.keys, st.open);
       n.replaceWith(at);
     }
+  }
+  /** The filter bar as the rows are now. */
+  function freshBriefs() {
+    for (const n of root.querySelectorAll('[data-build-filters], [data-build-brief]')) {
+      const id = n.getAttribute('data-build-filters') || n.getAttribute('data-build-brief'), b = st.build.spec.blocks.find((x) => x.id === id);
+      if (!b) continue;
+      const held = n.contains(document.activeElement), col = held && document.activeElement.getAttribute('data-filter');
+      const at = document.createDocumentFragment(); if (b.type === 'filters') drawFilters(at, st.build, b, ctl); else drawBrief(at, st.build, b, ctl, mine());
+      const next = at.firstElementChild; n.replaceWith(at);
+      const to = held && ((col && next.querySelector('[data-filter="' + CSS.escape(col) + '"]')) || next.querySelector('button:not(:disabled)')); if (to) to.focus({ preventScroll: true });
+    }
+  }
+  /** One brief written over the rows as they are now. */
+  async function writeBrief(id) {
+    const b = st.build.spec.blocks.find((x) => x.id === id); if (!b || st.writing) return;
+    const g = grid(), cols = g.columns, rows = B.briefRows(b, st.build.rows || [], cols, { over: (r) => settled(r, cols) }), of = B.briefMark(rows, cols), turn = st.briefTurn = {};
+    st.writing = id; freshBriefs();
+    let failed = '';
+    try {
+      const got = await briefFor(o, st.build, b, C.sortedIndexes(rows, cols, g.sort, (r) => settled(r, cols)).map((i) => rows[i]));
+      if (st.briefTurn !== turn) return;
+      const lines = B.briefLines(got && got.lines, new Set(rows.map((r) => String(r._key)))), now = st.build.spec.blocks.find((x) => x.id === id && x.type === 'brief');
+      if (!lines.length) throw new Error(got && got.stopped === 'credit' ? 'AI credit is used up' : 'nothing came back');
+      // The mark is of the rows it read, so a row changed meanwhile shows.
+      if (now) { now.lines = lines; now.of = of; markDirty(); soon(); }
+    } catch (e) { if (st.briefTurn !== turn) return; failed = String(e && e.message || e); }
+    st.writing = null; freshBriefs();
+    if (failed) say('Not written: ' + failed, 'error');
   }
   /** Not saved and nothing is about to save it. */
   const loose = () => st.dirty && (!itself() || !!st.problem);
@@ -1825,7 +1954,8 @@ export function mount(host, build, o) {
       sh.setAttribute('data-build-share', '');
       const vs = btn('Versions', 'bcn-btn--ghost', () => { shut(); st.panel = st.panel === 'versions' ? null : 'versions'; draw(); if (st.panel && !st.versions) loadVersions(); });
       vs.setAttribute('data-build-versions', '');
-      menu.append(sh, vs); more.append(open, menu); acts.appendChild(more);
+      const mo = btn(b.spec.money === 'off' ? 'Allow money actions' : 'No money actions', 'bcn-btn--ghost', () => { shut(); if (st.build.spec.money === 'off') delete st.build.spec.money; else st.build.spec.money = 'off'; typedNow(true); say(st.build.spec.money === 'off' ? 'Money actions are off in this build' : 'Money actions are allowed in this build', 'info'); });
+      mo.setAttribute('data-build-money', ''); if (o.briefs && o.briefs()) menu.append(sh, vs, mo); else menu.append(sh, vs); more.append(open, menu); acts.appendChild(more);
     }
     if (b.id) {
       const fk = btn('Copy', 'bcn-btn--ghost', () => {
@@ -1928,6 +2058,9 @@ export function mount(host, build, o) {
       if (b.type === 'grid') drawGrid(body, st.build, ctl, canEdit, st.readError, st.editing, st.open, filter);
       else if (b.type === 'cards') { if (rowsHere()) drawCards(body, st.build, b, ctl, filter && filter.keys, st.open); }
       else if (newer(b)) drawNewer(body, b);
+      else if (b.type === 'filters') { if (rowsHere()) drawFilters(body, st.build, b, ctl); }
+      else if (b.type === 'brief') drawBrief(body, st.build, b, ctl, canEdit);
+      else if (b.type === 'actions') drawActions(body, b, ctl);
       else if (b.type === 'checklist') drawChecklist(body, b, bi, ctl, canEdit);
       else if (b.type === 'notes') drawNotes(body, b, bi, ctl, canEdit);
       else if (b.type === 'what_if') drawWhatIf(body, b, bi, ctl);
@@ -1975,7 +2108,7 @@ export function mount(host, build, o) {
   return { root, get build() { return clone(st.build); }, get dirty() { return st.dirty; },
     /** Edited here, or a change to a saved build: not to be lost by leaving. */
     get unsaved() { return mine() && (loose() && (!!st.build.id || st.touched) || waiting()); },
-    get placing() { return waiting(); },
+    get placing() { return waiting(); }, refuses,
     /** Typed and on its way to being saved by itself; `settle` does it now. */
     get saving() { return st.dirty && !loose() && !st.arranging; }, settle: keep, asked, save, refresh: run,
     /** One figure as drawn, for a question about something on it. */
@@ -2039,7 +2172,7 @@ export function mount(host, build, o) {
     redraw() { if (!st.arranging && !root.contains(document.activeElement)) draw(); },
     schedule() { st.panel = 'schedule'; draw(); },
     /** The header again, once a switch it depends on is known. */
-    head() { if (!st.arranging) paintHead(); } };
+    head() { if (!st.arranging) paintHead(); freshBriefs(); } };
 }
 
 /* ------------------------------------------------------------ the list */

@@ -65,7 +65,7 @@ export function cleanAt(at) {
   return x === null || y === null || !w || !h || x + w > 12 ? null : { x, y, w, h };
 }
 /** How big a block starts out. */
-export const SIZES = { kpi: [3, 2], line: [6, 4], bars: [6, 4], table: [12, 4], cards: [12, 5], grid: [12, 7], checklist: [6, 4], notes: [6, 3], what_if: [12, 5] };
+export const SIZES = { kpi: [3, 2], line: [6, 4], bars: [6, 4], table: [12, 4], cards: [12, 5], grid: [12, 7], checklist: [6, 4], notes: [6, 3], what_if: [12, 5], filters: [12, 2], brief: [6, 4], actions: [6, 2] };
 /** Where every block stands: its own place, and for one that has none the next
  *  free line below the rest, in order. */
 export function placed(blocks) {

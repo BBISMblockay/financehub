@@ -24,8 +24,9 @@
 // Bundles _shared/silo-build-core.mjs and silo-build-fill.mjs: a merge that changes only the shared
 // file deploys nothing, so a change there touches this folder too (last:
 // 2026-12-29, a date is only one the row names).
-import { mergeRows, rowsFromSource, appResultRows, requireRowArray, needsFill, applyFill } from '../_shared/silo-build-core.mjs';
-import { fillRows, fillWords } from '../_shared/silo-build-fill.mjs';
+import { mergeRows, rowsFromSource, appResultRows, requireRowArray, needsFill, applyFill, sortedIndexes } from '../_shared/silo-build-core.mjs';
+import { fillRows, fillWords, writeBrief } from '../_shared/silo-build-fill.mjs';
+import { briefRows, briefMark, briefState, settled } from '../_shared/silo-build-brief.mjs';
 import { lookForReplies, applyReplies, repliesWords, readState } from '../_shared/silo-reply-match.mjs';
 import { readVisibleConnection, Refusal } from '../silo-action-run/handler.mjs';
 
@@ -107,6 +108,25 @@ async function repliesFor({ db, build, grid, rows, fetchImpl, now, actionsOn, re
   });
 }
 
+/** Its briefs, written again where the rows they were written from changed. The
+ *  rows are stored already: a brief that fails leaves the old one, which the
+ *  canvas shows as out of date. */
+async function briefsFor({ db, build, version, grid, rows, fetchImpl, ai, deadline, clock }) {
+  const over = { over: (r) => settled(r, grid.columns) }, spec = build.spec || {};
+  const owed = (spec.blocks || []).filter((b) => b?.type === 'brief' && ['due', 'old'].includes(briefState(b, rows, grid.columns, over)));
+  if (!owed.length || deadline - clock() < ROOM_MS) return;
+  if (check(await db.rpc('silo_company_switch', { p_company: build.company_entity_id, p_key: 'build_briefs' })) !== true) return;
+  const wrote = new Map();
+  for (const b of owed) {
+    const mine = briefRows(b, sortedIndexes(rows, grid.columns, grid.sort, over.over).map((i) => rows[i]), grid.columns, over);
+    const { lines } = await writeBrief({ rows: mine, columns: grid.columns, title: b.title, purpose: spec.words?.purpose?.t, deadline, clock,
+      ai: { ...ai, db, fetchImpl, companyId: build.company_entity_id, userId: build.created_by, sourceRef: build.id } });
+    if (lines.length) wrote.set(b.id, { lines, of: briefMark(mine, grid.columns) });
+  }
+  // Only over the very version just stored: an edit made meanwhile stands.
+  if (wrote.size) check(await db.from('silo_builds').update({ spec: { ...spec, blocks: spec.blocks.map((b) => (wrote.has(b?.id) ? { ...b, ...wrote.get(b.id) } : b)) } }).eq('id', build.id).eq('version', version));
+}
+
 export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadline = Infinity, clock = Date.now }) {
   const store = (rows, outcome, note, added, version = build.version) =>
     db.rpc('silo_build_store_run_v2', { p_build: build.id, p_version: version, p_rows: rows, p_outcome: outcome, p_note: note, p_added: added });
@@ -158,7 +178,14 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
     const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, answers, words].filter(Boolean).join(' ');
     const outcome = looked?.unread ? 'partial' : 'ok';
     const stored = check(await store(merged.rows, outcome, note, merged.added, current.version));
-    if (stored === true) return outcome;
+    if (stored === true) {
+      // Stored as the next version, unless nothing in it changed.
+      try {
+        const held = check(await db.from('silo_builds').select('version,spec').eq('id', build.id).maybeSingle());
+        if (held && [current.version, current.version + 1].includes(held.version)) await briefsFor({ db, build: { ...build, spec: held.spec }, version: held.version, grid, rows: merged.rows, fetchImpl, ai, deadline, clock });
+      } catch { /* the old brief stays, and says so */ }
+      return outcome;
+    }
     // The owner saved meanwhile: read the build again and merge into that.
     const again = check(await db.from('silo_builds').select('rows,version,spec,schedule').eq('id', build.id).maybeSingle());
     if (!again) return 'failed';

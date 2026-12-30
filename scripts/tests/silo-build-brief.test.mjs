@@ -23,7 +23,7 @@ const MUTS = {
   // What is ticked on a row is taken for a change to it.
   ticksmark: ["const names = (columns || []).map((c) => c.name).sort();", "const names = [...(columns || []).map((c) => c.name), '_checks'].sort();"],
   // The three the catalog does not mark go through.
-  unmarked: ['MONEY_TOO.has(skill) || ', ''],
+  unmarked: ['MONEY_TOO.test(String(skill)) || ', ''],
   // One the catalog says nothing about goes through.
   unknownok: ['|| !entry || entry.money !== false', '|| !!(entry && entry.money)'],
   // Two of three read as verified.
@@ -102,7 +102,8 @@ test('"no money actions" refuses what is marked, what is known, and what is not'
   const free = { money: false };
   assert.equal(B.moneyAction('create_task', free), false);
   assert.equal(B.moneyAction('approve_payment_request', { money: true }), true);
-  for (const s of ['file_invoice_as_payment_request', 'set_payment_request_state', 'call_connected_tool']) assert.equal(B.moneyAction(s, free), true, s);
+  for (const s of ['file_invoice_as_payment_request', 'set_payment_request_state', 'call_connected_tool', 'attach_payment_request_file', 'capture_landed_cost_bill']) assert.equal(B.moneyAction(s, free), true, s);
+  assert.equal(B.moneyAction('edit_billing_address_payee', free), false, 'a word inside another is not that word');
   assert.equal(B.moneyAction('something_new', undefined), true); assert.equal(B.moneyAction('something_new', {}), true);
   assert.deepEqual([B.noMoney({ money: 'off' }), B.noMoney({}), B.noMoney(null)], [true, false, false]);
   assert.deepEqual(B.cleanActions([{ skill: 'create_task' }, { skill: 'create_task', label: 'Again' }, { skill: 'nope' }, { skill: 'DROP x' }, null], new Set(['create_task'])), [{ skill: 'create_task', label: 'Create task' }]);
