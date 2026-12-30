@@ -50,8 +50,11 @@ export async function play({ page, visit, admin, company, userId, view, check, s
     await page.waitForFunction(() => !!document.querySelector('[data-canvas-build] tr[data-row] .ci-new'), null, { timeout: 30_000 }).catch(() => {});
     const marked = await page.$$eval('[data-canvas-build] tr[data-row]', (es) => es.filter((e) => e.querySelector('.ci-new')).map((e) => e.dataset.row));
     check('the notice opens on the row that was answered', JSON.stringify(marked) === '["WEEK-PO-2"]', marked);
-    check('with what the vendor said', (await page.locator('[data-canvas-build] tr[data-row="WEEK-PO-2"]').first().innerText()).includes('Now arriving January 8.'));
+    // Cells a person can type in hold their words as a value, which innerText leaves out.
+    const said = await page.$$eval('[data-canvas-build] tr[data-row="WEEK-PO-2"]', (es) => es.flatMap((e) => [e.innerText, ...[...e.querySelectorAll('input, textarea')].map((c) => c.value)]));
+    check('with what the vendor said', said.includes('Now arriving January 8.'), said);
     check('it fits the screen', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await page.waitForTimeout(1500);   // the tracker fades in over the home page
     await shot('answered');
     const theirs = await must(other.from('silo_notifications_v').select('id').eq('source_id', saved.id), 'read the colleague\'s bell');
     check('a colleague is told nothing', theirs.length === 0, theirs);
