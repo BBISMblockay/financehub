@@ -119,23 +119,27 @@ const TAIL = new RegExp(`^(?: (?:from|of|after) ${THIS}\\b)?(?:$|[.!?;:,)"”]| 
 const FROM_THIS = new RegExp(`^ (?:from|of|after) ${THIS}\\b`);
 const OTHER = [
   // Another day the count could start from, or a day of its own.
-  /\b(?:after|upon|once|when|since|following|before|until|till|prior|post|advance|start(?:s|ing)?|beginning|commencing|effective|as of|as soon as|eom|month[- ]end|end of|invoice date|deliver\w*|ship(?:ment|ped|ping)|arriv\w*|receipt|signing|approval|completion|(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|june|july|august|september|october|november|december)\b/,
+  /\b(?:after|upon|once|when|since|following|before|until|till|prior|post|advance|start(?:s|ing)?|beginning|commencing|effective|as of|as soon as|eom|month[- ]end|end of|invoice date|deliver\w*|ship(?:ment|ped|ping)|arriv\w*|receipt|signing|approv(?:al|ed)|completion|excluding|counted|weekends?|mon|tues?|wed|thu(?:rs?)?|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|june|july|august|september|october|november|december)\b/,
   /(?:^|[,:;(–—-]) ?from\b|\bfrom (?:the|your|date|day|invoice)\b/,
   // Another number that could belong to it: "3 days, maybe 5".
   /(?<![\p{L}\p{N}$€£#.,\/-])\d{1,3}(?![\p{L}\p{N}%]|[.,]\d)|\b(?:half|quarter|couple|few|several)\b/u,
   // Looking back, or telling what was.
   /\b(?:overdue|over due|past|arrears|delinquent|beyond|behind|late(?! (?:fee|charge|payment|penalt))|ago|earlier|last|no longer|more than|less than|usually|typically)\b/,
-  /(?<!\b(?:be|is|are|being|get) )\b(?:was|were|had|did|been|sold|paid|sent|finished|completed|responded|replied|answered|received|got|took|made|expected)\b/,
+  /(?<!\b(?:be|is|are|being|get) )\b(?:was|were|had|did|been|sold|paid|sent|finished|completed|responded|replied|answered|received|got|took|made|expected|asked|requested|required|agreed|promised|said|told|stated|mentioned|reminded)\b|\bprevious\b/,
 ];
 const NOT = /\b(?:not|never|cannot|nobody|no one|unable|without)\b|n't\b/;
 const PASSED_ON = /forwarded message|^\s*>|^\W*(?:from|de|von|da|van)\W*:.*\n(?:.*\n){0,4}?\W*(?:sent|date|enviado|fecha|gesendet|datum|envoyé|data)\W*:/im;
-function countedDay(words, base, row) {
+const REPLIED = /^\s*(?:re|fwd?|aw|wg|sv|rv|tr)\s*:/i;
+function countedDay(words, base, row, whole, dated) {
   const w = flat(words), all = flat(row), counts = [...w.matchAll(COUNT)];
   if (counts.length !== 1) return undefined;
   const [said, net, n, again, how, unit] = counts[0], business = /^(business|working)/.test(how || '');
   if (again && again !== n) return undefined;
-  // Net terms run from the invoice: only where the row gives no such day.
-  if (net && /\b(?:invoice|ship|shipping|issue|bill|billing|due)? ?date\b|\b(?:shipped|delivered|dated|invoiced|issued)\b|\d[\/.-]\d{1,2}[\/.-]\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d|\d (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/.test(all)) return undefined;
+  // Net terms run from the invoice, and so may any payment: not where the row
+  // gives such a day, in its words or in another column.
+  const every = flat(whole), pays = net || /\b(?:pay\w*|paid|invoice|bill|balance|terms|due)\b/.test(all);
+  if (pays && (dated || /\b(?:invoice|ship|shipping|issue|bill|billing) ?date\b|\b(?:dated|invoiced|issued)\b/.test(every))) return undefined;
+  if (net && /\bdate\b|\b(?:shipped|delivered)\b|\d[\/.-]\d{1,2}[\/.-]\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d|\d (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/.test(every)) return undefined;
   let found = 0;
   for (let i = all.indexOf(w); i >= 0; i = all.indexOf(w, i + 1)) {
     const at = i + counts[0].index, before = all.slice(0, at), after = all.slice(at + said.length);
@@ -185,9 +189,9 @@ export function dateFromRow(col, date, words, row, columns, today) {
   // the source wrote it.
   const sentOn = sent.map(stampDays), base = new Set(sentOn.map((d) => d[0])).size === 1 ? sentOn.find((d) => d.length > 1)?.[1] || sentOn[0][0] : null;
   // A message passed on was sent on some other day.
-  if (!base || PASSED_ON.test(told)) return undefined;
+  if (!base || PASSED_ON.test(told) || (told !== text && (REPLIED.test(told) || PASSED_ON.test(text || '')))) return undefined;
   if (date && date < base && namesDay(words, date, [base])) return date;
-  if (COUNTS.test(plain(digits(words)))) return countedDay(words, base, told);
+  if (COUNTS.test(plain(digits(words)))) return countedDay(words, base, told, tells.join('\n\n'), stamps.length > sent.length);
   return date && namesDay(words, date, [base]) ? date : undefined;
 }
 
