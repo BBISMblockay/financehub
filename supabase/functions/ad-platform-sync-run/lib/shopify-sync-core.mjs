@@ -17,17 +17,52 @@ export function variantUnitPrice(variant) {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
+/** Written as the variant's title on a no-SKU row, so a page can tell one from
+ *  a product whose real SKU reads the same as its title. */
+export const NO_SKU_LABEL = 'No SKU';
+
 /** The name a variant is filed under: its SKU, or its product's title when the
  *  merchant never gave it one.
  *
  *  The title is not a new convention. A sold line with no SKU is already
  *  recorded in sales_by_day under its title, so stock and catalog use the same
  *  name and the two sides meet. Every no-SKU variant of a product shares it, so
- *  those variants are ONE row and their stock is summed. */
-export function variantKey(variant, product) {
+ *  those variants are ONE row and their stock is summed.
+ *
+ *  Unless that title is somebody's SKU (`realSkus`, from skusAmongTitles).
+ *  Sharing it would overwrite that product in products_master and hand its
+ *  sales to this one, so the row takes a name that nothing else carries. */
+export function variantKey(variant, product, realSkus = null) {
   if (variant?.sku) return { sku: variant.sku, standIn: false };
   const title = (product?.title || '').trim();
-  return title ? { sku: title, standIn: true } : null;
+  if (!title) return null;
+  return { sku: realSkus?.has(title) ? `${title} (no SKU)` : title, standIn: true };
+}
+
+/** Which titles of this store's no-SKU products are real SKUs anywhere in the
+ *  company. products_master is one row per (company, sku) across every store,
+ *  so this store's own variants cannot answer it. */
+export async function skusAmongTitles(supabase, connection, variants, productById) {
+  const found = new Set();
+  const titles = new Set();
+  const own = new Set(variants.map((v) => v?.sku).filter(Boolean));
+  for (const v of variants) {
+    const key = v && !v.sku ? variantKey(v, productById.get(String(v.product_id))) : null;
+    if (!key) continue;
+    if (own.has(key.sku)) found.add(key.sku);
+    else titles.add(key.sku);
+  }
+  // supabase-js does not escape a double quote inside an in() list.
+  const plain = [...titles].filter((t) => !/["\\]/.test(t));
+  const lookups = [...titles].filter((t) => /["\\]/.test(t)).map((t) => (q) => q.eq('sku', t));
+  for (let i = 0; i < plain.length; i += 50) lookups.push((q) => q.in('sku', plain.slice(i, i + 50)));
+  for (const narrow of lookups) {
+    const { data, error } = await narrow(supabase.from('shopify_product_skus').select('sku')
+      .eq('company_entity_id', connection.company_entity_id));
+    if (error) throw new Error(`could not check no-SKU titles against the company's SKUs: ${error.message}`);
+    for (const row of data ?? []) found.add(row.sku);
+  }
+  return found;
 }
 
 /** Whether this store's no-SKU products are listed and stocked.
@@ -2446,12 +2481,13 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
   // racing to overwrite one SKU-keyed lookup.
   const invItemById = new Map();
   const withNoSku = includesNoSku(connection);
+  const realSkus = withNoSku ? await skusAmongTitles(supabase, connection, variants, productById) : null;
   const noSkuTitles = new Set();
   const noSkuStock = { included: withNoSku, products: 0, units: 0, value: 0 };
 
   for (const v of variants) {
     const p = productById.get(String(v?.product_id)) || {};
-    const key = variantKey(v, p);
+    const key = variantKey(v, p, realSkus);
     if (!key) continue;
     // Shopify keeps no count for this one (a gift card, a warranty). Filed
     // under a title it would only read as a product that is out of stock.
@@ -2468,7 +2504,7 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
       product_id: !key.standIn && v.product_id != null ? String(v.product_id) : null,
       unit_price: unitPrice,
       product_title: (p.title || '').trim() || key.sku,
-      variant_title: !key.standIn && v.title && v.title !== 'Default Title' ? v.title : null,
+      variant_title: key.standIn ? NO_SKU_LABEL : v.title && v.title !== 'Default Title' ? v.title : null,
       product_type:
         p.product_type ||
         p.product_category?.product_taxonomy_node?.full_name ||
@@ -2832,13 +2868,12 @@ export async function runCatalogSync(supabase, connection, { batchId } = {}) {
   const now = new Date().toISOString();
   const rowBySku = new Map();
 
-  // Variants that carry a SKU go first, so a real SKU that happens to read like
-  // another product's title keeps its own row.
-  const noSku = includesNoSku(connection) ? variants.filter((v) => v && !v.sku) : [];
-  const bySkuFirst = [...variants.filter((v) => v?.sku), ...noSku];
-  for (const v of bySkuFirst) {
+  const withNoSku = includesNoSku(connection);
+  const realSkus = withNoSku ? await skusAmongTitles(supabase, connection, variants, productById) : null;
+  for (const v of variants) {
+    if (!v || (!v.sku && !withNoSku)) continue;
     const p = productById.get(String(v.product_id)) || {};
-    const key = variantKey(v, p);
+    const key = variantKey(v, p, realSkus);
     if (!key || rowBySku.has(key.sku)) continue;
     const imageUrl = p.image?.src || (Array.isArray(p.images) && p.images[0]?.src) || null;
     const productType =
@@ -2850,7 +2885,7 @@ export async function runCatalogSync(supabase, connection, { batchId } = {}) {
       sku: key.sku,
       company_entity_id: connection.company_entity_id,
       product_title: (p.title || '').trim() || key.sku,
-      variant_title: !key.standIn && v.title && v.title !== 'Default Title' ? v.title : null,
+      variant_title: key.standIn ? NO_SKU_LABEL : v.title && v.title !== 'Default Title' ? v.title : null,
       product_type: productType,
       // Category mirrors Shopify's own product_type -- Shopify drives it,
       // it isn't a separately custom-tagged field (subcategory/department/

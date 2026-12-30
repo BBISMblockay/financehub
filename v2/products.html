@@ -2747,8 +2747,9 @@
   let ctRows=[], ctGroups=[], ctSelected=new Set(), ctEditing=null, ctLoaded=false, ctLoading=null;
   let ctPage=0; const CT_PAGE_SIZE=100;
 
-  // A product with no SKU is stored under its title; show that it has none.
-  const ctSku=r=>r.sku && r.sku!==r.product_title ? r.sku : null;
+  // The Shopify sync files a product with no SKU under its title and marks the
+  // row (NO_SKU_LABEL in shopify-sync-core.mjs).
+  const ctSku=r=>r.variant_title==='No SKU' ? null : (r.sku||null);
 
   function ctBuildGroups(){
     const map=new Map();
@@ -2759,10 +2760,10 @@
         g={ key, product_title:r.product_title||'(untitled)', product_type:r.product_type||null,
           vendor_original:r.vendor_original||null, subcategory:r.subcategory||null,
           department:r.department||null, tags:new Set(r.tags||[]), notes:r.notes||null,
-          skuIds:[r.id], sampleSku:ctSku(r), updated_at:r.updated_at||null };
+          skuIds:[r.id], sampleSku:ctSku(r), skuCount:ctSku(r)?1:0, updated_at:r.updated_at||null };
         map.set(key,g);
       } else {
-        g.skuIds.push(r.id);
+        g.skuIds.push(r.id); if(ctSku(r)) g.skuCount++;
         if(!g.product_type) g.product_type=r.product_type||null;
         if(!g.vendor_original) g.vendor_original=r.vendor_original||null;
         if(!g.subcategory) g.subcategory=r.subcategory||null;
@@ -2825,7 +2826,7 @@
         const from=starts[cursor++];
         // secondary sort key keeps page boundaries stable across parallel requests
         let q=sb.from('products_master')
-          .select('id,sku,product_title,product_type,vendor_original,subcategory,department,tags,notes,updated_at')
+          .select('id,sku,variant_title,product_title,product_type,vendor_original,subcategory,department,tags,notes,updated_at')
           .order('product_title',{ascending:true}).order('id',{ascending:true})
           .range(from,from+PAGE-1);
         if(_co?.id) q=q.eq('company_entity_id',_co.id);
@@ -2904,7 +2905,7 @@
     tbody.innerHTML=pageRows.map(g=>{
       const up=g.updated_at?new Date(g.updated_at).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):'—';
       const tags=[...g.tags].join(', ');
-      const skuLabel=g.skuIds.length>1?`${g.skuIds.length} SKUs`:(g.sampleSku||'—');
+      const skuLabel=g.skuCount>1?`${g.skuCount} SKUs`:(g.sampleSku||'—');
       return `<tr data-ct-key="${esc(g.key)}">
         <td><input type="checkbox" class="ct-row-ck" data-key="${esc(g.key)}" ${ctSelected.has(g.key)?'checked':''}/></td>
         <td class="bcn-mono ptbl-trunc" style="font-size:11px;" title="${esc(skuLabel)}">${esc(skuLabel)}</td>
@@ -2988,7 +2989,7 @@
   function ctOpenEditor(group){
     if(!group) return; // products_master rows come from Shopify sync — no ad-hoc "new row" here
     ctEditing=group;
-    $('ctDrawerRef').textContent=group.skuIds.length>1?(group.skuIds.length+' SKUs'):(group.sampleSku||'No SKU');
+    $('ctDrawerRef').textContent=group.skuCount>1?(group.skuCount+' SKUs'):(group.sampleSku||'No SKU');
     $('ctDrawerTitle').textContent=group.product_title||'Catalog Row';
     $('ctFldSku').textContent=group.skuIds.length>1
       ? `${group.skuIds.length} variants (e.g. ${group.sampleSku||'—'})`
