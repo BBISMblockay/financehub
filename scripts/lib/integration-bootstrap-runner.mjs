@@ -80,7 +80,7 @@ export const STAGE_PROBES = {
 const CONNECTION_SOURCES = {
   shopify: {
     table: 'shopify_connections', by: 'id', syncFlag: true,
-    select: 'id, is_active, sync_enabled, company_entity_id, shop_domain',
+    select: 'id, is_active, sync_enabled, company_entity_id, shop_domain, reopened_at',
   },
   google_ads: {
     table: 'ad_platform_connections', by: 'id', platform: 'google_ads', syncFlag: true,
@@ -147,12 +147,17 @@ export function createRunner({
     if (!src) return { found: false, row: null };
     const key = src.by === 'id' ? job.connection_id : job.company_entity_id;
     if (!key) return { found: false, row: null };
-    let q = db.from(src.table).select(src.select).eq(src.by, key);
-    // The company filter, always, even when the id alone would find the row:
-    // see CONNECTION_SOURCES. A job naming another tenant's connection reads
-    // as not found and is cancelled.
-    if (src.by !== 'company_entity_id') q = q.eq('company_entity_id', job.company_entity_id);
-    const { data, error } = await q.maybeSingle();
+    const read = (columns) => {
+      let q = db.from(src.table).select(columns).eq(src.by, key);
+      // The company filter, always, even when the id alone would find the row:
+      // see CONNECTION_SOURCES. A job naming another tenant's connection reads
+      // as not found and is cancelled.
+      if (src.by !== 'company_entity_id') q = q.eq('company_entity_id', job.company_entity_id);
+      return q.maybeSingle();
+    };
+    let { data, error } = await read(src.select);
+    // 42703: this worker went live before 20261229230000 added the column.
+    if (error?.code === '42703') ({ data, error } = await read(src.select.replace(', reopened_at', '')));
     if (error) throw new Error(`Could not read ${src.table}: ${error.message}`);
     return { found: !!data, row: data || null, src };
   }
@@ -225,7 +230,15 @@ export function createRunner({
     try {
       conn = await loadConnection(job);
     } catch (err) {
-      await patchJob(job, { last_error: err.message, lease_until: null });
+      // Handed back with the usual cooldown. Leaving it `running` with no lease
+      // let the same drain claim it again at once and spend every attempt.
+      const spent = job.attempts - (job.deferrals || 0) >= maxAttempts;
+      await patchJob(job, {
+        status: spent ? 'error' : 'pending',
+        last_error: err.message,
+        lease_until: spent ? null : new Date(Date.now() + 15 * 60_000).toISOString(),
+        ...(spent ? { finished_at: new Date().toISOString() } : {}),
+      });
       log.error(`[bootstrap] ${label}: ${err.message}`);
       return { job, status: 'error' };
     }
@@ -277,12 +290,22 @@ export function createRunner({
     // one-job-per-connection check is what prevents a repeat. Do not "fix"
     // that here by matching on company and job_type: a company-wide match
     // would cancel the first sync of its SECOND ad account.
+    //
+    // A store that was closed and connected again has history AND a gap, so
+    // only an import since it was reopened counts (20261229230000).
     if (job.connection_id) {
-      const { data: prior, error: priorErr } = await db
+      let priorQ = db
         .from('sync_jobs')
         .select('id')
-        .eq('connection_id', job.connection_id)
-        .neq('job_type', 'test_connection')
+        .eq('connection_id', job.connection_id);
+      // For a Shopify store, imported means a history import that SUCCEEDED:
+      // counting a failed one, or the catalog sync that ran beside it, would
+      // cancel the retry of the import that never landed.
+      priorQ = job.integration === 'shopify'
+        ? priorQ.eq('job_type', 'history_import').eq('status', 'success')
+        : priorQ.neq('job_type', 'test_connection');
+      if (conn.row?.reopened_at) priorQ = priorQ.gt('created_at', conn.row.reopened_at);
+      const { data: prior, error: priorErr } = await priorQ
         .lt('created_at', job.created_at)
         .limit(1);
       if (!priorErr && (prior || []).length) {

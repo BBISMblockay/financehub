@@ -1276,6 +1276,22 @@
       renderBootstrapBand();
     }
 
+    // A connect made on the server queues its import there, so no press on
+    // this page asks the worker to start it. Asked once, when the page opens;
+    // the database refuses a second dispatch inside two minutes.
+    async function wakeWaitingImports() {
+      const waiting = _bootstrapJobs.filter((j) => j.integration === 'shopify'
+        && j.status === 'pending' && (j.attempts || 0) <= (j.deferrals || 0));
+      const started = [];
+      for (const job of waiting) if (await wakeBootstrap(job, job.integration)) started.push(job);
+      // The worker can take a while to start; stock does not have to wait for it.
+      // Only for an import the server agreed to start: a paused store, or one
+      // asked for a moment ago, is left alone.
+      for (const job of started) {
+        try { await syncRun({ action: 'inventory_snapshot', connection_id: job.connection_id }); } catch (_) { /* the queued import brings it */ }
+      }
+    }
+
     // Queues the server-side first sync for a connection somebody has just
     // finished connecting, and -- where that integration has a deployed
     // per-connection sync function -- runs the quick part NOW so the page has
@@ -1379,6 +1395,7 @@
      * connect from reporting success.
      */
     async function wakeBootstrap(job, integration) {
+      let requested = false;
       const name = SiloBootstrap.LABEL[integration] || 'This integration';
       try {
         const res = await fetch(`${FUNCTIONS_URL}/integration-bootstrap-wake`, {
@@ -1388,11 +1405,13 @@
         });
         const out = await res.json();
         if (!res.ok) throw new Error(out.error || 'Worker dispatch unavailable');
+        requested = out.requested === true;
         setStatus(SiloBootstrap.wakeMessage(out, integration), 'info', 15000);
       } catch (err) {
         setStatus(`${name} connected, but its first import could not start immediately. It remains queued and runs automatically. ` + err.message, 'info', 15000);
       }
       await refreshBootstrapJobs();
+      return requested;
     }
 
     // The `kick` for the company-scoped pillars (Klaviyo, Redo marketing).
@@ -1610,7 +1629,7 @@
       probeKlaviyoOauth();
       probeAmazonOauth();
       probeSnapchatOauth();
-      refreshBootstrapJobs();
+      refreshBootstrapJobs().then(wakeWaitingImports);
       loadQboConnection();
       loadStripe();
       loadReconnects();
@@ -1650,7 +1669,7 @@
           // is tested, since its property was already chosen.
           afterAdOauth(oauthPlatform, urlParams.get('connection_id'), urlParams.get('reconnected') === '1');
         } else {
-          setStatus('✓ Shopify store connected — enable sync when ready.', 'pos', 8000);
+          setStatus('✓ Shopify store connected', 'pos', 8000);
           // Guided setup (the onboarding pilot) sent them here. Take them back
           // to the same conversation rather than leaving them on a page they
           // did not choose to be on.
@@ -1721,21 +1740,11 @@
         // probe that errored is retried rather than leaving the store
         // labelled paused for as long as the page stays open.
         if (_everSynced.get(row.id) === true) return;
-        // A connection test writes a sync_jobs row and imports nothing, so
-        // it is not evidence. integration-bootstrap-runner.mjs excludes the
-        // same job_type from the same question; a legacy store whose only
-        // row is a successful test is stranded, not synced.
-        let q = db.from('sync_jobs').select('id')
-          .eq('connection_id', row.id)
-          .neq('job_type', 'test_connection')
-          .limit(1);
-        if (_co?.id) q = q.eq('company_entity_id', _co.id);
-        const { data, error } = await q;
         // sync_jobs_select is `company_entity_id = active_company_id()`, the
         // same scope as the connections query that produced these rows, so a
         // read that is refused returns no connections either and this list is
         // empty. Zero rows here therefore means zero jobs, not no access.
-        _everSynced.set(row.id, error ? null : (data || []).length > 0);
+        _everSynced.set(row.id, await SiloEnrolment.everImported(db, { connectionId: row.id, companyId: _co?.id }));
       }));
     }
 
@@ -1787,10 +1796,9 @@
     // and were reported to us as "the data didn't sync"; they were right.
     //
     // The test is a READ of the store, so it needs nobody's consent and runs
-    // itself. Switching sync on is still the person's press: what this makes
-    // visible is the "Start first import" row, which is the only thing that
-    // enrols a store (v2/integration-enrolment.js on why nothing infers
-    // consent).
+    // itself. It switches nothing on: connecting is what starts a store's
+    // import (shopify_start_first_import), and a store left without one is
+    // offered "Start first import".
     //
     // Once per row per page load, whatever the outcome: retest() writes
     // last_test_status 'ok' or 'error', so a store that cannot be reached is
@@ -1959,7 +1967,7 @@
       let data = {};
       try { data = await res.json(); } catch { /* non-JSON (e.g. 546) */ }
       if (!res.ok || data.ok === false) {
-        if (res.status === 546) {
+        if (res.status === 546 && body.action !== 'inventory_snapshot') {
           setStatus('Import paused (edge limit) — click Resume to continue', 'info', 0);
           throw new Error(
             'Chunk hit the edge CPU limit (546). Progress is saved — click Resume to continue.',
@@ -2052,7 +2060,9 @@
       const remedy = window.SiloIntegrationGuides?.allOrdersRemedy?.(row?.auth_method)
         || { guide: 'shopify_dev_app', text: 'Add it to the store\'s app, then Re-test.' };
       const historyNote = granted.length && !granted.includes('read_all_orders')
-        ? `<div class="int-scope-warn" style="margin:10px 16px 0;">Order history is limited to the last 60 days: this store's app does not have <code>read_all_orders</code>, so imports cannot reach further back. ${escHtml(remedy.text)} Do this before importing history. <button type="button" class="ig-open-btn" data-guide="${escHtml(remedy.guide)}">How to fix</button></div>`
+        ? !remedy.text
+        ? '<div style="margin:10px 16px 0;font-size:12px;color:var(--bcn-ink-3);">Order history covers the last 60 days.</div>'
+        : `<div class="int-scope-warn" style="margin:10px 16px 0;">Order history is limited to the last 60 days: this store's app does not have <code>read_all_orders</code>, so imports cannot reach further back. ${escHtml(remedy.text)} Do this before importing history. <button type="button" class="ig-open-btn" data-guide="${escHtml(remedy.guide)}">How to fix</button></div>`
         : '';
       // Marketing consent is customer-level, so it needs read_customers.
       // ADVISORY, not a missing-scope error: a store without it keeps syncing
@@ -2587,11 +2597,15 @@
       const conn = (_summaryState.shopify || []).find((r) => r.id === connectionId);
       const granted = Array.isArray(conn?.scopes_granted) ? conn.scopes_granted : [];
       const capped = historyDays > 60 && granted.length && !granted.includes('read_all_orders');
+      const remedy = window.SiloIntegrationGuides?.allOrdersRemedy?.(conn?.auth_method)
+        || { text: 'Add read_all_orders to the store\'s app, then Re-test.' };
       if (capped && !await confirmStep(
         'This store can only return 60 days',
-        `This store's app does not have read_all_orders, so Shopify will only return the last 60 days of orders — not ${historyDays}.\n\n`
-        + `${(window.SiloIntegrationGuides?.allOrdersRemedy?.(conn?.auth_method)?.text) || 'Add read_all_orders to the store\'s app, then Re-test.'} Do this before importing.\n\n`
-        + 'Import the last 60 days anyway?',
+        remedy.text
+          ? `This store's app does not have read_all_orders, so Shopify will only return the last 60 days of orders — not ${historyDays}.\n\n`
+            + `${remedy.text} Do this before importing.\n\n`
+            + 'Import the last 60 days anyway?'
+          : 'Import the last 60 days?',
         { label: 'Import 60 days' },
       )) return;
       // Accepting the fallback means importing 60 days, so 60 is what gets
@@ -2785,10 +2799,27 @@
         // be offered "Start first import" again. Say so instead of reporting
         // a clean pause.
         setStatus('API sync disabled, but the pause could not be recorded. If this store later offers "Start first import", leave it unless you mean to start it.', 'neg', 10000);
+      } else if (enabled) {
+        await importIfNeverImported(connectionId);
       } else {
-        setStatus(enabled ? 'API sync enabled for nightly job' : 'API sync disabled', 'info', 3000);
+        setStatus('API sync disabled', 'info', 3000);
       }
       loadConnections();
+    }
+
+    // Switching Sync on hides "Start first import", so on a store that has
+    // never imported the switch has to start it.
+    async function importIfNeverImported(connectionId) {
+      const imported = await SiloEnrolment.everImported(db, { connectionId, companyId: _co?.id });
+      if (imported === null) {
+        setStatus('Sync is on, but SILO could not check whether this store has been imported. Switch Sync off and on to try again.', 'neg', 10000);
+        return;
+      }
+      if (imported) {
+        setStatus('API sync enabled for nightly job', 'info', 3000);
+        return;
+      }
+      await firstConnectBootstrap('shopify', connectionId, { requeueTerminal: true });
     }
 
     const STORE_TYPES = ['online', 'retail', 'outlet', 'pop_up', 'warehouse', 'wholesale'];
