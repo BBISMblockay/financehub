@@ -107,7 +107,7 @@ test('the edge function ships the same guard, byte for byte', () => {
 
 test('the nightly and the first-import job check before they sync', () => {
   const src = read('scripts/shopify-sync.mjs');
-  const loop = src.slice(src.indexOf('for (const connection of connections)'));
+  const loop = src.slice(src.indexOf('for (const listed of connections)'));
   const guardAt = loop.indexOf('orderFactsHeldElsewhere(supabase, connection)');
   const syncAt = loop.indexOf('syncConnection(connection)');
   assert.ok(guardAt > 0 && guardAt < syncAt, 'the guard runs before syncConnection');

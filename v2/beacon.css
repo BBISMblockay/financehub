@@ -1088,6 +1088,7 @@ table.bcn-table {
 }
 .silo-bell-row--unread .silo-bell-dot { background: var(--bcn-accent); }
 .silo-bell-body { flex: 1; min-width: 0; }
+.silo-bell-detail { display: block; font-size: 12px; line-height: 1.35; color: var(--bcn-ink-2); overflow-wrap: anywhere; }
 .silo-bell-title { display: block; font-size: 12.5px; line-height: 1.35; color: var(--bcn-ink); }
 .silo-bell-meta {
   display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 4px;

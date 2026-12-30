@@ -26,7 +26,7 @@ const MUTATIONS = {
   // A question over an open build carries Today's readings again.
   todayagain: ['/today-canvas.js', "(!d && !revision && !sent && S.about ? S.about.take() : null)", 'null'],
   // The switch is on for everyone.
-  everyone: ['/today-canvas.js', "got.data.meta.ask_about !== 'on'", 'false'],
+  everyone: ['/today-canvas.js', "return meta[k] === 'on';", 'return true;'],
   // What is sent is what was drawn, not what is there now.
   notreread: ['/ask-about.mjs', 'const now = pickedNow(s, got.rows, null);', 'const now = pickedNow(s, t.rows, null);'],
   // A row that has gone is asked about anyway.

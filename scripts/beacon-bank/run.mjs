@@ -328,7 +328,9 @@ export async function prepare(admin, args, runs, { roleUser: findUser, seed: see
     approverId = p[0]?.id ?? null;
     if (!approverId) throw new Error(`bank: no profile for ${emails.ap}`);
   }
-  const values = await seedWith(admin, args.company, args.seed, { approverId });
+  // Comparison questions name no record, so they need no product to exist.
+  const values = !args.seed && runs.length && runs.every((r) => r.scenario.area === 'comparisons') ? {}
+    : await seedWith(admin, args.company, args.seed, { approverId });
   for (const role of roles) if (!runs.some((r) => r.role === role)) delete emails[role];
   return { values, emails, approverId };
 }

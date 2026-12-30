@@ -1102,6 +1102,22 @@
     }).join('');
   }
 
+  /** Saves a change to one task. One handed over about a record is saved only
+   *  as it was read: it may have moved to someone else, and back, since. */
+  const MOVED = 'This task changed since you opened it. Close it and open it again.';
+  let drawerRev = null;
+  async function saveTask(id, patch, rev) {
+    const q = db.from('launch_tasks').update(patch).eq('id', id);
+    if (rev == null) return q;
+    const got = await q.eq('handoff_rev', rev).select('id, handoff_rev');
+    if (got.error) return got;
+    if (!got.data.length) return { error: { message: MOVED }, moved: true };
+    const task = allTasks.find(t => t.id === id);
+    if (task) task.handoff_rev = got.data[0].handoff_rev;
+    return got;
+  }
+  const revOf = (task) => (task && task.record_type ? task.handoff_rev : null);
+
   /* ── Inline status update ──────────────────────────────────────── */
   async function updateStatus(id, value) {
     const extra = {};
@@ -1113,13 +1129,11 @@
       extra.completed_by = null;
     }
 
-    const { error } = await db
-      .from('launch_tasks')
-      .update({ status: value, ...extra })
-      .eq('id', id);
+    const { error, moved } = await saveTask(id, { status: value, ...extra }, revOf(allTasks.find(t => t.id === id)));
 
     if (error) {
       setStatus('Status update failed: ' + error.message, 'neg', 4000);
+      if (moved) await loadAll();
       // revert select visually
       applyFilters();
       return;
@@ -1170,6 +1184,7 @@
   /* ── Drawer ────────────────────────────────────────────────────── */
   function openDrawer(task) {
     const isNew = !task;
+    drawerRev = revOf(task);
     document.getElementById('drawerTitle').textContent  = isNew ? 'New Task' : (task.task_title || 'Edit Task');
     document.getElementById('dTaskId').value            = isNew ? '' : task.id;
     document.getElementById('dTitle').value             = isNew ? '' : (task.task_title || '');
@@ -1255,9 +1270,9 @@
     btnSave.disabled = true;
     btnSave.textContent = 'Saving…';
 
-    let error;
+    let error, moved;
     if (id) {
-      ({ error } = await db.from('launch_tasks').update(payload).eq('id', id));
+      ({ error, moved } = await saveTask(id, payload, drawerRev));
     } else {
       ({ error } = await db.from('launch_tasks').insert(payload));
     }
@@ -1266,6 +1281,8 @@
     btnSave.textContent = 'Save Task';
 
     if (error) {
+      // What was typed stays in the drawer; the list behind it is read again.
+      if (moved) await loadAll();
       setStatus('Save failed: ' + error.message, 'neg', 5000);
       return;
     }
