@@ -669,19 +669,20 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     await openS(page, 'stock.runway');
     R.eq(await text(page, '[data-head] [data-primary]'), "Move the purchase order · O'Brien-K3", 'the first thing the PO\'s capabilities allow');
     R.eq(await page.locator('[data-head] .tc-gh:has-text("Send the purchase order · O\'Brien-K3")').count(), 1, 'and the other, beside it or under More');
-    // The worst of a quarter second, so one early reading cannot hide a cut press.
-    const rowFit = await page.evaluate(async () => {
-      let worst = null;
-      for (const end = performance.now() + 250; performance.now() < end;) {
+    // Read for a quarter second, five times at least: every reading must be whole,
+    // so one early look cannot hide a cut press, and no later one excuses it.
+    const fits = await page.evaluate(async () => {
+      const seen = [];
+      for (const end = performance.now() + 250; seen.length < 5 || performance.now() < end;) {
         const r = document.querySelector('[data-head] .tc-focus-story > .tc-row');
-        const fit = r && r.clientWidth ? { over: r.scrollWidth - r.clientWidth,
-          cut: [...r.children].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent) } : { over: 1e4, cut: ['no row'] };
-        if (!worst || fit.over > worst.over || fit.cut.length > worst.cut.length) worst = fit;
+        seen.push(r && r.clientWidth ? { over: r.scrollWidth - r.clientWidth,
+          cut: [...r.children].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent) } : { over: 0, cut: ['no row'] });
         await new Promise(requestAnimationFrame);
       }
-      return worst;
+      return seen;
     });
-    R.ok('no press in the row is cut short', rowFit.over <= 1 && !rowFit.cut.length, JSON.stringify(rowFit));
+    const unfit = fits.filter((f) => f.over > 1 || f.cut.length);
+    R.ok('no press in the row is cut short', fits.length >= 5 && !unfit.length, JSON.stringify(unfit.slice(0, 3)));
     if (await page.locator('[data-head] [data-more]').count()) {
       await page.click('[data-head] [data-more]');
       R.ok('More opens what did not fit, whole', await page.locator('[data-head] [data-more-menu]:not([hidden]) .tc-gh').count() >= 1);
