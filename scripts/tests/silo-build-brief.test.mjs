@@ -33,7 +33,9 @@ const MUTS = {
   // Ticks from before the bank details changed still count.
   staleticks: ['isTick(held[k]) && held[k].of === of', 'isTick(held[k])'],
   // A message that came after a brief was written changes nothing.
-  textunsaid: ["...(r._full ? [[r._full.length, r._full.slice(0, 2000)]] : [])", ''],
+  textunsaid: ["...(!r._full && (r._due || r._miss) ? ['unread'] : [])", ''],
+  // A text let go for room is taken for a change, and paid for on every run.
+  textlost: ["!r._full && (r._due || r._miss)", '!r._full'],
   // Only what a source gave is a detail.
   typedloose: ["(!['date', 'checkbox'].includes(c.type) && !NOTES.test(c.name) && !STATUS_NAME.test(plain(c.name)))", "c.type === 'money'"],
   // Details that changed and changed back are still checked.
@@ -103,7 +105,13 @@ test('a brief is written again only where what it was written from changed', () 
   assert.equal(state([...ROWS, { ...ROWS[2], _key: 'e' }], done), 'now', 'nor a finished row it is not about');
   assert.equal(state(ROWS.map((r) => (r._key === 'b' ? { ...r, Amount: 1300 } : r)), done), 'old');
   assert.equal(state(ROWS.map((r) => (r._key === 'b' ? { ...r, Status: 'Done' } : r)), done), 'old');
-  assert.equal(state(ROWS.map((r) => (r._key === 'b' ? { ...r, _full: 'Pay the new account.' } : r)), done), 'old', 'its message came after, and no cell changed');
+  // A message read after the brief was written, with no cell changed.
+  const as = (more) => ROWS.map((r) => (r._key === 'b' ? { ...r, ...more } : r)), from = (rows) => ({ ...done, of: B.briefMark(B.briefRows(b, rows, COLS, O), COLS) });
+  assert.equal(state(as({ _full: 'Pay the new account.' }), from(as({ _due: { n: 0 } }))), 'old');
+  assert.equal(state(as({ _full: 'Pay the new account.' }), from(as({ _miss: 'Could not be read' }))), 'old', 'read on another try');
+  assert.equal(state(as({ _miss: 'Could not be read' }), from(as({ _due: { n: 2 } }))), 'now', 'given up on is still unread');
+  assert.equal(state(ROWS, from(as({ _full: 'Pay the new account.' }))), 'now', 'let go for room, it was read all the same');
+  assert.equal(state(as({ _full: 'Pay the new account.' }), done), 'now', 'and so when it is opened again');
 });
 
 test('"no money actions" refuses what is marked, what is known, and what is not', () => {

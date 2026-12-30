@@ -96,10 +96,11 @@ export function briefLines(raw, keys) {
 /** The rows a brief is about, in the order they are held. */
 export const briefRows = (block, rows, columns, o) => rowsIn(rows, block.view || {}, columns, o).rows;
 /** A mark of what a brief was written from: which rows, and what their cells
- *  and messages say. SILO's own notes on a row, its ticks and the order are not part of it. */
+ *  say, and which are still to be read: a message never changes, and a text let
+ *  go for room was read. SILO's own notes on a row, its ticks and the order are not part of it. */
 export function briefMark(rows, columns) {
   const names = (columns || []).map((c) => c.name).sort();
-  const all = (rows || []).map((r) => JSON.stringify([String(r._key), ...names.map((n) => [n, blank(r[n]) ? '' : String(r[n]).trim()]), ...(r._full ? [[r._full.length, r._full.slice(0, 2000)]] : [])])).sort().join('\n');
+  const all = (rows || []).map((r) => JSON.stringify([String(r._key), ...names.map((n) => [n, blank(r[n]) ? '' : String(r[n]).trim()]), ...(!r._full && (r._due || r._miss) ? ['unread'] : [])])).sort().join('\n');
   // Two of FNV-1a, so an unlucky change is not taken for none.
   let a = 0x811c9dc5, b = 0x9dc5811c;
   for (let i = 0; i < all.length; i += 1) { const c = all.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193) >>> 0; b = Math.imul(b ^ (c + i % 251), 0x01000193) >>> 0; }
