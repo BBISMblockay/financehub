@@ -12,6 +12,9 @@
  *      a new block goes below
  *   7. on a phone the blocks follow each other in the order they were placed
  *   8. a build nobody placed is as it was
+ *   9. a total drawn over a chart stays one
+ *  10. nothing is saved half placed; another tab's text, a cell being typed
+ *      in and a second press all come through it
  *
  * V2_SHOT_DIR writes screenshots. Mutations: see MUTATIONS. */
 'use strict';
@@ -46,6 +49,16 @@ const MUTATIONS = {
   leaveshole: ['/silo-boards.mjs', 'const beside = to.w > n.w', 'const beside = false && to.w > n.w'],
   // Any number of blocks.
   toomany: ['/silo-builds.mjs', "if (all.length >= BLOCKS_MOST) {", 'if (false) {'],
+  // What is saved while blocks are being placed is the half-placed build.
+  halfsaved: ['/silo-builds.mjs', '|| st.saving || st.arranging) return', '|| st.saving) return'],
+  // Another tab's change throws the places away.
+  theirsonly: ['/silo-builds.mjs', 'else if (base) out.spec.blocks = placesOver(base, mine, out);', ''],
+  // A second press takes the placed blocks for how it was before.
+  twopresses: ['/silo-builds.mjs', "    if (st.arranging) return;\n    if (st.reading", '    if (st.reading'],
+  // A figure read again takes the cell from under somebody typing.
+  typedover: ['/silo-builds.mjs', 'const at = !fresh && !st.arranging && arranged() && typing();', 'const at = null;'],
+  // Leaving loses the places without a word.
+  silentleave: ['/today-canvas.js', '(s.buildCtl.dirty || s.buildCtl.placing)', 's.buildCtl.dirty'],
   // A place off the grid is taken as given.
   offgrid: ['/silo-builds.mjs', "if (at) b.at = at; else delete b.at; }", '}'],
 };
@@ -241,6 +254,37 @@ const act = (id, what) => `.dw[data-widget-id="${id}"] [data-tile-do="${what}"]`
     await sales.click('[data-build-arrange]'); await until(sales, () => document.querySelectorAll('[data-tile-do="move"]').length === 3); await sales.waitForTimeout(400);
     R.has(await text(sales, '[data-build-figures]'), '$10,000', 'the total is there to be placed'); await sales.focus(act('b2', 'move')); await sales.keyboard.press('Shift+ArrowUp'); await sales.keyboard.press('ArrowUp'); await sales.click('[data-arrange-done]'); await until(sales, () => window.__SAVES__ === 1); await sales.waitForTimeout(600);
     R.has(await text(sales, '[data-build-figures]'), '$10,000', 'and is still the sum'); await shot(sales, '8-sales-placed'); await sales.close();
+
+    R.test('10. what else happens while blocks are placed', async () => {});
+    const theirs = (fn) => `(() => { const r = window.__FIXTURE_TABLES__.silo_builds; const n = JSON.parse(JSON.stringify(r[0])); (${fn})(n); n.version += 1; r[0] = n; })()`;
+    const NOTED = () => BUILD([{ type: 'notes', id: 'b2', title: 'Brief', text: 'orig' }, VIEWS[3], VIEWS[4]]);
+    const fill = await open(TABLES(NOTED()));
+    // Rows typed or read while placing are held, and saved once it is over.
+    await fill.evaluate(() => { const b = document.querySelector('[data-build-arrange]'); b.click(); b.click(); }); await until(fill, () => document.querySelectorAll('[data-tile-do="move"]').length === 4); await fill.waitForTimeout(400);
+    await fill.focus(act('b5', 'move')); await fill.keyboard.press('Shift+ArrowDown'); await fill.waitForTimeout(200);
+    const leaving = (p) => p.evaluate(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; });
+    R.eq(await leaving(fill), true, 'the browser asks before places are lost');
+    await fill.evaluate(theirs("(n) => { n.spec.blocks.find((b) => b.id === 'b2').text = 'OTHER TAB TEXT'; }"));
+    // An answer for a row lands while the block is held.
+    await fill.$eval('[data-build-grid] tr[data-row="m1"] [aria-label="Amount"]', (e) => { e.value = '75'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+    await fill.waitForTimeout(2500); R.eq([await fill.evaluate(() => window.__SAVES__), Object.values(await stored(fill)).filter(Boolean).length], [0, 0], 'nothing half placed is saved');
+    await fill.click('[data-arrange-cancel]'); await fill.waitForTimeout(500); R.eq(await fill.locator('.sb-arranged').count(), 0, 'pressed twice, Cancel still puts it back');
+    await until(fill, () => window.__SAVES__ === 1);
+    const noted = (p) => p.evaluate(() => window.__FIXTURE_TABLES__.silo_builds[0].spec.blocks.filter((b) => b.type === 'notes').map((b) => b.text));
+    R.eq([await noted(fill), Object.values(await stored(fill)).filter(Boolean).length, await fill.evaluate(() => String(window.__FIXTURE_TABLES__.silo_builds[0].rows.find((r) => r._key === 'm1').Amount))], [['OTHER TAB TEXT'], 0, '75'], 'then the row is saved, beside what the other tab wrote');
+    await arranging(fill, 4); await fill.click(act('b5', 'copy')); await until(fill, () => document.querySelectorAll('[data-tile-do="move"]').length === 5); await fill.click(act('b6', 'remove')); await until(fill, () => document.querySelectorAll('[data-tile-do="move"]').length === 4); await fill.waitForTimeout(300);
+    at = await places(fill); await fill.evaluate(theirs("(n) => { n.spec.blocks.find((b) => b.id === 'b2').text = 'AGAIN'; n.spec.blocks.push({ type: 'notes', id: 'b7', title: 'Theirs', text: 'new' }); }")); await done(fill); await fill.waitForTimeout(500);
+    const now = await stored(fill); R.eq([await noted(fill), now.b1, now.b2, now.b5, now.b6], [['AGAIN', 'new'], at.b1, at.b2, at.b5, undefined], 'saved over by another tab, both the text and the places are kept');
+    R.eq(Object.keys(now).length, 5, 'with the copy made here and the block made there'); R.has(await text(fill, '#status'), 'Arrangement saved'); R.eq(fill.errors, []); await fill.close();
+
+    const SLOW = { ...SALES, spec: { ...SALES.spec, blocks: [{ ...SALES.spec.blocks[0], at: { x: 0, y: 0, w: 12, h: 4 } }, { type: 'notes', id: 'b3', title: 'Notes', text: '', at: { x: 0, y: 4, w: 12, h: 3 } }] } };
+    const cell = '[data-build-notes] textarea';
+    const live = await suite.open('/v2/today.html?canvas=beacon', { ...TABLES(SLOW, { build_arrange: 'on', ask_about: 'on' }) }, { cachedCompany: CO, ready: () => !!document.querySelector('.tc-cmd input'), rpc: { ...RPC, chat_run_readonly_query: (a) => (/SALES/.test(a.query) ? [{ store: 'Outlet', net_sales: window.__NET__ || 6000 }, { store: 'Web', net_sales: 4000 }] : []) }, edge: EDGE });
+    await live.evaluate(() => { const B = window.SiloBuilds, was = B.mount; window.SiloBuilds = { ...B, mount: (...a) => (window.__CTL__ = was(...a)) }; });
+    await live.fill('.tc-cmd input[name="q"]', 'open executive watch tracker'); await live.press('.tc-cmd input[name="q"]', 'Enter'); await until(live, (c) => !!document.querySelector(c), cell); await live.waitForTimeout(700);
+    await live.evaluate(() => { window.__NET__ = 9000; }); await live.click(cell); await live.keyboard.type('abcde'); const reading = live.evaluate(() => window.__CTL__.again().then(() => 1)); await live.waitForTimeout(400); await reading; await live.keyboard.type('fghij');
+    R.eq(await live.$eval(cell, (e) => [e.value, document.activeElement === e]), ['abcdefghij', true], 'a figure read again leaves the cell being typed in');
+    await live.press(cell, 'Tab'); await live.waitForTimeout(1200); R.eq(await live.$eval(cell, (e) => e.value), 'abcdefghij'); await live.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String(e && e.stack || e));
   } finally {

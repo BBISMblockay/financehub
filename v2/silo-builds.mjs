@@ -495,11 +495,30 @@ const fillAsk = (b) => {
   return JSON.stringify(g ? sorted({ ...readAsk(b, g), purpose: (b.spec.words && b.spec.words.purpose && b.spec.words.purpose.t) || '', detail: g.detail || null,
     fills: g.columns.filter((c) => c.fill).map((c) => [c.name, c.type, c.options || null, c.fill]) }) : null);
 };
+/** The blocks this person moved, added or took away since `base`, over what
+ *  somebody else has saved since. What the other changed or added stays. */
+function placesOver(base, mine, now) {
+  const bare = ({ at: _at, ...b }) => JSON.stringify(sorted(b)), placed = (l) => JSON.stringify(l.map((b) => [b.id, b.at ? sorted(b.at) : null]).sort());
+  if (placed(base.spec.blocks) === placed(mine.spec.blocks)) return now.spec.blocks;
+  const was = new Map(base.spec.blocks.map((b) => [b.id, b])), here = new Map(mine.spec.blocks.map((b) => [b.id, b])), cols = (now.spec.blocks.find((b) => b.type === 'grid') || {}).columns || [];
+  const out = now.spec.blocks.filter((b) => here.has(b.id) || !was.has(b.id) || b.type === 'grid' || bare(b) !== bare(was.get(b.id))).map((b) => {
+    const m = was.has(b.id) && here.get(b.id); if (!m || m.type !== b.type) return b;
+    const { at: _at, ...rest } = b; return m.at ? { ...rest, at: { ...m.at } } : rest;
+  });
+  let n = Math.max(0, ...[...out, ...mine.spec.blocks].map((b) => Number(String(b.id).slice(1)) || 0));
+  for (const b of mine.spec.blocks) {
+    if (was.has(b.id) || out.length >= BLOCKS_MOST || b.type === 'kpi' && out.filter((x) => x.type === 'kpi').length >= KPIS_MOST) continue;
+    if (b.view && !V.cleanView(b, cols, b.type).view || b.source && !now.spec.sources.some((x) => x.id === b.source)) continue;
+    out.push({ ...clone(b), id: out.some((x) => x.id === b.id) ? 'b' + (n += 1) : b.id });
+  }
+  return out;
+}
 /** What this person typed since `base`, laid over what is saved now: by row and
  *  column where both still have them, with rows they added or took away. */
 export function laidOver(base, mine, now) {
   const out = clone(now), g = out.spec.blocks.find((b) => b.type === 'grid');
   if (base && JSON.stringify(sorted(designOf(base))) === JSON.stringify(sorted(designOf(now)))) out.spec = clone(mine.spec);
+  else if (base) out.spec.blocks = placesOver(base, mine, out);
   if (!g) return out;
   const was = new Map(((base && base.rows) || []).map((r) => [String(r._key), r])), here = new Map((mine.rows || []).map((r) => [String(r._key), r]));
   const own = g.columns.filter((c) => !c.field).map((c) => c.name);
@@ -1202,11 +1221,12 @@ export function mount(host, build, o) {
     clearTimeout(st.timer);
     if (itself() && st.dirty) st.timer = setTimeout(() => { void keep(); }, KEEP_AFTER_MS);
   }
-  /** What was typed on a saved build, saved. Where the build was saved again
+  /** What was typed on a saved build, saved; not while blocks are being placed,
+   *  which is no build yet. Where the build was saved again
    *  meanwhile (a run, another tab), it is laid over that. */
   function keep() {
     clearTimeout(st.timer);
-    if (!itself() || !st.dirty || st.saving) return keeping.get(st.build.id) || Promise.resolve();
+    if (!itself() || !st.dirty || st.saving || st.arranging) return keeping.get(st.build.id) || Promise.resolve();
     const id = st.build.id, going = keepNow().finally(() => { if (keeping.get(id) === going) keeping.delete(id); });
     keeping.set(id, going);
     return going;
@@ -1343,10 +1363,13 @@ export function mount(host, build, o) {
 
   /** A redraw that waits for the cell being typed in. */
   function quietDraw() {
+    if (st.arranging) return;   // drawn when that is over
     const at = document.activeElement;
     if (!at || !root.contains(at) || !at.matches('.sb-cell, textarea, .sb-revise input, .sb-col-menu input')) { draw(); return; }
     at.addEventListener('blur', () => setTimeout(() => { if (root.isConnected) quietDraw(); }, 250), { once: true });
   }
+  /** The cell being typed in, if any. */
+  const typing = () => { const at = document.activeElement; return at && root.contains(at) && at.matches('.sb-body input, .sb-body textarea, .sb-body select, .sb-body [contenteditable]') ? at : null; };
   /** Another build takes this one's place: what is still being read for it goes nowhere. */
   const letGo = () => { st.turn = null; st.filling = 0; st.filled = null; st.reads = {}; };
   /** The rows waiting for SILO, a run's worth at a time. */
@@ -1550,6 +1573,7 @@ export function mount(host, build, o) {
   function showFigures() {
     const B = global().SiloBoards;
     if (!B || !arranged() && !st.build.spec.blocks.some((b) => CHART[b.type])) { if (figures) { figures.tiles.destroy(); figures.node.remove(); figures = null; } return; }
+    const fresh = !figures;
     if (!figures) {
       const node = el('div', 'sb-charts');
       node.setAttribute('data-build-figures', '');
@@ -1557,6 +1581,10 @@ export function mount(host, build, o) {
         own: (id) => slots.get(id), fixed: (id) => (st.build.spec.blocks.find((b) => b.id === id) || {}).type === 'grid',
         figure: (b, block) => (rowsHere() ? figure(b, block) : null), onPick: (id, value) => ctl.pick(id, value) }) };
     }
+    // The tracker stands in one of these tiles, so nothing is drawn over a cell
+    // that is being typed in.
+    const at = !fresh && !st.arranging && arranged() && typing();
+    if (at) { if (!st.figuresLater) { st.figuresLater = true; at.addEventListener('blur', () => setTimeout(() => { st.figuresLater = false; if (root.isConnected) showFigures(); }, 250), { once: true }); } return; }
     figures.node.classList.toggle('sb-phone', !!st.phone);
     figures.tiles.arrange(st.arranging && !st.phone ? placing : null);
     figures.tiles.show(clone(st.build), st.data).then(() => { if (st.toBlock) { const b = root.querySelector('.dw[data-widget-id="' + st.toBlock + '"]'); st.toBlock = null; if (b) { b.scrollIntoView({ block: 'nearest' }); const m = b.querySelector('[data-tile-do="move"]'); if (m) m.focus({ preventScroll: true }); } } }).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });
@@ -1578,7 +1606,8 @@ export function mount(host, build, o) {
       const own = bare.find((b) => b.id === w.id);
       if (own) { own.at = w.layout; continue; }
       const src = st.build.spec.sources.find((s) => s.sql === w.query_sql);
-      if (src && bare.length < BLOCKS_MOST) bare.push({ type: 'kpi', id: 'b' + (n += 1), title: w.title, source: src.id, value: w.visual_config.y_field, sum: true, at: w.layout });
+      if (src && bare.length >= BLOCKS_MOST) say(w.title + ' is left out: a build holds ' + BLOCKS_MOST + ' blocks.', 'warn');
+      else if (src) bare.push({ type: 'kpi', id: 'b' + (n += 1), title: w.title, source: src.id, value: w.visual_config.y_field, sum: true, at: w.layout });
     }
     const order = { cards: 0, grid: 1 }, at = V.placed([...bare].sort((a, b) => (order[a.type] ?? 0.5) - (order[b.type] ?? 0.5)));
     return bare.map((b) => ({ ...b, at: at.get(b.id) }));
@@ -1626,9 +1655,15 @@ export function mount(host, build, o) {
   }
   async function arrange() {
     // What was just typed is saved first, on its own.
-    if (itself() && st.dirty) { await keep(); if (st.problem) return; }
-    if (st.arranging || !global().SiloBoards) return;
+    if (itself() && (st.dirty || st.saving)) { await keep(); if (st.problem) return; }
+    if (!global().SiloBoards) return;
     await global().SiloBoards.parts();
+    if (st.arranging) return;
+    if (st.reading || st.saving) { say('Still ' + (st.reading ? 'reading' : 'saving') + '. Try again.', 'info'); return; }
+    if (!arranged()) {
+      const out = blocksNow().find((b) => CHART[b.type] && b.source && !((st.data || {})[b.source] || {}).rows);
+      if (out) { say((out.title || 'A figure') + ' could not be read. Refresh, then arrange.', 'error'); return; }
+    }
     st.before = clone(blocksNow()); st.away = []; st.moved = st.phone = false; st.panel = null; st.question = null; st.open = null;
     if (!arranged()) st.build.spec.blocks = automatic();
     st.arranging = true; draw(); showFigures();
@@ -1645,7 +1680,7 @@ export function mount(host, build, o) {
     if (moved) { st.dirty = st.touched = true; st.seq++; }
     st.moved = false; draw(); showFigures();
     const a = root.querySelector('[data-build-arrange]'); if (a) a.focus();
-    if (!moved) return;
+    if (!moved) { soon(); return; }
     if (!itself()) { say('Save to keep it', 'info'); return; }
     await keep();
     if (!st.problem) say('Arrangement saved', 'pos');
@@ -1923,6 +1958,7 @@ export function mount(host, build, o) {
   return { root, get build() { return clone(st.build); }, get dirty() { return st.dirty; },
     /** Edited here, or a change to a saved build: not to be lost by leaving. */
     get unsaved() { return mine() && (loose() && (!!st.build.id || st.touched) || !!st.arranging && !!st.moved); },
+    get placing() { return !!st.arranging && !!st.moved; },
     /** Typed and on its way to being saved by itself; `settle` does it now. */
     get saving() { return st.dirty && !loose(); }, settle: keep, asked, save, refresh: run,
     /** One figure as drawn, for a question about something on it. */
@@ -1967,7 +2003,7 @@ export function mount(host, build, o) {
       if (st.asking === turn && st.data === shown && same(now.spec.sources, st.build.spec.sources)) {
         const had = st.data || {}, failed = Object.keys(out.data).filter((k) => out.data[k].error);
         const next = { ...out.data, ...Object.fromEntries(failed.filter((k) => had[k]).map((k) => [k, had[k]])) };
-        if (Object.keys(next).some((k) => !same(next[k], had[k]))) { st.data = next; showFigures(); }
+        if (Object.keys(next).some((k) => !same(next[k], had[k]))) { st.data = next; if (!st.arranging) showFigures(); }
         const old = now.spec.blocks.filter((b) => CHART[b.type] && failed.includes(b.source) && (had[b.source] || {}).rows).map((b) => b.title);
         if (out.gridError && (st.build.rows || []).length) old.push(grid().title || st.build.title);
         if (old.length) say(old.filter(Boolean).join(', ') + ' could not be read just now and may be out of date.', 'warn');

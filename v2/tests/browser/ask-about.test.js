@@ -69,7 +69,7 @@ const MUTATIONS = {
   // A figure of the tracker's rows goes as if it could not be read.
   figureslost: ['/ask-about.mjs', "      if (x.view && ['kpi'", "      if (false && ['kpi'"],
   // The answer has the new figure and the build beside it the old one.
-  oldbeside: ['/silo-builds.mjs', '{ st.data = next; showFigures(); }', '{}'],
+  oldbeside: ['/silo-builds.mjs', '{ st.data = next; if (!st.arranging) showFigures(); }', '{}'],
   oldrowbeside: ['/silo-builds.mjs', '{ st.build.rows = rows; if (figures) figures.tiles.rows(st.build); drawRows(); }', '{}'],
   // A read that failed takes the figures off the page.
   failedshown: ['/silo-builds.mjs', '...Object.fromEntries(failed.filter((k) => had[k]).map((k) => [k, had[k]]))', ''],

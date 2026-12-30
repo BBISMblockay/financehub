@@ -4190,7 +4190,7 @@
   function unsavedBuilds() {
     var held = (S.unsavedBuilds || []).slice();
     [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl && held.indexOf(s) < 0) held.push(s); });
-    held = held.filter(function (s) { return !(s.buildCtl && s.buildCtl.saving); }).filter(function (s) { return s === S.siloBuild || !s.phase ? s.buildCtl && s.buildCtl.dirty : s.buildCtl && s.buildCtl.unsaved; });
+    held = held.filter(function (s) { return !(s.buildCtl && s.buildCtl.saving); }).filter(function (s) { return s === S.siloBuild || !s.phase ? s.buildCtl && (s.buildCtl.dirty || s.buildCtl.placing) : s.buildCtl && s.buildCtl.unsaved; });
     // Of two copies of one build, the one changed last.
     held = held.filter(function (s, i) { var id = buildOf(s).id; return !id || !held.slice(i + 1).some(function (x) { return buildOf(x).id === id; }); });
     held.forEach(function (s) { if (!s.key) s.key = 'answer:' + s.at; });
