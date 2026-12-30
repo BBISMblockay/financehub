@@ -24,6 +24,67 @@ async function sha256Hex(parts) {
     .join('');
 }
 
+/** Written as the variant's title on a no-SKU row, so a page can tell one from
+ *  a product whose real SKU reads the same as its title. */
+export const NO_SKU_LABEL = 'No SKU';
+
+/** The name a variant is filed under: its SKU, or its product's title when the
+ *  merchant never gave it one.
+ *
+ *  The title is not a new convention. A sold line with no SKU is already
+ *  recorded in sales_by_day under its title, so stock and catalog use the same
+ *  name and the two sides meet. Every no-SKU variant of a product shares it, so
+ *  those variants are ONE row and their stock is summed.
+ *
+ *  Unless that title is somebody's SKU (`realSkus`, from skusAmongTitles).
+ *  Sharing it would overwrite that product in products_master and hand its
+ *  sales to this one, and any other name would lose this one's own sales. The
+ *  tables are keyed by SKU and cannot hold both, so it is left out and counted. */
+export function variantKey(variant, product, realSkus = null) {
+  if (variant?.sku) return { sku: variant.sku, standIn: false };
+  const title = (product?.title || '').trim();
+  if (!title || realSkus?.has(title)) return null;
+  return { sku: title, standIn: true };
+}
+
+/** Which titles of this store's no-SKU products are real SKUs anywhere in the
+ *  company. products_master is one row per (company, sku) across every store,
+ *  so this store's own variants cannot answer it. */
+export async function skusAmongTitles(supabase, connection, variants, productById) {
+  const found = new Set();
+  const titles = new Set();
+  const own = new Set(variants.map((v) => v?.sku).filter(Boolean));
+  for (const v of variants) {
+    const key = v && !v.sku ? variantKey(v, productById.get(String(v.product_id))) : null;
+    if (!key) continue;
+    if (own.has(key.sku)) found.add(key.sku);
+    else titles.add(key.sku);
+  }
+  // supabase-js does not escape a double quote inside an in() list.
+  const plain = [...titles].filter((t) => !/["\\]/.test(t));
+  const lookups = [...titles].filter((t) => /["\\]/.test(t)).map((t) => (q) => q.eq('sku', t));
+  for (let i = 0; i < plain.length; i += 50) lookups.push((q) => q.in('sku', plain.slice(i, i + 50)));
+  for (const narrow of lookups) {
+    const { data, error } = await narrow(supabase.from('shopify_product_skus').select('sku')
+      .eq('company_entity_id', connection.company_entity_id));
+    if (error) throw new Error(`could not check no-SKU titles against the company's SKUs: ${error.message}`);
+    for (const row of data ?? []) found.add(row.sku);
+  }
+  return found;
+}
+
+/** Whether this store's no-SKU products are listed and stocked.
+ *
+ *  A store connected before this existed has totals people already rely on, so
+ *  it keeps them until its connection says otherwise (meta.include_no_sku);
+ *  runInventorySnapshot reports what including them would add. */
+export const NO_SKU_INCLUDED_SINCE = '2026-12-29T00:00:00Z';
+export function includesNoSku(connection) {
+  const set = connection?.meta?.include_no_sku;
+  if (typeof set === 'boolean') return set;
+  return Date.parse(connection?.created_at) >= Date.parse(NO_SKU_INCLUDED_SINCE);
+}
+
 export async function hashRow(parts) {
   return sha256Hex(parts);
 }
@@ -1781,25 +1842,36 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
   // keeps each variant's own correct title/type instead of both variants
   // racing to overwrite one SKU-keyed lookup.
   const invItemById = new Map();
+  const withNoSku = includesNoSku(connection);
+  const realSkus = withNoSku ? await skusAmongTitles(supabase, connection, variants, productById) : null;
+  const noSkuTitles = new Set();
+  const noSkuStock = { included: withNoSku, products: 0, units: 0, value: 0 };
 
   for (const v of variants) {
-    if (!v?.sku) continue;
-    const p = productById.get(String(v.product_id)) || {};
+    const p = productById.get(String(v?.product_id)) || {};
+    const key = variantKey(v, p, realSkus);
+    if (!key) continue;
+    // Shopify keeps no count for this one (a gift card, a warranty). Filed
+    // under a title it would only read as a product that is out of stock.
+    if (key.standIn && v.inventory_management === null) continue;
     const imageUrl =
       p.image?.src || (Array.isArray(p.images) && p.images[0]?.src) || null;
     const unitPrice = variantUnitPrice(v);
 
     invItemById.set(String(v.inventory_item_id), {
-      sku: v.sku,
-      product_id: v.product_id != null ? String(v.product_id) : null,
+      sku: key.sku,
+      stand_in: key.standIn,
+      // Demand for a no-SKU product is recorded per title, and attaches to
+      // every stock row carrying it, so two products sharing a title are one row.
+      product_id: !key.standIn && v.product_id != null ? String(v.product_id) : null,
       unit_price: unitPrice,
-      product_title: (p.title || '').trim() || v.sku,
-      variant_title: v.title && v.title !== 'Default Title' ? v.title : null,
+      product_title: (p.title || '').trim() || key.sku,
+      variant_title: key.standIn ? NO_SKU_LABEL : v.title && v.title !== 'Default Title' ? v.title : null,
       product_type:
         p.product_type ||
         p.product_category?.product_taxonomy_node?.full_name ||
         null,
-      variant_barcode: v.barcode || null,
+      variant_barcode: (!key.standIn && v.barcode) || null,
       product_image_url: imageUrl,
     });
   }
@@ -1883,6 +1955,12 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
       const { sku, product_id: productId, unit_price: unitPrice } = invItem;
       const qty = Number(lvl.available ?? 0);
       const lineRetail = Math.round(qty * unitPrice * 100) / 100;
+      if (invItem.stand_in) {
+        noSkuTitles.add(sku);
+        noSkuStock.units += qty;
+        noSkuStock.value += lineRetail;
+        if (!withNoSku) continue;
+      }
 
       // The grain: the physical location when it is mapped, the fallback tag
       // when it is not (see the comment above the map).
@@ -1932,6 +2010,8 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
     locations_unmapped: locationsUnmapped,
     locations_skipped: locationsSkipped,
     inventory_rows_upserted: upserted,
+    no_sku_titles_left_out: realSkus?.size ?? 0,
+    no_sku_stock: { ...noSkuStock, products: noSkuTitles.size, value: Math.round(noSkuStock.value * 100) / 100 },
     snapshot_at: snapshotAt,
   };
 }

@@ -456,7 +456,7 @@
       ${sh.price_amount != null ? `<div class="bil-hero-price">${money(Math.round(Number(sh.price_amount) * 100), sh.price_currency || 'usd')}<small>/ month</small></div>` : ''}
       ${unreadable
         ? `<p class="bil-hero-message bil-hero-message--warn">${esc(SHOPIFY_READ_ERROR[sh.error] || SHOPIFY_READ_ERROR._default)} <span class="bcn-mono">${esc(sh.error || 'unknown')}</span>${sh.detail ? ` <span class="bcn-mono">${esc(sh.detail)}</span>` : ''}</p>`
-        : status === 'ACTIVE' ? '' : '<p class="bil-hero-message bil-hero-message--warn">This workspace has no approved Shopify charge, so SILO is locked until a plan is chosen.</p>'}
+        : status === 'ACTIVE' ? '' : '<p class="bil-hero-message bil-hero-message--warn">No plan is active in Shopify yet.</p>'}
       <div class="bil-current">
         <div class="bil-fact">
           <span class="bil-fact-label">${trialing ? 'Free trial ends' : 'Current period ends'}</span>
