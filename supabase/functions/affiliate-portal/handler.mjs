@@ -83,7 +83,7 @@ function dbError(error) {
   const code = error?.code || '';
   const msg = String(error?.message || '').replace(/^[a-z_]+:\s*/, '');
   if (code === '42501') return reply({ error: msg || 'Not permitted' }, 403);
-  if (code === '40001') return reply({ error: msg, code: 'terms_changed' }, 409);
+  if (code === 'PT409' || code === '40001') return reply({ error: msg, code: 'terms_changed' }, 409);
   if (code === '54000') return reply({ error: msg }, 429);
   if (code === 'P0001' || code === '23505' || code === '23514' || code === '22023') return reply({ error: msg }, 400);
   console.error('[affiliate-portal] database error', code, error?.message);
