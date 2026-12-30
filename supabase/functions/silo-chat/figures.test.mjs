@@ -131,7 +131,7 @@ test('a change said the wrong way round is named from its own two figures', () =
   assert.deepEqual(F.wrongDirections('Margin dropped from 21% in May to 34% in June.'), ['"fell from 21% in May to 34%" is a rise, not a fall']);
   for (const ok of [
     'Units rose from 504 to 537 (+6.5%), so the daily average rose about 10%, from $448.85 to $493.49.', 'fell from 28 to 22, while value went from 5 to 9', 'fell from 28 to 22, and value rose from 5 to 9',
-    'Sales fell from 2024 to 2025', 'fell from 7 to 13 December', 'The rank rose from 5 to 2', 'costs did not fall from 3 to 5', 'fell from 5% to 4,000', 'fell from -$200 to -$900',
+    'Sales fell from 2024 to 2025', 'fell from 7 to 13 December', 'rose from 7 to 13 December', 'rose from 7 to 13 of December', 'rose from 21 to 113.5th', "Sales didn't fall from 52 to 71.", 'Sales didn’t fall from 52 to 71.', 'Sales never fell from 52 to 71.', 'The rank rose from 5 to 2', 'costs did not fall from 3 to 5', 'fell from 5% to 4,000', 'fell from -$200 to -$900',
     'a declining pattern after day one (day-one units ranged from 19 to 341)', 'sales fell; stores open from 9 to 17', 'spend rose even as its return moved from 4.7x to 2.1x', 'fell from 40 to 40',
   ]) assert.deepEqual(F.wrongDirections(ok), [], ok);
 });
