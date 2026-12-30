@@ -1,0 +1,152 @@
+// A build's filters, brief, action buttons, money setting and the checks before
+// a payment. Pure, and shared by the answer that makes them, the run that
+// writes a brief and the canvas that draws them (v2/silo-build-brief.mjs is a
+// VERBATIM copy, pinned by scripts/tests/silo-build-brief.test.mjs).
+import { cleanView, rowsIn, dayOf } from './silo-build-views.mjs';
+
+const text = (v, n) => typeof v === 'string' ? Array.from(v.replace(/\s+/g, ' ').trim()).slice(0, n).join('') : '';
+const blank = (v) => v === undefined || v === null || (typeof v === 'string' && !v.trim());
+const said = (v) => String(v).trim().toLowerCase();
+const named = (cols, n) => { const t = text(n, 40); return t ? (cols || []).find((c) => c.name === t) || (cols || []).find((c) => c.from === t) : null; };
+
+/* ---------------------------------------------------------------- filters */
+export const FILTERS_MAX = 4;
+export const PICKS_MAX = 20;
+/** What a date column can be narrowed to. */
+export const WHEN = [['past', 'Past due'], ['7', 'Next 7 days'], ['30', 'Next 30 days'], ['none', 'No date']];
+/** The columns a filter bar offers: { columns } or { why }. */
+export function cleanFilters(raw, columns) {
+  const list = (Array.isArray(raw?.columns) ? raw.columns : []).slice(0, FILTERS_MAX);
+  const out = [];
+  for (const n of list) {
+    const c = named(columns, n);
+    if (!c) return { why: `the grid has no column "${text(n, 40)}"` };
+    if (!['choice', 'checkbox', 'date', 'text'].includes(c.type)) return { why: `"${c.name}" is ${c.type}: filter by a choice, checkbox, date or short text column` };
+    if (!out.includes(c.name)) out.push(c.name);
+  }
+  return out.length ? { columns: out } : { why: 'filters needs 1 to 4 columns' };
+}
+/** What one filter offers now: [value, label, how many rows]. */
+export function choicesOf(name, rows, columns, o = {}) {
+  const c = (columns || []).find((x) => x.name === name); if (!c) return [];
+  const count = (v) => narrowed(rows, columns, { [name]: v }, o).length;
+  if (c.type === 'date') return WHEN.map(([v, l]) => [v, l, count(v)]);
+  if (c.type === 'checkbox') return [['yes', 'Yes', count('yes')], ['no', 'No', count('no')]];
+  const held = new Map((c.options || []).map((x) => [said(x), x]));
+  for (const r of rows || []) if (!blank(r[name]) && !held.has(said(r[name]))) held.set(said(r[name]), String(r[name]).trim());
+  const all = [...held.values()].map((v) => [v, v, count(v)]);
+  if ((rows || []).some((r) => blank(r[name]))) all.push(['', 'Not set', count('')]);
+  // The most held first, where the column has no order of its own.
+  return (c.type === 'choice' ? all : all.sort((a, b) => b[2] - a[2])).slice(0, PICKS_MAX);
+}
+/** The rows left by what is picked: { column: value }. A column that is gone
+ *  narrows nothing. A settled row is never past due. */
+export function narrowed(rows, columns, picks, { over = () => false, today = undefined } = {}) {
+  const on = Object.entries(picks || {}).map(([n, v]) => [(columns || []).find((c) => c.name === n), v]).filter(([c, v]) => c && v !== undefined && v !== null);
+  if (!on.length) return rows || [];
+  const opts = today ? { today } : {};
+  return (rows || []).filter((r) => on.every(([c, v]) => {
+    const cell = r[c.name];
+    if (c.type === 'date') {
+      if (v === 'none') return !dayOf(cell);
+      if (v === 'past' && over(r)) return false;
+      return rowsIn([r], { where: [{ column: c.name, due: v === 'past' ? 'past' : Number(v) }] }, columns, opts).rows.length === 1;
+    }
+    if (c.type === 'checkbox') return (cell === true || said(cell) === 'true') === (v === 'yes');
+    return v === '' ? blank(cell) : !blank(cell) && said(cell) === said(v);
+  }));
+}
+
+/* ------------------------------------------------------------------ brief */
+export const LINES_MAX = 8;
+export const LINE_ROWS_MAX = 12;
+export const LINE_CHARS = 240;
+/** A brief as stored: { view, lines?, of? } or { why }. */
+export function cleanBrief(raw, columns) {
+  const v = cleanView({ view: raw?.view && typeof raw.view === 'object' ? raw.view : {} }, columns, 'cards');
+  if (!v.view) return v;
+  const lines = briefLines(raw?.lines, null), of = text(raw?.of, 40);
+  return { view: v.view, ...(lines.length && of ? { lines, of } : {}) };
+}
+/** Lines that stand on rows. With `keys`, a row it was not given is no ground,
+ *  and a line left with none is not kept. */
+export function briefLines(raw, keys) {
+  const out = [];
+  for (const l of Array.isArray(raw) ? raw : []) {
+    const t = text(l?.t, LINE_CHARS), rows = [...new Set((Array.isArray(l?.rows) ? l.rows : []).filter((k) => ['string', 'number'].includes(typeof k)).map(String))].filter((k) => !keys || keys.has(k)).slice(0, LINE_ROWS_MAX);
+    if (t && rows.length) out.push({ t, rows });
+    if (out.length >= LINES_MAX) break;
+  }
+  return out;
+}
+/** The rows a brief is about, in the order they are held. */
+export const briefRows = (block, rows, columns, o) => rowsIn(rows, block.view || {}, columns, o).rows;
+/** A mark of what a brief was written from: which rows, and what their cells
+ *  say. SILO's own notes on a row, its ticks and the order are not part of it. */
+export function briefMark(rows, columns) {
+  const names = (columns || []).map((c) => c.name).sort();
+  const all = (rows || []).map((r) => JSON.stringify([String(r._key), ...names.map((n) => [n, blank(r[n]) ? '' : String(r[n]).trim()])])).sort().join('\n');
+  // Two of FNV-1a, so an unlucky change is not taken for none.
+  let a = 0x811c9dc5, b = 0x9dc5811c;
+  for (let i = 0; i < all.length; i += 1) { const c = all.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193) >>> 0; b = Math.imul(b ^ (c + i % 251), 0x01000193) >>> 0; }
+  return `${(rows || []).length}-${a.toString(36)}${b.toString(36)}`;
+}
+/** 'none' nothing to say, 'due' to be written, 'old' its rows changed, 'now'. */
+export function briefState(block, rows, columns, o) {
+  const mine = briefRows(block, rows, columns, o);
+  if (!mine.length) return 'none';
+  if (!block.of || !(block.lines || []).length) return 'due';
+  return block.of === briefMark(mine, columns) ? 'now' : 'old';
+}
+
+/* ---------------------------------------------------------------- actions */
+export const ACTIONS_MAX = 4;
+// Work that pays, files a bill or leaves SILO, which the catalog does not all
+// mark as money.
+const MONEY_TOO = new Set(['file_invoice_as_payment_request', 'set_payment_request_state', 'call_connected_tool']);
+/** Whether a build set to "no money actions" refuses this one. What the
+ *  catalog says nothing about is refused too. entry = { money } or undefined. */
+export const moneyAction = (skill, entry) => MONEY_TOO.has(skill) || !entry || entry.money !== false;
+export const noMoney = (spec) => spec?.money === 'off';
+/** The buttons a build shows: [{ skill, label }]. */
+export function cleanActions(raw, skills) {
+  const out = [];
+  for (const a of Array.isArray(raw) ? raw : []) {
+    const skill = text(a?.skill, 80);
+    if (!/^[a-z][a-z0-9_]*$/.test(skill) || (skills && !skills.has(skill)) || out.some((x) => x.skill === skill)) continue;
+    out.push({ skill, label: text(a.label, 40) || skill.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) });
+    if (out.length >= ACTIONS_MAX) break;
+  }
+  return out;
+}
+
+/* ------------------------------------------------------ before it is paid */
+export const CHECKS = [['bill', 'Matches a bill in SILO'], ['sender', 'Sender matches the vendor on file'], ['number', 'Confirmed using a number already on file']];
+/** Which rows are about a payment: { column, is, changed? }, or null. */
+export function cleanPay(raw, columns) {
+  const c = named(columns, raw?.column), is = [...new Set((Array.isArray(raw?.is) ? raw.is : []).filter((x) => ['string', 'boolean'].includes(typeof x)).map((x) => String(x).trim().slice(0, 120)).filter(Boolean))].slice(0, 20);
+  if (!c || !is.length) return null;
+  const changed = named(columns, raw.changed);
+  return { column: c.name, is, ...(changed && changed.type === 'checkbox' ? { changed: changed.name } : {}) };
+}
+const ticked = (v) => v === true || said(v ?? '') === 'true';
+/** null where a row is not about a payment; else what is ticked. `verified`
+ *  only with all three, each ticked by somebody, on the details as they are. */
+export function checksOf(row, pay) {
+  if (!pay) return null;
+  const changed = !!pay.changed && ticked(row[pay.changed]);
+  if (!changed && (blank(row[pay.column]) || !pay.is.some((x) => said(x) === said(row[pay.column])))) return null;
+  const held = row._checks && typeof row._checks === 'object' && !Array.isArray(row._checks) ? row._checks : {};
+  const done = Object.fromEntries(CHECKS.map(([k]) => { const t = held[k]; return [k, !!(t && typeof t === 'object' && t.by && t.at && !!t.changed === changed)]; }));
+  return { changed, done, verified: CHECKS.every(([k]) => done[k]) };
+}
+/** The row with one check ticked or not. It writes that, and nothing else. */
+export function ticking(row, pay, key, on, by, at) {
+  const now = checksOf(row, pay);
+  if (!now || !CHECKS.some(([k]) => k === key)) return row;
+  const held = Object.fromEntries(CHECKS.flatMap(([k]) => (now.done[k] ? [[k, row._checks[k]]] : [])));
+  delete held[key];
+  if (on && by && at) held[key] = { by: String(by), at: String(at), ...(now.changed ? { changed: true } : {}) };
+  const out = { ...row }; delete out._checks;
+  return Object.keys(held).length ? { ...out, _checks: held } : out;
+}
