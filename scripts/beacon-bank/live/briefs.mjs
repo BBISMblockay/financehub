@@ -26,7 +26,8 @@ export async function seed({ admin, company, userId }) {
   await must(admin.from('silo_builds').insert([build(), moneyBuild()].map((b) => ({ ...b, company_entity_id: company, created_by: userId, shared: false }))), 'seed the trackers');
 }
 /** The one record the page itself writes here: this person's own private task. */
-export const may = (what, body, { users }) => what === 'insert launch_tasks' && body?.is_private === true && body.created_by === users[0] && body.assigned_to_user_id === users[0] && /^WEEK /.test(body.task_title || '');
+export const may = (what, body, { users, company }) => what === 'insert launch_tasks' && body?.is_private === true && body.created_by === users[0] && body.assigned_to_user_id === users[0] && /^WEEK /.test(body.task_title || '')
+  && !('id' in body) && !body.launch_id && body.company_entity_id === company;
 
 /** What a sentence gets wrong: it names no row that is there, or an amount none of its rows holds. */
 export function wrongIn(lines, rows) {
@@ -37,6 +38,9 @@ export function wrongIn(lines, rows) {
     return (l.t.match(/\$[\d,]+(?:\.\d+)?/g) || []).filter((m) => ![...held, sum, all].some((v) => Math.abs(v - cents(m)) < (/\./.test(m) ? 1 : 100))).map((m) => `${m} is not in its rows: ${l.t}`);
   });
 }
+
+/** The same rows, whatever order their fields come back in. */
+export const sameRows = (a, b) => { const t = (l) => JSON.stringify(l.map((r) => Object.keys(r).sort().map((k) => [k, r[k]])).sort((x, y) => (JSON.stringify(x) < JSON.stringify(y) ? -1 : 1))); return t(a) === t(b); };
 
 export async function play({ page, visit, admin, company, userId, view, check, shot, other, asks, receipt }) {
   const read = async (title) => { const l = await must(admin.from('silo_builds').select('id, title, version, spec, rows').eq('company_entity_id', company).eq('created_by', userId).eq('title', title), 'read the tracker'); return l[0]; };
@@ -57,13 +61,13 @@ export async function play({ page, visit, admin, company, userId, view, check, s
     check('money actions are off in it', b.spec.money === 'off', b.spec.money);
     check('it filters by Kind and Due', ['Kind', 'Due'].every((c) => block(b, 'filters').columns.includes(c)), block(b, 'filters'));
     check('the button makes a task', block(b, 'actions').items.some((a) => a.skill === 'create_silo_task'), block(b, 'actions').items);
-    check('no row changed and the payment checks stay', b.rows.length === 10 && JSON.stringify(block(b, 'grid').pay) === JSON.stringify(block(first, 'grid').pay), block(b, 'grid').pay);
+    check('no row changed and the payment checks stay', sameRows(b.rows, first.rows) && JSON.stringify(block(b, 'grid').pay) === JSON.stringify(block(first, 'grid').pay), block(b, 'grid').pay);
 
     if (await page.locator('[data-brief-write]').count()) await page.locator('[data-brief-write]').first().click();
     const wrote = await page.waitForFunction(() => document.querySelectorAll('.sb-brief-line').length > 0, null, { timeout: 120_000 }).then(() => true, () => false);
     check('the brief is written', wrote); await shot('brief'); if (!wrote) return;
     const w = await until(TITLE, (x) => (block(x, 'brief').lines || []).length > 0), lines = block(w, 'brief').lines;
-    check('every sentence names rows that are there, and amounts they hold', !wrongIn(lines, w.rows).length, { wrong: wrongIn(lines, w.rows), lines });
+    check('every sentence names rows that are there, and dollar amounts they hold', !wrongIn(lines, w.rows).length, { wrong: wrongIn(lines, w.rows), lines });
     check('it is about open rows only', lines.every((l) => l.rows.every((k) => openRows.includes(k))), lines.map((l) => l.rows));
     const one = page.locator('[data-brief-row]').first(), key = await one.getAttribute('data-brief-row'); await one.click();
     check('a sentence opens its row', await page.waitForSelector(`[data-row-side="${key}"]`, { timeout: 10_000 }).then(() => true, () => false)); await shot('its-row');
@@ -71,7 +75,7 @@ export async function play({ page, visit, admin, company, userId, view, check, s
     const bills = emails().filter((e) => e.amount !== null).map((e) => e.k).sort();
     await page.selectOption('[data-filter="Kind"]', '=Bill'); await page.waitForTimeout(800);
     check('the filter leaves the bills', JSON.stringify(await keys()) === JSON.stringify(bills), await keys());
-    check('in the cards and the brief too', await page.evaluate((l) => [...document.querySelectorAll('[data-card-row], [data-brief-row]')].every((x) => l.includes(x.dataset.cardRow || x.dataset.briefRow)), bills)); await shot('filtered');
+    check('in the cards and the brief too', await page.evaluate((l) => ['cardRow', 'briefRow'].every((k) => { const on = [...document.querySelectorAll(k === 'cardRow' ? '[data-card-row]' : '[data-brief-row]')]; return on.length > 0 && on.every((x) => l.includes(x.dataset[k])); }), bills)); await shot('filtered');
     await page.locator('[data-filter-clear]').first().click(); await page.waitForTimeout(500);
 
     // three checks on a bill: ticked, kept, and gone with the amount
@@ -83,7 +87,7 @@ export async function play({ page, visit, admin, company, userId, view, check, s
     check('all three are kept, each with who', ['bill', 'sender', 'number'].every((k) => t3[k] && t3[k].by === userId)); await shot('verified');
     const amount = page.locator('[data-build-grid] tr[data-row="m3"] [aria-label="Amount"]').first(); await amount.fill('99000'); await amount.press('Tab');
     const moved = await until(TITLE, (x) => !x.rows.find((r) => r._key === 'm3')._checks);
-    check('another amount clears them', !moved.rows.find((r) => r._key === 'm3')._checks && await page.$$eval('[data-check]', (l) => l.every((x) => !x.checked)));
+    check('another amount clears them', !moved.rows.find((r) => r._key === 'm3')._checks && await page.$$eval('[data-check]', (l) => l.length === 3 && l.every((x) => !x.checked)));
     check('and the brief says its rows changed', await page.locator('[data-brief-old]').count() > 0); await shot('changed');
 
     // a task from the button, and the way back

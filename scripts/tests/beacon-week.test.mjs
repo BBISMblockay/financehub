@@ -73,6 +73,8 @@ const MUTATIONS = {
   livekeptonly: ['right && there[i][1]', 'right', 'live/ask-about.mjs'],
   livegives: ['users.includes(body?.p_to) && ', '', 'live/findings.mjs'],
   livetaskany: ['body?.is_private === true && ', '', 'live/briefs.mjs'],
+  livetaskid: ["!('id' in body) && ", '', 'live/briefs.mjs'],
+  liveupsert: [" || /resolution=/.test(prefer)", '', 'live.mjs'],
   livewords: ['if (!mine.length || mine.length !== l.rows.length) return', 'if (false) return', 'live/briefs.mjs'],
   liveanybill: [' && ours.includes(body.p_key)', '', 'live/findings.mjs'],
   liveplaces: ['Object.values(a).every(Boolean) && flat(a) === flat(b)', 'true', 'live/arrange.mjs'],
@@ -450,6 +452,8 @@ test('a play\'s own calls stay between the two test users and on the test\'s own
   for (const b of [{ ...send, p_to: 'someone' }, { ...send, p_key: 'b2' }, { ...send, p_type: 'po' }]) assert.equal(await at(F, 'POST', 'silo_handoff_send', b), false, JSON.stringify(b));
   for (const r of ['silo_handoff_change', 'beacon_assign_bill', 'beacon_approve_payment_request']) assert.equal(await at(F, 'POST', r, send), false, r);
   assert.equal(await at({}, 'POST', 'silo_handoff_send', send), false, 'a play that names no calls has none');
+  const upsert = (prefer) => V.mayAlso(F, db, 'co', ['u1', 'u2'], 'POST', 'https://x.supabase.co/rest/v1/rpc/silo_handoff_send', JSON.stringify(send), prefer);
+  assert.equal(await upsert('return=representation'), true); assert.equal(await upsert('resolution=merge-duplicates'), false, 'a row already there is not a new one');
   await assert.rejects(V.mayAlso(F, db, 'co', ['u1', 'u2'], 'POST', 'https://x.supabase.co/rest/v1/rpc/silo_handoff_send', '{'));
 });
 
@@ -493,10 +497,11 @@ test('live briefs: a sentence is held against its rows, and the page may add thi
   assert.deepEqual([w('Invoice 2041 for $640.15 is due.', 'm3'), w('Harbor wants $12,400.50.', 'm1', 'm2'), w('They want $13,040 in all.', 'm1', 'm2', 'm3')], [0, 0, 0]);
   assert.deepEqual([w('Invoice 2041 for $64.', 'm3'), w('All is well.', 'gone'), w('All is well.')], [1, 1, 1]);
   assert.deepEqual(L.moneyBuild().spec.blocks.slice(0, 2).map((x) => x.items.length), [4, 1], 'a block holds four'); assert.ok(b.spec.blocks.at(-1).pay && rows.every((r) => r['Bank changed'] === false));
-  const mine = { is_private: true, created_by: 'me', assigned_to_user_id: 'me', task_title: 'WEEK x' }, self = { users: ['me', 'you'], ours: [] };
+  const mine = { is_private: true, created_by: 'me', assigned_to_user_id: 'me', task_title: 'WEEK x', company_entity_id: 'co' }, self = { users: ['me', 'you'], company: 'co', ours: [] };
   assert.equal(L.may('insert launch_tasks', mine, self), true);
-  for (const [k, v] of [['is_private', false], ['created_by', 'you'], ['assigned_to_user_id', 'you'], ['task_title', 'x']]) assert.equal(L.may('insert launch_tasks', { ...mine, [k]: v }, self), false, k);
+  for (const [k, v] of [['is_private', false], ['created_by', 'you'], ['assigned_to_user_id', 'you'], ['task_title', 'x'], ['id', 't'], ['launch_id', 'l'], ['company_entity_id', 'other']]) assert.equal(L.may('insert launch_tasks', { ...mine, [k]: v }, self), false, k);
   for (const what of ['insert payment_requests', 'beacon_approve_payment_request', 'launch_tasks']) assert.equal(L.may(what, mine, self), false, what);
+  assert.equal(L.sameRows([{ a: 1, b: 2 }, { a: 3 }], [{ a: 3 }, { b: 2, a: 1 }]), true); assert.equal(L.sameRows([{ a: 1 }], [{ a: '' }]), false); assert.equal(L.sameRows([{ a: 1 }], []), false);
   const at = 'https://x.co/functions/v1/silo-action-run'; assert.equal(live.mayCallLive(at, { mode: 'brief' }), true); assert.equal(live.mayCallLive(at, { mode: 'brief', action_id: 'a' }), false);
 });
 
