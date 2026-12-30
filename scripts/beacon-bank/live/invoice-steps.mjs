@@ -11,6 +11,8 @@ export const who = 'finance';
 export const makes = ['silo_builds', 'payment_requests'];
 export const raises = true;
 
+// The page's own reads, which the runner does not let through either.
+const READS = ['billing_entitlement', 'silo_my_items', 'silo_findings_state', 'silo_today_desk'];
 const TITLE = 'WEEK vendor invoices';
 const day = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
 export const INVOICE = { desktop: { number: 'WEEK-831', vendor: 'WEEK Harbor Mill', amount: 640.15, due: day(12) }, phone: { number: 'WEEK-832', vendor: 'WEEK Quiet Dye House', amount: 1875.6, due: day(15) } };
@@ -110,7 +112,7 @@ export async function play({ page, visit, admin, company, userId, view, check, s
     const claims = await must(admin.from('payment_request_forward_claims').select('payment_request_id').eq('payment_request_id', one.id), 'read what was sent');
     const [end] = await bills();
     check('nothing went to bill pay, and it is not paid', !claims.length && !end.melio_forwarded_at && end.workflow_status === 'approved' && !end.completed, { claims, end });
-    check('the page tried to send nothing but the confirmation, which was stopped', JSON.stringify(refused) === '["/functions/v1/payment-request-submitted-notify"]', refused);
+    check('the page tried to send nothing but the confirmation, which was stopped', JSON.stringify(refused.filter((r) => !READS.includes(r.split('/').pop()))) === '["/functions/v1/payment-request-submitted-notify"]', refused);
     check('nothing was asked of a model', asks.length === 0, asks.length);
     await close();
   } finally {
