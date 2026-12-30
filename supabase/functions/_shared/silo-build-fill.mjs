@@ -129,7 +129,7 @@ const OTHER = [
 ];
 const NOT = /\b(?:not|never|cannot|nobody|no one|unable|without)\b|n't\b/;
 const PASSED_ON = /forwarded message|^\s*>|^\W*(?:from|de|von|da|van)\W*:.*\n(?:.*\n){0,4}?\W*(?:sent|date|enviado|fecha|gesendet|datum|envoyé|data)\W*:/im;
-const REPLIED = /^\s*(?:re|fwd?|aw|wg|sv|rv|tr)\s*:/i;
+const REPLIED = /(?:^|[\]:)])\s*(?:re|fwd?|aw|wg|sv|rv|tr)\s*:/i;
 function countedDay(words, base, row, whole, dated) {
   const w = flat(words), all = flat(row), counts = [...w.matchAll(COUNT)];
   if (counts.length !== 1) return undefined;
@@ -137,15 +137,15 @@ function countedDay(words, base, row, whole, dated) {
   if (again && again !== n) return undefined;
   // Net terms run from the invoice, and so may any payment: not where the row
   // gives such a day, in its words or in another column.
-  const every = flat(whole), pays = net || /\b(?:pay\w*|paid|invoice|bill|balance|terms|due)\b/.test(all);
-  if (pays && (dated || /\b(?:invoice|ship|shipping|issue|bill|billing) ?date\b|\b(?:dated|invoiced|issued)\b/.test(every))) return undefined;
-  if (net && /\bdate\b|\b(?:shipped|delivered)\b|\d[\/.-]\d{1,2}[\/.-]\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d|\d (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/.test(every)) return undefined;
+  const every = flat(whole), written = /\bdate\b|\b(?:shipped|delivered)\b|\d[\/.-]\d{1,2}[\/.-]\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d|\d (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/.test(every);
+  const invoiced = dated || /\b(?:invoice|ship|shipping|issue|bill|billing) ?date\b|\b(?:dated|invoiced|issued)\b/.test(every) || (written && (net || /\b(?:invoice|bill|statement)s?\b/.test(every)));
   let found = 0;
   for (let i = all.indexOf(w); i >= 0; i = all.indexOf(w, i + 1)) {
     const at = i + counts[0].index, before = all.slice(0, at), after = all.slice(at + said.length);
     if (/[\p{L}\p{N}]$/u.test(all.slice(0, i)) && /^[\p{L}\p{N}]/u.test(w)) { if (/\d$/.test(before)) continue; return undefined; }
     const start = before.split(/[.!?;](?= )|¶/).pop().trimStart(), rest = after.split(/[.!?;](?= |$)|¶/)[0], own = FROM_THIS.test(after);
     const around = [start, rest.replace(FROM_THIS, '').replace(/\bafter (?:that|which|this)\b/g, '')];
+    if (invoiced && (net || /\b(?:pay(?:ment|able|ing)?|paid|invoices?|bills?|balance|terms|due)\b(?! method)/.test(around.join(' ')))) return undefined;
     const joined = /(?:\d|[\/⁄–—−~-]|\b(?:to|or|and|half)) ?$/.test(before);
     const led = net ? !joined && !/^ ?[\/⁄,–—−~-] ?\d/.test(after) : LEAD.test(before) || (own && !joined);
     if (!led || !TAIL.test(after) || around.some((t) => OTHER.some((o) => o.test(t))) || (NOT.test(start) && !/\b(?:if|unless)\b/.test(start))) return undefined;
