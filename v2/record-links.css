@@ -17,3 +17,18 @@
 .sb-table th.rl-col { vertical-align: middle; }
 @media (max-width: 900px) { .rl-col { display: none; } }
 @media (max-width: 760px) { .rl .bcn-btn { min-height: 40px; } }
+.rl-stand { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.rl-stand > .bcn-btn { justify-self: start; }
+.rl-stand > div:empty { display: none; }
+.rl-steps { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; list-style: none; font: 500 12px/1.4 var(--bcn-mono); color: var(--bcn-ink-3); }
+.rl-steps li::before { content: '○ '; }
+.rl-steps li.is-done { color: var(--bcn-ink); }
+.rl-steps li.is-done::before { content: '✓ '; color: var(--bcn-pos); }
+.rl-receipt { padding: 12px; border: 1px dashed var(--bcn-border); border-radius: var(--bcn-radius); }
+.rl-receipt header { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.rl-receipt dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 10px 0 0; font-size: 13px; }
+.rl-receipt dt { color: var(--bcn-ink-3); }
+.rl-receipt dd { margin: 0; overflow-wrap: anywhere; font-family: var(--bcn-mono); }
+.rl-add .beacon-payment-workspace > :is(h2, p) { display: none; }
+.rl-add .beacon-payment-workspace .pr2-layout { grid-template-columns: minmax(0, 1fr); }
+.rl-add .pr2-fields { grid-template-columns: minmax(0, 1fr); }
