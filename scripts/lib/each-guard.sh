@@ -27,6 +27,11 @@ if [ "${1:-}" = "--one" ]; then
     # First, and whatever else the log says: a suite that catches its own errors
     # reports a dead browser as a failed assertion.
     grep -qE 'browserType\.|browser\.new(Context|Page)|(page, context or browser|[Tt]arget|[Bb]rowser) (has been )?closed|(Page|Target) crashed|page\.[a-zA-Z]+: net::ERR_|EADDRINUSE|EMFILE|EAGAIN' "$log" && return 0
+    # An error the suite itself threw is its own verdict: the frame under it is
+    # the suite's file, and it is not a Playwright call that gave up.
+    awk '/^ *Error: / { said = !/Error: [a-zA-Z]+\.[a-zA-Z$]+: /; next }
+         said && /^ +at / { if (/v2\/tests\/browser\/[a-z0-9-]+\.test\.js:[0-9]+/) { found = 1; exit } said = 0 }
+         END { exit !found }' "$log" && return 1
     ! grep -qE ': stopped at the first failure$|AssertionError|(waitFor|click|fill|locator)[A-Za-z.()]*: Timeout [0-9]+ ?ms exceeded|page\.(\$?eval|evaluate)[A-Za-z]*: ' "$log"
   }
   for attempt in 1 2; do

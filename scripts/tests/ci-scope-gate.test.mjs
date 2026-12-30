@@ -720,6 +720,10 @@ test('each-guard fails for an untested, stale, hung or unknown mutation, and for
   assert.match(good.stdout, /All 3 guards hold/);
   const page = run(`: v2/tests/browser/x; ${base} a) printf '  FAIL the chip has been closed\\n\\n  x: stopped at the first failure\\n'; exit 1;; *) echo "page.waitForFunction: Timeout 8000ms exceeded."; exit 1;; esac`);
   assert.equal(page.status, 0, `an assertion, or a page that never got there, is a catch\n${page.stdout}`);
+  const threw = (error, frame) => `: v2/tests/browser/x; ${base} b) printf '\\n  x: 9/9 passed\\n${error}\\n    at ${frame}\\n'; exit 1;; *) echo "  x: stopped at the first failure"; exit 1;; esac`;
+  const own = '/w/v2/tests/browser/x.test.js:43:36';
+  const thrown = run(threw('Error: the failure was not said: Closed. | []', own));
+  assert.equal(thrown.status, 0, `an error the suite threw itself is a catch\n${thrown.stdout}`);
   for (const [why, body, says] of [
     ['untested', `${base} b) exit 0;; *) exit 1;; esac`, /mutation b did not fail/],
     ['stale', `${base} b) exit 3;; *) exit 1;; esac`, /mutation b is stale/],
@@ -741,6 +745,9 @@ test('each-guard fails for an untested, stale, hung or unknown mutation, and for
       .map((said) => [`a browser suite that reports: ${said}`,
         `: v2/tests/browser/x; ${base} b) printf '  FAIL opens\\n  ${said}\\n\\n  x: stopped at the first failure\\n'; exit 1;; *) echo "  x: stopped at the first failure"; exit 1;; esac`,
         /mutation b ended without a failed assertion/]),
+    ['a Playwright call that gave up', threw('Error: page.route: something odd', own), /mutation b ended without a failed assertion/],
+    ['an error from the harness', threw('Error: missing vendor.js', `load (/w/v2/tests/lib/harness.js:73:39)\\n    at ${own}`), /mutation b ended without a failed assertion/],
+    ['a dead browser under a suite error', threw('Error: no CSV: page.evaluate: Target page, context or browser has been closed', own), /mutation b ended without a failed assertion/],
     ['hung', `${base} b) exit 4;; *) exit 1;; esac`, /mutation b hung twice/],
     ['red without any mutation', 'exit 1', /unmutated suite fails/],
   ]) {
