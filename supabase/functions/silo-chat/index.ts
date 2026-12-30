@@ -198,7 +198,7 @@ import {
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
 import { readOnlyClient, readOnlyFetch } from './rehearsal-lib.mjs';
 import { requestSavings, bankAllowed, cacheTranscript, briefConnectionsSection, describeConnectedTools, DESCRIBE_CONNECTED_TOOL, namesOnlyIndex } from './savings-lib.mjs';
-import { redoNote, unconfirmedNote, unmatchedFigures, wrongWeekdays } from './figures-lib.mjs';
+import { redoNote, unconfirmedNote, unmatchedFigures, wrongDirections, wrongWeekdays } from './figures-lib.mjs';
 import { DEFAULT_QUICK_MODEL, HAND_OVER_LATEST_MS, QUICK_RULE, QUICK_READS, handOverReason, mergeCredit, withoutThinking, quickModelOn, quickTools, startsQuick, withoutTakeBack } from './quick-model-lib.mjs';
 import { DEFAULT_CHAT_MODEL, modelRequestControls, resolveEffort, steerForcedTool, bankChatModel } from './model-request-lib.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
@@ -2381,7 +2381,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         texts: [...history.map((m) => String(m?.content || '')), JSON.stringify(systemPrompt),
           ...messages.filter((m: { role: string }) => m.role === 'user' && !cutOffTurns.has(m)).map((m: { content: unknown }) => JSON.stringify(m.content))],
       }),
-      days: wrongWeekdays(answer, new Date().getUTCFullYear()),
+      days: [...wrongWeekdays(answer, new Date().getUTCFullYear()), ...wrongDirections(answer)],
     });
     let requestModel = actionMode ? ACTION_MODEL : onQuick ? QUICK_MODEL : fullModel;
     const schemaSlice = buildSchemaSection(about ? `${question} ${aboutWords(about)}` : question, (catalogRows ?? []) as CatalogRow[], { include: indexInclude });
