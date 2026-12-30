@@ -149,7 +149,7 @@ test('a connection test is not evidence of an import', () => {
   const probe = page.slice(page.indexOf('async function loadEnrolmentEvidence'));
   assert.match(probe.slice(0, 1200), /SiloEnrolment\.everImported\(db, \{ connectionId: row\.id/);
   // The database asks it too, when a store is connected.
-  const sql = fs.readFileSync(new URL('../../supabase/migrations/20261229230000_shopify_connect_starts_import.sql', import.meta.url), 'utf8');
+  const sql = fs.readFileSync(new URL('../../supabase/migrations/20261230090000_shopify_reconnect_registers_webhooks.sql', import.meta.url), 'utf8');
   assert.ok(sql.includes(`s.job_type = '${type}' and s.status = '${status}'`),
     'shopify_start_first_import() must count the same evidence');
 });

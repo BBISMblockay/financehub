@@ -136,10 +136,6 @@ export function needsRegistration(connection, {
   const meta = connection.meta && typeof connection.meta === 'object' ? connection.meta : {};
   const stamp = Date.parse(registeredAt || meta.order_webhooks?.registered_at || '');
   if (!Number.isFinite(stamp)) return true;
-  // Uninstalling drops the store's subscriptions, so a stamp from before the
-  // last reconnect says nothing about the subscriptions there are now.
-  const reopened = Date.parse(connection.reopened_at || '');
-  if (Number.isFinite(reopened) && reopened >= stamp) return true;
   return now - stamp > ttlMs;
 }
 
@@ -272,9 +268,8 @@ export function affectedDays(topic, payload) {
  *
  * Called from the nightly sync (scripts/shopify-sync.mjs), which is what makes
  * it self-healing: Shopify drops a store's subscriptions when the app is
- * uninstalled. Registration is re-checked after every reconnect
- * (shopify_connections.reopened_at), once a week (REGISTRATION_TTL_MS) in case
- * SILO was never told, and after any failure, because the stamp is
+ * reinstalled, and nothing tells SILO that it did. Registration is re-checked
+ * once a week (REGISTRATION_TTL_MS) and after any failure, because the stamp is
  * only written when every topic came back subscribed. A newly connected store
  * does not wait for the next night: the first sync runs immediately
  * (integration-bootstrap) and goes through this same path.

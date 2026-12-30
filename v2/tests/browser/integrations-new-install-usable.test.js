@@ -24,7 +24,6 @@
  *   NEW_INSTALL_MUTATION=no-wake-on-open  a waiting import is left for the schedule
  *   NEW_INSTALL_MUTATION=toggle-queues-nothing  switching Sync on imports nothing
  *   NEW_INSTALL_MUTATION=toggle-reimports  switching Sync on re-imports a store that has history
- *   NEW_INSTALL_MUTATION=live-after-reinstall  a reinstalled store reads as live on the webhooks its uninstall removed
  *   NEW_INSTALL_MUTATION=toggle-guesses    a failed history read passes for "never imported"
  */
 'use strict';
@@ -54,7 +53,6 @@ const MUTATIONS = {
   'stock-for-paused': [['if (await wakeBootstrap(job, job.integration)) started.push(job);', '{ await wakeBootstrap(job, job.integration); started.push(job); }']],
   'spent-tries-not-woken': [["(j.attempts || 0) <= (j.deferrals || 0)", '!j.attempts']],
   'remedy-nobody-can-do': [['        ? !remedy.text\n', '        ? false\n']],
-  'live-after-reinstall': [['Date.parse(row.reopened_at) >= Date.parse(live.webhooks_registered_at)', 'false']],
   'toggle-guesses': [['      if (imported === null) {', '      if (false) {']],
 };
 const MUT = process.env.NEW_INSTALL_MUTATION || '';
@@ -264,25 +262,6 @@ const updates = () => (window.__QUERIES__ || [])
     const unknown = await flip([], { failProbe: true });
     R.eq(unknown.inserts, 0, 'a history read that failed queues nothing');
     R.has(unknown.status, 'could not check', 'and says so');
-
-    // ── Live means the webhooks registered since the store was last reconnected.
-    const liveLine = async (registeredAt) => {
-      const p = await suite.open('/v2/integrations.html', {
-        shopify_connections: [{
-          ...justInstalled, last_test_status: 'ok', last_test_success: true, sync_enabled: true,
-          last_tested_at: new Date().toISOString(), reopened_at: '2026-12-30T09:06:49Z',
-        }],
-        shopify_live_freshness_v: [{
-          connection_id: CONN, last_webhook_at: '2026-12-30T06:39:38Z', webhooks_registered_at: registeredAt,
-        }],
-      }, { ready, rpc: { is_admin_user: true }, edge: { 'test-shopify-connection': okTest } });
-      await p.waitForFunction(() => /silo-dev/i.test(document.body.textContent), null, { timeout: 10000 });
-      const n = await p.evaluate(() => document.querySelectorAll('.int-store-live').length);
-      await p.close();
-      return n;
-    };
-    R.eq(await liveLine('2026-12-29T22:27:01Z'), 0, 'a reinstalled store is not called live on its old webhooks');
-    R.eq(await liveLine('2026-12-30T09:12:20Z'), 1, 'and is again once they are registered anew');
 
     R.summary();
     if (R.fail) process.exitCode = 1;

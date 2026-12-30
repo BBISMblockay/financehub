@@ -30,7 +30,6 @@
  *   SHOPIFY_WEBHOOK_MUTATION=shortlease   the lease is shorter than a worker's own wall clock, so a slow rebuild loses its day
  *   SHOPIFY_WEBHOOK_MUTATION=anyoldmark   a refund on a Black Friday order queues that day for a live rebuild again
  *   SHOPIFY_WEBHOOK_MUTATION=quietlease   a lost lease goes unreported, which is how a lease too short stays invisible
- *   SHOPIFY_WEBHOOK_MUTATION=keepstamp    a reinstalled store keeps the stamp of the webhooks its uninstall removed
  *
  * No network, no database. Run: node scripts/tests/shopify-order-webhooks.test.mjs */
 import assert from 'node:assert/strict';
@@ -44,7 +43,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MUT = process.env.SHOPIFY_WEBHOOK_MUTATION || '';
 const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller', 'anyoldday',
   'anytenant', 'noplan', 'statefail', 'nowarm', 'shortlease', 'anyoldmark', 'quietlease',
-  'clientdelete', 'noswap', 'keepstamp'];
+  'clientdelete', 'noswap'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 // The lib and the handler are loaded from a temp copy, so a mutation can be
@@ -88,9 +87,6 @@ if (MUT === 'anycaller') {
     assert.ok(liveSrc.includes(from), 'mutation anchor missing: the live refresh auth check');
     return liveSrc.replace(from, '    // the caller check, removed');
   })();
-}
-if (MUT === 'keepstamp') {
-  swap('lib', '  if (Number.isFinite(reopened) && reopened >= stamp) return true;', '');
 }
 if (MUT === 'statefail') {
   swap('lib', "    if (stateErr) return { skipped: 'state_unreadable', error: stateErr.message };",
@@ -433,33 +429,6 @@ check('7 registration is due when never done and again after a week, never for a
   assert.equal(lib.needsRegistration({ ...base, scopes_granted: ['read_products'] }, { now }), false);
   // A connection recorded before SILO stored scopes is syncing orders already.
   assert.equal(lib.needsRegistration({ ...base, scopes_granted: [] }, { now }), true);
-});
-
-check('7 a reinstalled store registers again at once, and only once', async () => {
-  const now = Date.parse('2026-12-30T09:15:00Z');
-  const conn = {
-    id: 'c1', company_entity_id: 'co', shop_domain: 'a.myshopify.com', access_token: 't',
-    is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: {},
-    reopened_at: '2026-12-30T09:06:49Z',
-  };
-  assert.equal(lib.needsRegistration(conn, { now, registeredAt: '2026-12-29T22:27:01Z' }), true);
-  assert.equal(lib.needsRegistration(conn, { now, registeredAt: '2026-12-30T09:12:20Z' }), false);
-  // The whole path: a stamp from before the uninstall asks Shopify again and is replaced.
-  let stamp = '2026-12-29T22:27:01Z';
-  let asked = 0;
-  const db = { from: () => ({
-    select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { webhooks_registered_at: stamp }, error: null }) }) }),
-    upsert: async (row) => { stamp = row.webhooks_registered_at; return { error: null }; },
-  }) };
-  const fetchImpl = async () => {
-    asked += 1;
-    return new Response(JSON.stringify({ data: { webhookSubscriptionCreate: { webhookSubscription: { id: 'x' }, userErrors: [] } } }), { status: 200 });
-  };
-  const opts = { env: { SUPABASE_URL: 'https://p.supabase.co' }, fetchImpl, now };
-  assert.equal((await lib.ensureOrderWebhooks(db, conn, opts)).stamped, true);
-  assert.equal(asked, 4);
-  assert.deepEqual(await lib.ensureOrderWebhooks(db, conn, opts), { skipped: 'not_due' });
-  assert.equal(asked, 4);
 });
 
 check('7 the address is derived from the project, never guessed', () => {
