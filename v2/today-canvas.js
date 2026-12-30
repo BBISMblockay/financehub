@@ -3238,14 +3238,25 @@
       unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken) && !areaClosed(c.area_key); }).map(function (c) { return c.title; })
         .concat((S.found && S.found.state && S.found.state.unread) || []).filter(function (t, i, all) { return all.indexOf(t) === i; }); },
       recurring: readRecurring,
-      suggestions: suggestions,
+      suggestions: function () { return (S.flows ? S.flows.offers(muteOf) : []).concat(suggestions()); },
+      // Read again each time they are listed: turned on or off in another tab.
+      workflows: async function () {
+        if (!S.flows) return '';
+        try { await S.flows.load(); return ''; } catch (e) { return e.message; }
+      },
+      turnOnWorkflow: async function (key) {
+        var made = await S.flows.turnOn(key);
+        heldSchedule(made.id, made.schedule, made.next_run_at);
+        status('Turned on' + (made.next_run_at ? '. First run ' + new Date(made.next_run_at).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : ''), 'pos', 5000);
+      },
+      connect: function () { openBeaconTools(true); },
       choices: function () {
         return S.mutes.filter(function (m) { return m.origin !== 'accepted'; }).map(function (m) {
           var no = m.check_key.indexOf(window.SiloControl.SAID_NO) === 0;
           var p = no && /^suggest\.(first|fewer)\.(.+)$/.exec(m.check_key);
           var c = S.checksAll.filter(function (x) { return x.check_key === m.check_key; })[0];
           var h = no && window.SiloControl.habits(S.asked, Date.now()).filter(function (x) { return x.key === m.check_key; })[0];
-          return { title: p ? preferWords(p[1], p[2]) : no ? h ? h.words : 'An earlier suggestion' : c ? c.title : 'A watch that is no longer here', note: no ? 'You said not for me' : untilWords(m),
+          return { title: p ? preferWords(p[1], p[2]) : no ? h ? h.words : (S.flows && S.flows.named(m.check_key)) || 'An earlier suggestion' : c ? c.title : 'A watch that is no longer here', note: no ? 'You said not for me' : untilWords(m),
             undo: async function () {
               var r = await S.db.from('silo_today_watch_mutes').delete().eq('id', m.id).select('id');
               if (r.error || !r.data || !r.data.length) throw new Error('That was not changed.');
@@ -3274,6 +3285,14 @@
     S.found.list.forEach(function (f) { if (f.acted) recordsOf(f).forEach(function (r) { types[r.type] = true; }); });
     return order.concat(window.SiloControl.suggest({ mutes: S.mutes, asked: S.asked,
       offers: Object.keys(types).map(function (t) { var o = nextOffer(t); return o && { type: t, offer: o }; }).filter(Boolean) }));
+  }
+  /** A build open on this page is saved whole, so it is told its clock changed. */
+  function heldSchedule(id, schedule, next) {
+    (S.unsavedBuilds || []).concat([S.siloBuild, S.ask]).forEach(function (s) {
+      if (buildOf(s).id !== id) return;
+      if (s.buildCtl) s.buildCtl.clock(schedule, next);
+      if (s.build) Object.assign(s.build, { schedule: schedule, next_run_at: next || null });
+    });
   }
   function preferWords(stance, area) { var a = shortArea(area).toLowerCase(); return stance === 'first' ? 'Put ' + a + ' first' : 'Show fewer ' + a + ' items'; }
   /* The ring for the control center: every area in order, each with what needs
@@ -3328,14 +3347,19 @@
       // Admins only, by their own policy: for anyone else there are none to show.
       S.isAdmin ? read('report emails', S.db.from('report_email_schedules_v').select('id, name, cadence_preset, is_active, is_paused, next_run_at, last_error').eq('company_entity_id', S.company.id).eq('created_by', S.userId)) : [],
       read('routines', S.db.from('silo_routines').select('id, name, is_paused, paused_reason, next_run_at').eq('company_entity_id', S.company.id).eq('created_by', S.userId)),
+      S.flows ? S.flows.known() : null,
     ]);
     got[0].forEach(function (b) {
       var bad = !!window.SiloBuilds.runTrouble(b);
+      var stop = S.flows && S.flows.of(b.id) ? async function () {
+        await S.flows.stop(b.id); heldSchedule(b.id, null, null);
+        status('Stopped. What it found is kept.', 'pos', 5000);
+      } : null;
       if (S.on.notices) {
         var w = window.SiloItems.runWords(b, window.SiloBuilds.runTrouble(b));
-        return rows.push({ title: b.title, note: w.line, bad: w.bad, pill: w.word, why: w.why, open: function () { openSavedBuild(b.id); } });
+        return rows.push({ title: b.title, note: w.line, bad: w.bad, pill: w.word, why: w.why, stop: stop, open: function () { openSavedBuild(b.id); } });
       }
-      rows.push({ title: b.title, note: core.scheduleLabel(core.cleanSchedule(b.schedule)) + (bad ? ' · last run did not finish' : at(b.next_run_at)), bad: bad, open: function () { openSavedBuild(b.id); } });
+      rows.push({ title: b.title, note: core.scheduleLabel(core.cleanSchedule(b.schedule)) + (bad ? ' · last run did not finish' : at(b.next_run_at)), bad: bad, stop: stop, open: function () { openSavedBuild(b.id); } });
     });
     var names = {};
     if (got[1].length) (await read('review names', S.db.from('beacon_private_trackers').select('id, title').in('id', got[1].map(function (x) { return x.source_id; })))).forEach(function (x) { names[x.id] = x; });
@@ -6674,11 +6698,12 @@
       if (!meta) return;
       S.mayArrange = on('build_arrange'); S.mayBrief = on('build_briefs');
       if (S.mayArrange || S.mayBrief) [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl) s.buildCtl.head(); });
-      if (!(on('ask_about') || on('tracker_notices') || on('handoffs') || on('email_links'))) return;
+      if (!(on('ask_about') || on('tracker_notices') || on('handoffs') || on('email_links') || on('workflow_suggestions'))) return;
       if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
       if (window.SiloItems) S.on = window.SiloItems.switches(meta);
       S.on.links = on('email_links');
       S.on.invoices = S.on.links && on('invoice_workflow');
+      if (on('workflow_suggestions') && window.SiloWorkflows && window.SiloBuilds) S.flowsFor = meta;
       if (on('ask_about') && window.SiloAskAbout) S.about = window.SiloAskAbout.create({ open: aboutOpen, changed: paintAbout, say: function (m) { status(m, 'info', 4000); } });
     } catch (e) { /* asked as before */ }
   }
@@ -6711,7 +6736,7 @@
     S.siloBuild = null;
     S.unsavedBuilds = [];
     S.board = null;
-    S.about = S.side = S.items = S.itemWork = S.cameBy = null;
+    S.about = S.side = S.items = S.itemWork = S.cameBy = S.flows = S.flowsFor = null;
     S.on = { notices: false, handoffs: false };
     S.mayArrange = S.mayBrief = false;
     S.keptBoard = null;
@@ -6742,6 +6767,7 @@
     } catch (e) { S.userId = null; }
     await switched;
     if (S.userId && (S.on.notices || S.on.handoffs)) S.items = itemsView();
+    if (S.userId && S.flowsFor) S.flows = window.SiloWorkflows.create({ db: S.db, companyId: S.company.id, userId: S.userId, meta: S.flowsFor, builds: window.SiloBuilds, desk: function () { return S.found && S.found.desk; } });
     loadBeaconThread();
     var bootMove = S.moves;
     shell(S.root);

@@ -2324,6 +2324,8 @@ export function mount(host, build, o) {
     /** Drawn again where nobody is typing. */
     redraw() { if (!st.arranging && !root.contains(document.activeElement)) draw(); },
     schedule() { st.panel = 'schedule'; draw(); },
+    /** Its clock was changed elsewhere on this page: what is saved from here says the same. */
+    clock(schedule, next) { for (const b of [st.build, st.base]) if (b) { b.schedule = schedule || null; b.next_run_at = next || null; } if (!st.arranging) paintHead(); },
     /** The header again, once a switch it depends on is known. */
     head() { if (!st.arranging) paintHead(); freshBriefs(); } };
 }
