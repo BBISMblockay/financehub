@@ -91,7 +91,7 @@ export function matchReply(threads, w, others = []) {
   const both = namesAnother(words, w.names || [], others);
   const called = ((best.m.addressDisplayNames || []).find((n) => n && address(n.emailAddress || '') === address(best.sender)) || {}).displayName || (String(best.m.sender).match(/^\s*"?([^"<>@]+?)"?\s*</) || [])[1];
   const said = withoutSignature(words, best.sender, called);
-  return { words: said.length > 160 ? said.slice(0, 157).trimEnd() + '…' : said, date: both ? null : arrivalIn(words, best.m.date), url: /^https:\/\/mail\.google\.com\//.test(url) ? url : '' };
+  return { id: String(best.m.id || best.m.messageId || '') || `${best.m.date} ${address(best.sender)}`, words: said.length > 160 ? said.slice(0, 157).trimEnd() + '…' : said, date: both ? null : arrivalIn(words, best.m.date), url: /^https:\/\/mail\.google\.com\//.test(url) ? url : '' };
 }
 const decode = (s) => String(s || '').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ');
 
@@ -192,7 +192,9 @@ export function applyReplies(rows, replies, looked = null) {
       if (found.has(key)) row = lay(row, said(found.get(key)));
       // The turn matters only where some had to wait: a look that reached
       // every row and found nothing new leaves them exactly as they were.
-      if (waiting || !row._look || row !== r) row = { ...row, _look: { of, at } };
+      // Which message it was goes with it: the same words can come twice.
+      const id = (found.has(key) ? (found.get(key) || {}).id : (row._look || {}).id) || '';
+      if (waiting || !row._look || row !== r || (row._look.id || '') !== id) row = { ...row, _look: { of, at, ...(id ? { id } : {}) } };
     }
     return row;
   });

@@ -16,6 +16,7 @@
 //   replyreplay a save the owner made meanwhile is gone over with this run's older read
 //   replysame  the same newest rows are looked for every run
 //   replyholds rows are not stored when the mailbox cannot be searched
+//   replyid    a later message with the same words is not put on record
 //   vaguenote  a refused answer is recorded only as "could not be read", not what was wrong
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,7 +26,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_RUNNER_MUTATION || '';
-const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown', 'stalemerge', 'emptyfails', 'anyempty', 'vaguenote', 'replytyped', 'replyquiet', 'replyholds', 'replystale', 'replysame', 'replyreplay'];
+const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown', 'stalemerge', 'emptyfails', 'anyempty', 'vaguenote', 'replytyped', 'replyquiet', 'replyholds', 'replystale', 'replysame', 'replyreplay', 'replyid'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const FN = new URL('../../supabase/functions/', import.meta.url);
 const dir = await mkdtemp(join(tmpdir(), 'build-run-'));
@@ -44,6 +45,7 @@ if (MUT === 'replyquiet') await swap('silo-build-run/handler.mjs', "const outcom
 if (MUT === 'replystale') await swap('_shared/silo-reply-match.mjs', "if (!of || (r._look && r._look.of) !== of) {", "if (false) {");
 if (MUT === 'replyreplay') await swap('silo-build-run/handler.mjs', "if (grid.replies && readState(", "if (false && readState(");
 if (MUT === 'replysame') await swap('_shared/silo-reply-match.mjs', "a.last - b.last || ", "");
+if (MUT === 'replyid') await swap('_shared/silo-reply-match.mjs', " || (row._look.id || '') !== id", "");
 if (MUT === 'replyholds') await swap('_shared/silo-reply-match.mjs', "} catch (e) { why = why || String((e && e.message) || e); }", "} catch (e) { throw e; }");
 if (MUT === 'nokeyed') await swap('silo-build-run/handler.mjs', "if (!sameSecret(req.headers.get('x-silo-cron-key'), secret)) return", "if (false) return");
 if (MUT === 'ownerdead') await swap('silo-build-run/handler.mjs', "  if (!build.owner_live) {", "  if (false) {");
@@ -268,6 +270,15 @@ test('a run reads the rows from SILO and looks for each one\'s answer in the own
   assert.ok(calls.length === 2 && calls.every((c) => c.toolName === 'search_threads' && c.label === 'Gmail' && c.userId === OWNER && c.rows[0].id === 'c1'));
   // Nothing but its own rows is ever written, and nothing is sent.
   assert.deepEqual([...new Set(db.calls.map(([n]) => n))].sort(), ['silo_actions_enabled', 'silo_build_owner_connections', 'silo_build_read_as_owner', 'silo_build_store_run_v2']);
+});
+
+test('which message an answer came in stays with the row, also when the words are the same', async () => {
+  const run = async (rows, messages) => { const db = fakeDb({ reads: { [POSQL]: POS[POSQL].slice(0, 1) } }); await H.runBuild({ db, build: late({ rows }), read: async () => ({ ok: true, structured: { threads: [{ messages }] } }) }); return stored(db)[0].p_rows; };
+  const mail = (day, id) => ({ ...(id ? { id } : {}), subject: 'Re: PO-7', snippet: 'PO-7 arrives Jan 8', sender: 'mia@harbor.example', date: `2026-12-${day}T10:00:00Z` });
+  const one = await run([], [mail(22, 'm1')]); assert.equal(one[0]._look.id, 'm1');
+  const again = await run(one, [mail(22, 'm1')]); assert.deepEqual(again, one, 'the same one leaves the row as it was');
+  const next = await run(again, [mail(22, 'm1'), mail(24, 'm2')]); assert.deepEqual([next[0]._look.id, next[0]['Vendor said']], ['m2', 'PO-7 arrives Jan 8']);
+  const bare = await run([], [mail(22)]); assert.ok(bare[0]._look.id.includes('2026-12-22T10:00:00Z'), 'without an id, when and by whom');
 });
 
 test('what the person typed in a reply column stays', async () => {
