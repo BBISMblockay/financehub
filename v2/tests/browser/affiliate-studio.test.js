@@ -164,6 +164,8 @@
 'use strict';
 const { startSuite } = require('../lib/harness');
 const { createReporter } = require('../lib/assert');
+const fs = require('node:fs');
+const path = require('node:path');
 const assert = require('node:assert/strict');
 const R = createReporter('affiliate-studio');
 
@@ -699,6 +701,13 @@ const stale = (name, rel) => {
   console.error(`mutation ${name}: pattern missing in ${rel} -- the mutation is stale, not caught`);
   process.exit(3);
 };
+// Asked before anything runs: a sweep stops at the first failed assertion, so
+// an early one must not get in ahead of a pattern a later page would find gone.
+if (MUT) {
+  const [file, from] = MUTATIONS[MUT];
+  const on = ['..', '../..', '../../..'].map((up) => path.join(__dirname, up, file)).filter((p) => fs.existsSync(p));
+  if (!on.some((p) => fs.readFileSync(p, 'utf8').includes(from))) stale(MUT, file);
+}
 const transform = (rel, source) => {
   // Every plain run re-checks EVERY mutation's pattern against the file it
   // belongs to. A sweep only asks "did the suite fail?", so a pattern that has

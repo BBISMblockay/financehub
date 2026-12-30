@@ -55,10 +55,12 @@ function at(rows, p) {
   const exact = mine.filter((r) => called(r[p.field]) === called(p.value));
   return exact.length ? exact : mine.filter((r) => same(r[p.field], p.value));
 }
+/** Is this column money, as the tiles say it is? */
+const isMoney = (format, c) => { const T = globalThis.SiloTodayTiles, f = format ? format(c) : null; return !!T && f !== null && /^\$/.test(T.show(1, c, f || undefined)); };
 /** What changed in a row since it was on screen: [{ what, was, now }]. */
-export function movedIn(was, now, label) {
+export function movedIn(was, now, label, format) {
   return Object.keys(now).filter((c) => !PRIVATE.test(c) && c in was && !same(was[c], now[c]))
-    .map((c) => ({ what: (label ? label + ', ' : '') + words(c), was: blank(was[c]) ? null : was[c], now: blank(now[c]) ? null : now[c] }));
+    .map((c) => ({ what: (label ? label + ', ' : '') + words(c), was: blank(was[c]) ? null : was[c], now: blank(now[c]) ? null : now[c], ...(numeric(now[c]) && isMoney(format, c) ? { money: true } : {}) }));
 }
 const labelOf = (row, cols) => { const c = cols.find((x) => !blank(row[x]) && !numeric(row[x]) && typeof row[x] !== 'object' && !/^[0-9a-f-]{36}$/i.test(row[x])); return c ? String(row[c]).slice(0, 60) : ''; };
 /** The one figure worth adding up over what is picked, said short. */
@@ -186,8 +188,8 @@ function pickedNow(s, rows, keyOf) {
     const now = at(rows, s.point);
     if (!now.length) return { stop: LOST };
     const one = now.length === 1 && s.drawn.length === 1;
-    const moved = one ? movedIn(s.drawn[0], now[0], '') : now.length !== s.drawn.length || now.some((r, i) => movedIn(s.drawn[i], r).length)
-      ? s.cols.filter((c) => now.concat(s.drawn).every((r) => numeric(r[c])) && globalThis.SiloTodayTiles.additive(c)).map((c) => { const sum = (list) => Math.round(list.reduce((t, r) => t + Number(r[c]), 0) * 1e6) / 1e6; return { what: words(c), was: sum(s.drawn), now: sum(now) }; }).filter((m) => m.was !== m.now) : [];
+    const moved = one ? movedIn(s.drawn[0], now[0], '', s.format) : now.length !== s.drawn.length || now.some((r, i) => movedIn(s.drawn[i], r).length)
+      ? s.cols.filter((c) => now.concat(s.drawn).every((r) => numeric(r[c])) && globalThis.SiloTodayTiles.additive(c)).map((c) => { const sum = (list) => Math.round(list.reduce((t, r) => t + Number(r[c]), 0) * 1e6) / 1e6; return { what: words(c), was: sum(s.drawn), now: sum(now), ...(isMoney(s.format, c) ? { money: true } : {}) }; }).filter((m) => m.was !== m.now) : [];
     return { rows: now, moved, extra: { ...s.point } };
   }
   const out = [], moved = [];
@@ -195,7 +197,7 @@ function pickedNow(s, rows, keyOf) {
     const found = keyOf && had.key ? { row: rows.find((r) => keyOf(r) === had.key), why: 'gone' } : findAgain(name, had.row, rows);
     if (!found.row) return stopRow(found.why, s.rows.size);
     out.push(found.row);
-    moved.push(...movedIn(had.row, found.row, s.rows.size > 1 ? labelOf(found.row, s.cols) : ''));
+    moved.push(...movedIn(had.row, found.row, s.rows.size > 1 ? labelOf(found.row, s.cols) : '', s.format));
   }
   return { rows: out, moved, extra: { picked: out.length } };
 }
@@ -256,7 +258,6 @@ async function readBuild(open, s) {
   const read = now.data[src.id] || {};
   if (!read.rows) throw new Error(read.error || 'It could not be read just now.');
   const got = pickedNow(s, read.rows, null);
-  if (got.stop || got.moved.length) open.build.showNow(now.data);
   if (got.stop) return got;
   return { item: { ...base, what: s.what, block: s.block, rows: capped(got.rows), total_rows: got.extra.field ? got.rows.length : null, sql: src.sql, moved: got.moved, ...got.extra }, now: got.rows };
 }

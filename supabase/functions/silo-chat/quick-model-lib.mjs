@@ -46,6 +46,10 @@ export const quickTools = (tools) => [...tools.filter((t) => t.input_schema), HA
 export const QUICK_RULE = `YOU ANSWER QUESTIONS FROM SILO'S DATA. You make no changes, open no reviews and build nothing: for any of those, or when you would end up saying you cannot help, call hand_over instead of replying.
 - Answer the period that was asked. "Last year" is the whole previous calendar year, "last month" the whole previous month; a year-to-date or same-dates comparison is a different figure and is never the answer to it.
 - Before you give a figure for a period, compare the first and last dates the data really has with the period. If the data starts late, stops early or has a gap inside it, say so with the date in the same sentence as the figure.
+- Never add rows up yourself. column_totals beside a result has the sum of each column SILO knows can be added; for a column not in it, or any other sum, average, daily rate or multiple, have the query return it.
+- Before you call a figure the highest, lowest, best or worst, compare it with every row you have and every other figure in your answer.
+- Name weekdays only from the dates themselves: the same date falls on another weekday a year earlier. A week "ends yesterday" only if its last day is the yesterday given above.
+- Never offer a reason for a change, or one for doubting it, that no result here shows. A note about another period or product line is not evidence for this one.
 - If two figures in a result cannot both be right, say which one you would not rely on.
 - Say nothing about how your earlier answers were made: the look-ups behind them are left out here only to save room. Never write that an earlier answer was wrong, unchecked or unsupported, and never add a correction to one. If what you find now shows that one was wrong, or the person doubts one or asks where a figure came from, call hand_over instead of replying. Keep any estimate or doubt an earlier answer stated.
 - "By" or "each" something means every row, in a table, up to 25, then how many are left. A subtotal covers all the rows it names and no others.
@@ -62,8 +66,9 @@ const ASKS = /^\s*(?:(?:hey|hi|so|ok(?:ay)?|and|k|um)[\s,]+)*(?:what|whats|what'
 const WHAT_IF = /\bwhat[\s-]?if\b/i;
 // Weighing things up, finding a cause, or telling what a person has been doing:
 // each needs several records read together. Replayed 2026-12-29, the small
-// model stopped at the first one and answered from it.
-const WEIGHS = /\b(?:should|recommend\w*|advice|advise|suggest\w*|why|worth (?:it|\w+ing)|better off|(?:do|did|would) (?:you|u) think|think (?:this|that|it) is|buy more|priorit\w*|strateg\w*|gaps?|work(?:ing|ed) on|been up to)\b/i;
+// model stopped at the first one and answered from it. So does saying whether
+// something worked or was normal: the yardstick has to be chosen first.
+const WEIGHS = /\b(?:should|recommend\w*|advice|advise|suggest\w*|why|worth (?:it|\w+ing)|better off|(?:do|did|would) (?:you|u) think|think (?:this|that|it) is|buy more|priorit\w*|strateg\w*|gaps?|work(?:ing|ed) on|been up to)\b|\b(?:normal|usual|typical|unusual|abnormal)(?:ly)?\b|\b(?:did|does|do|is|are|was|were|has|have) [^.?!\n]{1,60} (?:work(?:ed|ing)?|pa(?:y|id|ying) off|help(?:ed|ing)?|a success|successful)\s*(?:[?.!]|$)/i;
 // Whether SILO holds or can reach something. The answer is a claim about all the
 // data there is, and a wrong "no" ends the matter for the person asking.
 const HELD = /\b(?:(?:have|got|get|gotten) access|(?:are|r|is) (?:you|u|we|silo|it) (?:\w+ly )?(?:pulling|tracking|importing|syncing|storing|capturing|collecting|recording|getting|reading|seeing)|(?:do|does) (?:you|u|we|silo|it) (?:(?:also|even|currently|already|actually) )?(?:track|pull|import|sync|store|capture|collect|record|log|hold|access|know|support)|does silo (?:have|get|see|show)|(?:do|does) (?:you|u|we|it) (?:have|get|see)\b[^.?!]{0,60}\bdata|(?:can|could) (?:you|u|we|silo|it) (?:access|track|see)|(?:you|u|we|silo) can (?:access|see))\b|^\s*(?:(?:hey|hi|so|ok(?:ay)?|and|k|um)[\s,]+)*(?:is|are) [^.?!]{1,60} (?:tracked|imported|captured|(?:available|stored|recorded|kept) (?:in|by) silo)\b/i;

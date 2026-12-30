@@ -14,6 +14,7 @@
 //   SHOPIFY_CONTINUE_MUTATION=always-integrations  the rail is ignored
 //   SHOPIFY_CONTINUE_MUTATION=always-billing       everyone is sent to Billing
 //   SHOPIFY_CONTINUE_MUTATION=no-redirect          the page stops, as before
+//   SHOPIFY_CONTINUE_MUTATION=no-wake              the import waits for the worker's schedule
 //   SHOPIFY_CONTINUE_MUTATION=no-link              the redirect is the only way on
 const assert = require('node:assert/strict');
 const { startSuite } = require('../lib/harness');
@@ -25,6 +26,7 @@ const MUTATIONS = {
     "return '/v2/billing.html';"],
   'no-redirect': ['function goOn(href) { setTimeout(() => { location.href = href; }, 1600); }',
     'function goOn(href) { void href; }'],
+  'no-wake': ["await startImport(cfg, sess.session.access_token, out.data.import_job_id);", ''],
   'no-link': ["? 'Taking you to Billing to choose your plan. <a href=\"/v2/billing.html\">Go now</a>.'",
     "? 'Taking you to Billing to choose your plan.'"],
 };
@@ -51,7 +53,7 @@ const PEEK = {
   const check = async (name, fn) => { await fn(); passed += 1; console.log('PASS ' + name); };
 
   // The rail is the only thing that differs between the two runs.
-  const open = (rail) => suite.open(`/v2/shopify-install.html#claim=${CLAIM}`, {}, {
+  const open = (rail, wake = { status: 202, body: { requested: true } }) => suite.open(`/v2/shopify-install.html#claim=${CLAIM}`, {}, {
     rpc: {
       billing_source_for_company: new Function(`return () => ${JSON.stringify(rail)}`)(),
       set_active_company: () => null,
@@ -59,8 +61,9 @@ const PEEK = {
     edge: {
       'shopify-install-claim': [
         { status: 200, body: PEEK },
-        { status: 200, body: { outcome: 'connected', connection_id: 'c1', shop_domain: PEEK.shop_domain } },
+        { status: 200, body: { outcome: 'connected', connection_id: 'c1', shop_domain: PEEK.shop_domain, import_job_id: 'job-1' } },
       ],
+      'integration-bootstrap-wake': wake,
     },
     ready: () => !document.getElementById('siActions').hidden,
   });
@@ -76,6 +79,12 @@ const PEEK = {
   try {
     const shopify = await open('shopify');
     await connect(shopify);
+    await check('connecting starts the import, with nothing to press', async () => {
+      const woke = await shopify.evaluate(() => (window.__EDGE_CALLS__ || [])
+        .filter((c) => c.name === 'integration-bootstrap-wake').map((c) => c.body));
+      assert.deepEqual(woke, [{ job_id: 'job-1' }]);
+      assert.match(await shopify.locator('#siSub').textContent(), /import is starting/);
+    });
     await check('a Shopify-billed workspace is taken to Billing, where the plan is', async () => {
       const sub = await shopify.locator('#siSub').textContent();
       assert.match(sub, /Billing to choose your plan/, `said: ${sub}`);
@@ -84,9 +93,9 @@ const PEEK = {
       await shopify.waitForURL('**/v2/billing.html', { timeout: 8000 });
     });
 
-    const stripe = await open('stripe');
+    const stripe = await open('stripe', { status: 503, body: { requested: false, error: 'down' } });
     await connect(stripe);
-    await check('every other workspace is taken to Integrations, to turn sync on', async () => {
+    await check('every other workspace is taken to Integrations, even when the worker could not be reached', async () => {
       const sub = await stripe.locator('#siSub').textContent();
       assert.match(sub, /Integrations/, `said: ${sub}`);
       assert.doesNotMatch(sub, /plan/i, 'a Stripe workspace has no Shopify plan to choose');

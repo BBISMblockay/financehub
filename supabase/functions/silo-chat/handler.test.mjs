@@ -204,6 +204,18 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     quickdraft: ['.filter((m) => !cutOffTurns.has(m))', ''],
     quickonerate: ['creditMeter = next;', ''],
     quickunpaid: ['const parts = [handedOverCredit, ', 'const parts = ['],
+    //   HANDLER_MUTATION=figuresunread  the figures in the small model's answer are not checked
+    //   HANDLER_MUTATION=figuresloop    it is sent back over them for ever
+    //   HANDLER_MUTATION=figuresleft    the full model is sent the note about its draft
+    //   HANDLER_MUTATION=figuressilent  ...and nothing is said when no one could write it again
+    figuresunread: ['if (figures.length || days.length) {', 'if (false) {'],
+    figuresloop: ["if (again) why = 'figures';", 'if (false) {}'],
+    figuresleft: ['cutOffTurns.add(note);', ''],
+    figuressilent: ['rawText += unconfirmedNote(figures, days);', ''],
+    //   HANDLER_MUTATION=figuresnoday   ...or a wrong weekday is not
+    figuresnoday: ['unconfirmedNote(figures, days)', 'unconfirmedNote(figures)'],
+    //   HANDLER_MUTATION=figuresnoway   a change said the wrong way round goes out
+    figuresnoway: [', ...wrongDirections(answer)]', ']'],
     quickprefix: [': start.quick\n        ? {', ': false\n        ? {'],
     //   HANDLER_MUTATION=viewseverywhere blocks made from a tracker's rows are offered where they are off
     viewseverywhere: ['viewsOn(workspaceMeta, buildContext)', 'true'],
@@ -4063,6 +4075,56 @@ await test('a small-model answer that hands the work back is never what the pers
   const long = installModel([...Array.from({ length: 8 }, (_, i) => toolRound(i)), say('Done.')]);
   await ask(BASIC, QUICK);
   eq(long.sent.map((b) => b.model).indexOf('claude-test'), 8, 'round it moved at');
+});
+
+// Invented figures. The rows add up to 2,694.
+const SEVEN = { ...QUICK, rpcResults: [418, 389, 352, 301, 387, 449, 398].map((u, i) => ({ day_date: `2030-03-0${i + 1}`, units_sold: u })) };
+const LOOKED = useTool('run_sql', { query: 'select day_date, units_sold from sales_by_day' });
+await test('a figure no result supports goes back once, then to the full model, and is never what the person gets', async () => {
+  const redone = installModel([LOOKED, say('You sold 3,694 units.'), say('You sold 2,694 units.')]);
+  const { client, json } = await ask(BASIC, SEVEN);
+  eq(json.answer, 'You sold 2,694 units.', 'answer');
+  eq(redone.sent.map((b) => b.model), Array(3).fill('claude-haiku-5-5'), 'written again by the model that wrote it');
+  const asked = JSON.stringify(redone.sent[2].messages);
+  assert(asked.includes('3,694: not in any result') && !asked.includes('You sold 3,694'), 'it was told which figure, and not shown its draft');
+  assert(asked.includes('column_totals') && asked.includes('2694'), 'the total was not sent with the rows');
+  eq(quickOf(client), { started: true, why: 'question', handed_over: null, sent_back_for: ['3,694'] }, 'the log');
+
+  const moved = installModel([LOOKED, say('You sold 3,694 units.'), say('You sold 3,964 units.'), say('You sold 2,694 units.')]);
+  const second = await ask(BASIC, SEVEN);
+  eq(second.json.answer, 'You sold 2,694 units.', 'answer');
+  eq(moved.sent.map((b) => b.model).indexOf('claude-test'), 3, 'round it moved at');
+  assert(!JSON.stringify(moved.sent[3].messages).includes('was not sent'), 'the full model was told of a draft it did not write');
+  eq(quickOf(second.client).handed_over, { why: 'figures', round: 2 }, 'why');
+
+  const day = installModel([LOOKED, say('Mon 21 Dec 2025 was quiet.'), say('Sun 21 Dec 2025 was quiet.')]);
+  eq((await ask(BASIC, SEVEN)).json.answer, 'Sun 21 Dec 2025 was quiet.', 'weekday');
+  assert(JSON.stringify(day.sent[2].messages).includes('21 Dec 2025 was a Sunday, not a Monday'), 'it was not told the day');
+
+  const way = installModel([LOOKED, say('Units fell from 52 to 71.'), say('Units rose from 52 to 71.')]);
+  eq((await ask(BASIC, SEVEN)).json.answer, 'Units rose from 52 to 71.', 'direction');
+  assert(JSON.stringify(way.sent[2].messages).includes('is a rise, not a fall'), 'it was not told which way');
+
+  // The answer it was asked about, when there is nobody else to write it.
+  const credit = creditDb({ open: (a) => (a.p_model === 'claude-test' ? { ok: false, reason: 'insufficient_credit' } : { ok: true, mode: 'enforce', held_micros: 1 }) });
+  installModel([LOOKED, say('You sold 3,694 units.'), say('You sold 3,694 units.')]);
+  const alone = await askMetered(BASIC, credit, SEVEN);
+  assert(alone.json.answer.startsWith('You sold 3,694 units.') && alone.json.answer.includes('**Not confirmed:** 3,694'), alone.json.answer);
+
+  for (const wrong of ['You sold 3694 units.', 'Mon 21 Dec 2025 was quiet.', 'Units fell from 52 to 71.']) {
+    installModel([LOOKED, say(wrong), say(wrong)]);
+    const { json: left } = await askMetered(BASIC, credit, SEVEN);
+    assert(left.answer.startsWith(wrong) && left.answer.includes('**Not confirmed:**'), left.answer);
+  }
+  // ...and when it was made to finish with what it had.
+  installModel([...Array.from({ length: 20 }, () => LOOKED), say('Mon 21 Dec 2025 was quiet.')]);
+  const forced = await askMetered(BASIC, credit, SEVEN);
+  assert(forced.json.answer.includes('21 Dec 2025 was a Sunday, not a Monday'), forced.json.answer);
+
+  // An answer that holds is sent as it is, in as many calls as before.
+  const right = installModel([LOOKED, say('You sold 2,694 units, 385 a day.')]);
+  await ask(BASIC, SEVEN);
+  eq(right.sent.length, 2, 'calls');
 });
 
 await test('no credit for the full model: the small one finishes, still without acting', async () => {

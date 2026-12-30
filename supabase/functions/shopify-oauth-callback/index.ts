@@ -96,11 +96,12 @@ Deno.serve(async (req) => {
 
   // A RECONNECT (the store is already connected for this company -- e.g. to
   // grant write_discounts, 2026-11-17) keeps the store's sync switch and who
-  // first connected it. Only a NEW connection starts with sync off.
+  // first connected it. A new or reopened store is switched on below, with
+  // its first import.
   const { data: existing } = await supabase.from('shopify_connections').select('id')
     .eq('company_entity_id', stateRow.company_entity_id).eq('shop_domain', shop).maybeSingle();
 
-  const { error: upsertErr } = await supabase
+  const { data: saved, error: upsertErr } = await supabase
     .from('shopify_connections')
     .upsert({
       company_entity_id: stateRow.company_entity_id,
@@ -125,9 +126,19 @@ Deno.serve(async (req) => {
       last_test_success: true,
       is_active: true,
       ...(existing ? {} : { sync_enabled: false, created_by: stateRow.user_id }),
-    }, { onConflict: 'company_entity_id,shop_domain' });
+    }, { onConflict: 'company_entity_id,shop_domain' })
+    .select('id').single();
 
   if (upsertErr) return errorRedirect(`save_failed: ${upsertErr.message}`);
+
+  // Switches sync on and queues the import (20261229230000); the Integrations
+  // page asks the worker to start it. The store IS connected if this fails, and
+  // the page then offers "Start first import".
+  const { error: importErr } = await supabase.rpc('shopify_start_first_import', {
+    p_connection: saved.id,
+    p_user: stateRow.user_id,
+  });
+  if (importErr) console.error('first import not queued', importErr.message);
 
   return Response.redirect(`${SILO_APP_URL}/v2/integrations.html?oauth_connected=1`, 302);
 });

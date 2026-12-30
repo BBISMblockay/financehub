@@ -474,6 +474,8 @@
   }
 
   async function loadMatrix(){
+    state.liveDay = null;
+    state.partialDay = false;
     // Custom date: live-computed via sales_comp_as_of() over raw sales_by_day
     // instead of the nightly snapshot table, which only ever holds "as of
     // yesterday" (overwritten every night, no history to browse).
@@ -488,6 +490,31 @@
     const { data,error } = await q;
     if (error) throw error;
     state.rows = data||[];
+    await loadNewerDay();
+  }
+
+  // The nightly summary covers complete days only, so a store connected today
+  // whose orders are from today would open on an empty page, and one that has
+  // been quiet on an old day. When the summary is behind yesterday and there
+  // are later sales, show the latest day that has them. A company whose
+  // summary is current never gets here past the date check.
+  async function loadNewerDay(){
+    try {
+      const { data:today,error:todayErr } = await sb.rpc('silo_business_today');
+      if (todayErr || !today) return;
+      const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86400000).toISOString().slice(0,10);
+      const asOf = state.rows[0]?.as_of_date || '';
+      if (asOf >= yesterday) return;
+      const { data:last,error:lastErr } = await scopeQ(sb.from('sales_by_day').select('day_date'))
+        .order('day_date',{ascending:false}).limit(1);
+      const newest = String(last?.[0]?.day_date||'').slice(0,10);
+      if (lastErr || !newest || newest <= asOf) return;
+      const { data,error } = await sb.rpc('sales_comp_as_of', { p_as_of_date:newest });
+      if (error || !data?.length) return;
+      state.rows = data.slice().sort((a,b)=>String(a.location_tag).localeCompare(String(b.location_tag)));
+      state.liveDay = newest;
+      state.partialDay = newest >= today;
+    } catch(e){ console.warn('newer sales day not read:', e); }
   }
 
   function renderGroupChips(){
@@ -647,11 +674,12 @@
       // Comps anchor to the last complete day, so "Today" would be a lie —
       // name the day the numbers actually cover.
       const dayLbl = fmtDayLabel(asOf);
-      el.kpiDayLabel.textContent = dayLbl ? `${dayLbl} Total` : 'Last Day Total';
-      el.kpiDayQtyLabel.textContent = dayLbl ? `${dayLbl} Units` : 'Last Day Units';
+      const soFar = state.partialDay ? ' so far' : '';
+      el.kpiDayLabel.textContent = dayLbl ? `${dayLbl} Total${soFar}` : 'Last Day Total';
+      el.kpiDayQtyLabel.textContent = dayLbl ? `${dayLbl} Units${soFar}` : 'Last Day Units';
       const countMsg = `Loaded ${state.rows.length} location${state.rows.length===1?'':'s'}.`;
-      setStatus(state.customDate
-        ? `${countMsg} Live query for ${asOf||state.customDate} — computed just now, not the nightly summary.`
+      setStatus(state.customDate || state.liveDay
+        ? `${countMsg} Live query for ${asOf||state.customDate||state.liveDay} — computed just now, not the nightly summary.`
         : `${countMsg} Summary refreshed: ${fmtTs(refreshedAt)}.`);
     } catch(e){
       console.error(e);
