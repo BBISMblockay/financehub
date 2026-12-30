@@ -1,10 +1,11 @@
--- 20261230090000: connecting a Shopify store clears its order-webhook stamp.
+-- 20261230090000: reconnecting a Shopify store clears its order-webhook stamp.
 select 'Reconnecting a Shopify store registers its order webhooks again' as check_name,
        case
-         when to_regprocedure('public.shopify_start_first_import(uuid,uuid)') is null
-           then 'MISSING: 20261229230000 is owed'
-         when (select prosrc from pg_proc where oid = to_regprocedure('public.shopify_start_first_import(uuid,uuid)'))
-              !~ 'set webhooks_registered_at = null'
-           then 'MISSING: 20261230090000 is owed, or a later create or replace dropped it'
+         when not exists (select 1 from pg_trigger t where t.tgname = 'shopify_connections_forget_webhooks'
+                             and t.tgrelid = to_regclass('public.shopify_connections') and t.tgenabled = 'O')
+           then 'MISSING: 20261230090000 is owed (a reconnect keeps the old stamp)'
+         when not exists (select 1 from pg_trigger t where t.tgname = 'shopify_live_state_stale_stamp'
+                             and t.tgrelid = to_regclass('public.shopify_live_state') and t.tgenabled = 'O')
+           then 'MISSING: 20261230090000 is owed (a late stamp is accepted)'
          else 'ok applied'
        end as result;

@@ -38,6 +38,10 @@
 //   SHOPIFY_INSTALL_DB_MUTATION=queue-fails-claim (a refused queue write undoes the connection)
 //   SHOPIFY_INSTALL_DB_MUTATION=start-granted  (a client may start an import)
 //   SHOPIFY_INSTALL_DB_MUTATION=keep-stamp     (a reinstalled store never registers its webhooks again)
+//   SHOPIFY_INSTALL_DB_MUTATION=reopen-only    (a store whose uninstall SILO missed keeps its stamp)
+//   SHOPIFY_INSTALL_DB_MUTATION=any-token      (every hourly token renewal clears the stamp)
+//   SHOPIFY_INSTALL_DB_MUTATION=any-check      (every Re-test clears the stamp)
+//   SHOPIFY_INSTALL_DB_MUTATION=late-stamp     (a sync from before the reconnect stamps after it)
 import assert from 'node:assert/strict';
 import { randomUUID, createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -47,7 +51,8 @@ import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/co
 const mutation = process.env.SHOPIFY_INSTALL_DB_MUTATION || '';
 assert.ok(['', 'grant-back', 'exec-granted', 'overwrite', 'multi-park', 'no-actor',
   'drop-refresh', 'no-start', 'no-reopen-start', 'ignore-pause', 'ignore-history', 'snapshot-counts',
-  'failed-counts', 'spent-job', 'reuse-attempts', 'no-first-days', 'resume-old-plan', 'old-import-counts', 'keep-cooldown', 'queue-fails-claim', 'start-granted', 'keep-stamp'].includes(mutation), `Unknown mutation ${mutation}`);
+  'failed-counts', 'spent-job', 'reuse-attempts', 'no-first-days', 'resume-old-plan', 'old-import-counts', 'keep-cooldown', 'queue-fails-claim', 'start-granted',
+  'keep-stamp', 'reopen-only', 'any-token', 'any-check', 'late-stamp'].includes(mutation), `Unknown mutation ${mutation}`);
 
 const db = new PGlite({ extensions: { pgcrypto } });
 const root = new URL('../../', import.meta.url);
@@ -161,13 +166,9 @@ await db.exec(`create table if not exists public.ad_sync_leases (connection_id u
   await db.exec(leases.slice(from, leases.indexOf('alter table public.integration_bootstrap_jobs add column if not exists dispatch_requested_at')));
 }
 let starts = await read('supabase/migrations/20261229230000_shopify_connect_starts_import.sql');
-// 20261230090000 replaces shopify_start_first_import(), so a mutation of its
-// body is applied to both files or the later one would repair it.
-let webhooks = await read('supabase/migrations/20261230090000_shopify_reconnect_registers_webhooks.sql');
 const cutStart = (from, to = '') => {
   assert.ok(starts.includes(from), `mutation anchor missing from 20261229230000: ${from}`);
   starts = starts.replace(from, to);
-  webhooks = webhooks.replace(from, to);
 };
 if (mutation === 'exec-granted') cutStart('revoke all on function public.shopify_claim_pending_install(text, uuid, uuid) from public, anon, authenticated;');
 if (mutation === 'overwrite') cutStart('if found and v_c.is_active is true\n     and not', 'if false and not');
@@ -175,8 +176,7 @@ if (mutation === 'no-actor') cutStart("  perform set_config('request.jwt.claim.s
 if (mutation === 'drop-refresh') cutStart('      refresh_token            = v_p.refresh_token,\n');
 if (mutation === 'no-start') cutStart("  perform public.shopify_try_first_import(v_id, p_user);\n  return query select 'connected'", "  return query select 'connected'");
 if (mutation === 'no-reopen-start') cutStart('    perform public.shopify_try_first_import(v_id, p_user);\n    return query select (case', '    return query select (case');
-if (mutation === 'ignore-pause') webhooks = webhooks.replace("if v_c.meta->>'sync_paused_at' is not null then", 'if false then');
-if (mutation === 'keep-stamp') webhooks = webhooks.replace('where s.connection_id = p_connection and s.webhooks_registered_at is not null', 'where false');
+if (mutation === 'ignore-pause') cutStart(" or v_c.meta->>'sync_paused_at' is not null");
 if (mutation === 'ignore-history') cutStart('  if exists (\n    select 1 from public.sync_jobs', '  if false and exists (\n    select 1 from public.sync_jobs');
 if (mutation === 'snapshot-counts') cutStart("s.job_type = 'history_import' and ", '');
 if (mutation === 'failed-counts') cutStart(" and s.status = 'success'");
@@ -190,17 +190,26 @@ if (mutation === 'queue-fails-claim') cutStart("exception when others then\n  ra
 if (mutation === 'start-granted') cutStart('revoke all on function public.shopify_start_first_import(uuid, uuid) from public, anon, authenticated;');
 await db.exec(starts);
 if (!mutation) await db.exec(starts);
+let hooks = await read('supabase/migrations/20261230090000_shopify_reconnect_registers_webhooks.sql');
+const cutHooks = (from, to = '') => { const n = hooks.replace(from, to); assert.notEqual(n, hooks, `mutation ${mutation} no longer applies`); hooks = n; };
+if (mutation === 'keep-stamp') cutHooks('set webhooks_registered_at = null, webhooks_dropped_at = excluded', 'set webhooks_dropped_at = excluded');
+if (mutation === 'reopen-only') cutHooks('old.access_token is distinct from new.access_token', 'false');
+if (mutation === 'any-token') cutHooks('\n         and old.scopes_checked_at is distinct from new.scopes_checked_at');
+if (mutation === 'any-check') cutHooks('old.access_token is distinct from new.access_token\n         and ');
+if (mutation === 'late-stamp') cutHooks('when (new.webhooks_registered_at <= new.webhooks_dropped_at)', 'when (false)');
 await db.exec(`create table public.shopify_live_state (connection_id uuid primary key references public.shopify_connections(id) on delete cascade,
-  webhooks_registered_at timestamptz);`);
-const backfill = (await q(`insert into public.shopify_connections (company_entity_id, shop_domain, is_active, reopened_at)
-  values ($1, 'before.myshopify.com', true, now()), ($1, 'after.myshopify.com', true, now() - interval '2 days'), ($1, 'never.myshopify.com', true, null)
-  returning id, shop_domain`, [coA]));
-for (const c of backfill) await q("insert into public.shopify_live_state values ($1, now() - interval '1 day')", [c.id]);
-await db.exec(webhooks);
-if (!mutation) await db.exec(webhooks);
+  company_entity_id uuid not null, webhooks_registered_at timestamptz);`);
+const stamp = (id, at = 'now()') => q(`insert into public.shopify_live_state (connection_id, company_entity_id, webhooks_registered_at)
+  values ($1, $2, ${at}) on conflict (connection_id) do update set webhooks_registered_at = excluded.webhooks_registered_at`, [id, coA]);
 const stamped = async (id) => (await q('select webhooks_registered_at at from public.shopify_live_state where connection_id = $1', [id]))[0]?.at != null;
+const earlier = await q(`insert into public.shopify_connections (company_entity_id, shop_domain, is_active, reopened_at)
+  values ($1, 'before.myshopify.com', true, now()), ($1, 'after.myshopify.com', true, now() - interval '2 days'), ($1, 'never.myshopify.com', true, null)
+  returning id, shop_domain`, [coA]);
+for (const c of earlier) await stamp(c.id, "now() - interval '1 day'");
+await db.exec(hooks);
+if (!mutation) await db.exec(hooks);
 const backfilled = {};
-for (const c of backfill) backfilled[c.shop_domain.split('.')[0]] = await stamped(c.id);
+for (const c of earlier) backfilled[c.shop_domain.split('.')[0]] = await stamped(c.id);
 await q("delete from public.shopify_connections where shop_domain in ('before.myshopify.com', 'after.myshopify.com', 'never.myshopify.com')");
 
 const park = async (token, shop, { expired = false } = {}) => q(
@@ -420,9 +429,11 @@ await test('a queue that refuses the import does not cost the merchant the conne
       values ($1, 'gap.myshopify.com', 'old', 'oauth', 'public', false, false)`, [coA]);
     await q(`insert into public.sync_jobs (connection_id, job_type, status, created_at)
       select id, 'history_import', 'success', now() - interval '9 days' from public.shopify_connections where shop_domain = 'gap.myshopify.com'`);
+    await stamp((await conn(coA, 'gap.myshopify.com')).id);
     await park('q2', 'gap.myshopify.com');
     assert.equal((await claim('q2', coA)).outcome, 'connected');
     assert.equal((await jobs((await conn(coA, 'gap.myshopify.com')).id)).length, 0);
+    assert.equal(await stamped((await conn(coA, 'gap.myshopify.com')).id), false, 'its webhooks are due although nothing was queued');
   } finally {
     await db.exec('drop trigger refuse_job on public.integration_bootstrap_jobs; drop function public.refuse_job();');
   }
@@ -439,19 +450,45 @@ await test('a store already reconnected on an old webhook stamp is due again, no
 
 await test('every reconnect registers the order webhooks again', async () => {
   const [{ id: other }] = await q("insert into public.shopify_connections (company_entity_id, shop_domain) values ($1, 'hooks-other.myshopify.com') returning id", [coA]);
-  await q('insert into public.shopify_live_state values ($1, now())', [other]);
+  await stamp(other);
   // closed: SILO heard the uninstall. live: it did not, and the store was imported. paused: nothing is imported.
   for (const [shop, active, meta] of [['hooks-closed.myshopify.com', false, {}], ['hooks-live.myshopify.com', true, {}],
     ['hooks-paused.myshopify.com', true, { sync_paused_at: '2026-12-01T00:00:00Z' }]]) {
     const [{ id }] = await q(`insert into public.shopify_connections (company_entity_id, shop_domain, access_token, auth_method, oauth_app, is_active, sync_enabled, meta)
       values ($1, $2, 'old', 'oauth', 'public', $3, $3, $4) returning id`, [coA, shop, active, JSON.stringify(meta)]);
     await q("insert into public.sync_jobs (connection_id, job_type, status) values ($1, 'history_import', 'success')", [id]);
-    await q('insert into public.shopify_live_state values ($1, now())', [id]);
+    // a worker's clock can run a little ahead of the database's
+    await stamp(id, "now() + interval '5 seconds'");
     await park(`h-${shop}`, shop);
     await claim(`h-${shop}`, coA);
     assert.equal(await stamped(id), false, shop);
   }
   assert.equal(await stamped(other), true, 'another store keeps its stamp');
+});
+
+await test('renewing a token or re-testing a store is not a reconnect', async () => {
+  const { id } = await conn(coA, 'hooks-live.myshopify.com');
+  await stamp(id, 'clock_timestamp()');
+  await q("update public.shopify_connections set access_token = 'renewed', refresh_token = 'r2' where id = $1", [id]);
+  assert.equal(await stamped(id), true, 'token renewal');
+  await q("update public.shopify_connections set scopes_checked_at = now() + interval '1 minute' where id = $1", [id]);
+  assert.equal(await stamped(id), true, 're-test');
+});
+
+await test('a sync from before the reconnect cannot stamp after it', async () => {
+  for (const shop of ['late-known.myshopify.com', 'late-first.myshopify.com']) {
+    const [{ id }] = await q(`insert into public.shopify_connections (company_entity_id, shop_domain, access_token, auth_method, oauth_app, is_active)
+      values ($1, $2, 'old', 'oauth', 'public', true) returning id`, [coA, shop]);
+    if (shop.startsWith('late-known')) await stamp(id, "now() - interval '8 days'");
+    const [{ at: began }] = await q('select clock_timestamp() at');
+    await q("update public.shopify_connections set is_active = false where id = $1", [id]);
+    await park(shop, shop);
+    await claim(shop, coA);
+    await stamp(id, `'${new Date(began).toISOString()}'`);
+    assert.equal(await stamped(id), false, `${shop}: the old registration`);
+    await stamp(id, 'clock_timestamp()');
+    assert.equal(await stamped(id), true, `${shop}: the next sync's`);
+  }
 });
 
 await test('a store a person paused stays paused through a reinstall', async () => {
