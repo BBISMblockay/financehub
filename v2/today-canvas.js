@@ -4151,6 +4151,7 @@
       ask: function (t) { submitCanvasQuestion(t); },
       rowWork: function (node, board) { state.work = rowWork(node, board); return pickable(function () { return placeOf(state); }, state.work.table).table; },
       onPoint: pick.point, onGrid: pick.grid,
+      records: function () { return buildRecords(); },
       noticeLine: function (b) { return S.items && S.items.noticeLine(b); }, freshRows: function (id) { return S.items && S.items.freshRows(id); },
       // A change SILO made to a saved build is not saved until the person saves it.
       changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
@@ -4165,6 +4166,13 @@
         // Saved after they went home: it is what they left off now.
         if (beaconLanding()) { render(); void loadPickups().catch(function () {}); }
       }, onDeleted: buildGone, heldBuild: function (id) { return unsavedBuilds().some(function (s) { return s !== state && buildOf(s).id === id; }); } };
+  }
+  /** The bills and POs a build's emails are about, each opened as it is now. */
+  function buildRecords() {
+    if (!S.on.links || !window.SiloRecordLinks) return null;
+    var work = null, close = function () { if (work) work.destroy(); work = null; };
+    return window.SiloRecordLinks.create({ db: S.db, companyId: S.company.id, close: close,
+      record: function (host, rec) { close(); work = recordWork(); return work.openIn(host, rec); } });
   }
   function buildOf(s) { return (s && ((s.buildCtl && s.buildCtl.build) || s.build)) || {}; }
   /** A build that was deleted leaves the page too: open, held or scheduled. */
@@ -4675,7 +4683,7 @@
     Promise.resolve(about ? about.read() : null).then(function (got) {
       if (S.ask !== a) return null;
       if (got && got.stop) return { ok: false, notSent: true, error: got.stop, retryable: got.again === true };
-      if (got) { a.moved = got.item.moved; a.aboutItem = got.item; }
+      if (got) { a.moved = got.item.moved; a.aboutItem = got.item; if (got.said) a.about.said = got.said; }
       return ASK().send({ about: got && got.item, db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
       question: asked, history: turns, beacon: S.preview, artifactContext: revision && revision.context,
       buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; },
@@ -6659,9 +6667,10 @@
       if (!meta) return;
       S.mayArrange = on('build_arrange');
       if (S.mayArrange) [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl) s.buildCtl.head(); });
-      if (!(on('ask_about') || on('tracker_notices') || on('handoffs'))) return;
+      if (!(on('ask_about') || on('tracker_notices') || on('handoffs') || on('email_links'))) return;
       if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
       if (window.SiloItems) S.on = window.SiloItems.switches(meta);
+      S.on.links = on('email_links');
       if (on('ask_about') && window.SiloAskAbout) S.about = window.SiloAskAbout.create({ open: aboutOpen, changed: paintAbout, say: function (m) { status(m, 'info', 4000); } });
     } catch (e) { /* asked as before */ }
   }

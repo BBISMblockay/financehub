@@ -76,7 +76,8 @@ export async function play({ page, visit, admin, company, userId, view, check, s
   check('and is read, by its owner', readBy.length === 1 && readBy[0].user_id === userId, readBy);
 
   // 3. the bill, handed to the colleague
-  await shown(page, `[data-canvas-build] tr[data-row="${arrived.id}"] .tc-row-open`).first().click();
+  // The vendor's name opens the vendor, so the bill is opened by its own cell.
+  await shown(page, `[data-canvas-build] tr[data-row="${arrived.id}"] .tc-row-open:has-text("${arrived.id}")`).first().click();
   const hand = page.locator('.tc-row-detail button', { hasText: 'Hand to a teammate…' }).first();
   await hand.waitFor({ state: 'attached', timeout: 30_000 });
   if (!(await hand.isVisible())) await shown(page, '.tc-row-detail [data-more]').first().click();
