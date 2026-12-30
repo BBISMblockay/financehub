@@ -74,6 +74,14 @@ export function totalOf(rows, cols, formatOf) {
 }
 const FORMAT = { currency: 'money', money: 'money', number: 'number', count: 'number', units: 'number', integer: 'number' };
 
+/** What is picked, in the chip's words. */
+function wordsOf(s, rows) {
+  const total = totalOf(rows, s.cols, s.format);
+  if (s.what === 'rows') return rows.length + ' selected' + (total ? ' · ' + total : '');
+  const day = globalThis.SiloCanvasPictures && globalThis.SiloCanvasPictures.dayOf(s.point.value);
+  return (day ? globalThis.SiloCanvasPictures.short(day) : String(s.point.value)).slice(0, 60) + (s.point.panel ? ', ' + called(s.point.panel.value).slice(0, 40) : '') + (total ? ' · ' + total : '');
+}
+
 /** o = { open() -> { place, kind, name, tile(id), board | build } | null, changed() } */
 export function create(o) {
   // { place, block, what: 'rows' | 'point', rows: Map(name -> { row, key }), cols, format, point }
@@ -155,10 +163,7 @@ export function create(o) {
     /** The chip's words, or '' where nothing is picked on what is open. */
     said() {
       const s = here();
-      if (!s) return '';
-      if (s.what === 'rows') { const rows = [...s.rows.values()].map((r) => r.row), total = totalOf(rows, s.cols, s.format); return rows.length + ' selected' + (total ? ' · ' + total : ''); }
-      const total = totalOf(s.drawn, s.cols, s.format), day = globalThis.SiloCanvasPictures && globalThis.SiloCanvasPictures.dayOf(s.point.value);
-      return (day ? globalThis.SiloCanvasPictures.short(day) : String(s.point.value)).slice(0, 60) + (s.point.panel ? ', ' + called(s.point.panel.value).slice(0, 40) : '') + (total ? ' · ' + total : '');
+      return s ? wordsOf(s, s.what === 'rows' ? [...s.rows.values()].map((r) => r.row) : s.drawn) : '';
     },
     /** What a question asked now is about, held as it is on screen. `read`
      *  reads it again: { item } to send, or { stop } with why it is not. */
@@ -168,6 +173,8 @@ export function create(o) {
       const s = here(), held = s && { ...s, rows: s.rows && new Map(s.rows), drawn: s.drawn };
       return { place: open.place, kind: open.kind, name: open.name, said: s ? this.said() : '', async read() {
         const got = await (open.kind === 'board' ? readBoard(open, held) : readBuild(open, held));
+        // The line over the answer is of what was sent, whatever is picked since.
+        if (held && got.now) got.said = wordsOf(held, got.now);
         if (sel !== s || !s) return got;
         // Gone, it is let go; moved, what is picked is what it is now.
         if (got.stop && !got.again) set(null);

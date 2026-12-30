@@ -4683,7 +4683,7 @@
     Promise.resolve(about ? about.read() : null).then(function (got) {
       if (S.ask !== a) return null;
       if (got && got.stop) return { ok: false, notSent: true, error: got.stop, retryable: got.again === true };
-      if (got) { a.moved = got.item.moved; a.aboutItem = got.item; }
+      if (got) { a.moved = got.item.moved; a.aboutItem = got.item; if (got.said) a.about.said = got.said; }
       return ASK().send({ about: got && got.item, db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
       question: asked, history: turns, beacon: S.preview, artifactContext: revision && revision.context,
       buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; },
