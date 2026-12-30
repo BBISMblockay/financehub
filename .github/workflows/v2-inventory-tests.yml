@@ -1354,6 +1354,15 @@ jobs:
             fi
           done
 
+      # "No stores connected", the totals and the way to add a store are shown
+      # only once the stores have been read, never before and never on a failure.
+      - name: Integrations store loading guards (mutations)
+        run: |
+          set -u
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/integrations-store-loading.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  '([a-z-]+)':/gm)].map(m=>m[1]).join(' '))")"
+          [ -n "$names" ] || { echo "::error::no mutations found"; exit 1; }
+          bash scripts/lib/each-guard.sh STORE_LOADING_MUTATION 3 180 'node v2/tests/browser/integrations-store-loading.test.js' -- $names
+
       # Every ad platform's rows live in ONE table but the page draws them
       # as cards grouped by where the connection comes from, so a row drawn
       # on two cards is editable in two places, and a platform in no card's

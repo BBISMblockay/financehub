@@ -671,15 +671,15 @@
         <div class="int-summary-band" id="int-summary-band">
           <div class="int-summary-tile">
             <span class="int-summary-icon int-summary-icon--pos" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span>
-            <div><div class="int-summary-value" id="sum-connected">0</div><div class="int-summary-label">Connected</div></div>
+            <div><div class="int-summary-value" id="sum-connected">–</div><div class="int-summary-label">Connected</div></div>
           </div>
           <div class="int-summary-tile">
             <span class="int-summary-icon int-summary-icon--warn" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>
-            <div><div class="int-summary-value" id="sum-attention">0</div><div class="int-summary-label">Needs attention</div></div>
+            <div><div class="int-summary-value" id="sum-attention">–</div><div class="int-summary-label">Needs attention</div></div>
           </div>
           <div class="int-summary-tile">
             <span class="int-summary-icon int-summary-icon--info" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></span>
-            <div><div class="int-summary-value" id="sum-running">0</div><div class="int-summary-label">Imports running</div></div>
+            <div><div class="int-summary-value" id="sum-running">–</div><div class="int-summary-label">Imports running</div></div>
           </div>
         </div>
 
@@ -715,10 +715,15 @@
               </tr>
             </thead>
             <tbody id="shopify-connections-list">
-              <tr><td colspan="8"><div class="empty-state" id="shopify-empty"><strong>No stores connected</strong>Add a Shopify store below</div></td></tr>
+              <!-- Neither "No stores connected" nor the way to add one may be on
+                   screen before the read says so: a connected store looked
+                   disconnected, with a credentials form one press away, for as
+                   long as that read took. setStoresState() decides. -->
+              <tr id="shopify-pending"><td colspan="8"><div class="empty-state" id="shopify-pending-text" role="status">Loading stores…</div></td></tr>
+              <tr style="display:none"><td colspan="8"><div class="empty-state" id="shopify-empty"><strong>No stores connected</strong>Add a Shopify store below</div></td></tr>
             </tbody>
             <tfoot>
-              <tr class="int-add-row" id="shopify-add-card-wrap">
+              <tr class="int-add-row" id="shopify-add-card-wrap" style="display:none">
                 <td colspan="8">
                   <div class="int-add-trigger" id="btn-add-shopify" role="button" tabindex="0">
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
@@ -1252,6 +1257,8 @@
     // page. Each load* function stores its own rows here and re-derives
     // the whole band — never reads the DOM back, so it can't drift from
     // what's actually loaded.
+    let _storesRead = false;    // shopify_connections has answered on this page
+    let _storesAsked = false;   // the page got as far as asking it
     const _summaryState = { shopify: [], ad: [], redo: null, klaviyo: null, qbo: null };
 
     // ══ First-connect auto sync ════════════════════════════════════════════
@@ -1508,6 +1515,9 @@
     }
 
     function updateSummaryBand() {
+      // The totals include the stores, so until those are read there is no
+      // total: "0 connected" over a connected store is a wrong answer.
+      if (!_storesRead) return;
       const s = _summaryState;
       const connected =
         s.shopify.filter((r) => r.last_test_status === 'ok').length
@@ -1612,6 +1622,7 @@
       // RLS is. This only decides what is drawn.
       const { data: isAdmin, error: adminError } = await db.rpc('is_admin_user');
       if (!integrationsAccessAllowed(isAdmin, adminError, profile?.role)) {
+        setStoresState(adminError ? 'failed' : 'refused');
         setStatus('Integrations settings require admin access.', 'neg');
         return;
       }
@@ -1697,6 +1708,9 @@
         setStatus(oauthErrorMessage(urlParams.get('oauth_error')), 'neg', 20000);
         history.replaceState({}, '', window.location.pathname);
       }
+    }).catch((e) => {
+      if (!_storesAsked) storesFailed(e);
+      throw e;
     });
 
     // ── Load existing connections ──────────────────────────────────
@@ -1769,7 +1783,42 @@
       } catch { _liveFreshness = new Map(); }
     }
 
+    /** What the store list says while there are no rows to show. 'ready' is
+     *  the only state that offers a way to add a store. */
+    function setStoresState(state) {
+      const pending = document.getElementById('shopify-pending');
+      const text = document.getElementById('shopify-pending-text');
+      pending.style.display = state === 'ready' ? 'none' : '';
+      document.getElementById('shopify-add-card-wrap').style.display = state === 'ready' ? '' : 'none';
+      if (state === 'ready') return;
+      text.textContent = { loading: 'Loading stores…', refused: 'Admin access required', failed: 'Stores could not be loaded' }[state];
+      if (state !== 'failed') return;
+      const again = document.createElement('button');
+      again.type = 'button';
+      again.id = 'btn-retry-stores';
+      again.className = 'bcn-btn bcn-btn--ghost';
+      again.style.marginLeft = '10px';
+      again.textContent = 'Try again';
+      again.addEventListener('click', () => {
+        if (!_storesAsked) { window.location.reload(); return; }   // the page never got as far as asking
+        setStoresState('loading'); loadConnections();
+      });
+      text.append(again);
+    }
+
     async function loadConnections() {
+      _storesAsked = true;
+      try { await readConnections(); } catch (e) { storesFailed(e); }
+    }
+
+    // A refresh that fails leaves the rows already on screen alone; only a
+    // page that has never read its stores says it could not.
+    function storesFailed(error) {
+      setStatus('Failed to load connections: ' + (error?.message || error), 'neg');
+      if (!_storesRead) setStoresState('failed');
+    }
+
+    async function readConnections() {
       const query = (cols) => {
         let q = db.from('shopify_connections').select(cols).order('created_at');
         if (_co?.id) q = q.eq('company_entity_id', _co.id);
@@ -1777,9 +1826,11 @@
       };
       let { data, error } = await query(SHOPIFY_CONNECTION_COLUMNS);
       if (isPreMigration(error)) ({ data, error } = await query(SHOPIFY_BASE_COLUMNS.join(',')));
-      if (error) { setStatus('Failed to load connections: ' + error.message, 'neg'); return; }
+      if (error) { storesFailed(error); return; }
       await loadLiveFreshness();
       await loadEnrolmentEvidence(data || []);
+      _storesRead = true;
+      setStoresState('ready');
       renderConnections(data || []);
       syncBackfillPolling(data || []);
       _summaryState.shopify = data || [];
@@ -2234,6 +2285,8 @@
     function goToGuideTarget(action) {
       const reveal = (el) => { if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.focus?.({ preventScroll: true }); } };
       if (action === 'shopify_form' || action === 'shopify_token_form') {
+        // No form over stores nobody has read yet: go to the line that says so.
+        if (!_storesRead) { reveal(document.getElementById('shopify-pending')); return; }
         if (!document.getElementById('shopify-add-form').classList.contains('open')) document.getElementById('btn-add-shopify').click();
         if (action === 'shopify_token_form') {
           document.getElementById('shop-access-token').closest('details').open = true;
