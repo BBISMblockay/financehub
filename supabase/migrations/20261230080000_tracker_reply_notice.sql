@@ -4,9 +4,10 @@
 -- that stay. Until now only a row's arrival, or its filled column, was told.
 -- The message it came in (`_look.id`) joins the row's key in what has been told:
 -- the same message read again is silent, the next one is told, also where it
--- says what an earlier one did. A row told before this has no message on record;
--- if it leaves and comes back it is taken as told. Same switch as before
--- (entities.meta.tracker_notices).
+-- says what an earlier one did. A row told without one (before this, or as a new
+-- row) has the message it holds put on record first, untold, so only what comes
+-- after it counts. A rule that is not about answers goes by the row alone, as it
+-- always did. Same switch as before (entities.meta.tracker_notices).
 --
 -- And a run that could not search the mailbox for every row stores what it did
 -- read ('partial'), as the runner always meant: this refused its rows. Re-runnable.
@@ -85,6 +86,25 @@ begin
   -- there counts, once, and only as SILO wrote it, never as a person typed it.
   v_reply := v_col is not null and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(v_was.spec -> 'blocks') = 'array' then v_was.spec -> 'blocks' else '[]'::jsonb end) b(v)
     where b.v ->> 'type' = 'grid' and b.v -> 'replies' ->> 'words' = v_col);
+  -- A row told without a message on record: the one it held, or came back with,
+  -- is taken as told. Where that one is only read again, under this run's id.
+  if v_reply then
+    with had as (
+      select o.r ->> '_key' as k, max(nullif(o.r -> '_look' ->> 'id', '')) as msg, max(case when o.r -> '_ai' ->> v_col = o.r ->> v_col then nullif(btrim(o.r ->> v_col), '') end) as says
+        from jsonb_array_elements(case when jsonb_typeof(v_was.rows) = 'array' then v_was.rows else '[]'::jsonb end) o(r) group by 1
+    ), has as (
+      select x.r ->> '_key' as k, max(nullif(x.r -> '_look' ->> 'id', '')) as msg, max(case when x.r -> '_ai' ->> v_col = x.r ->> v_col then nullif(btrim(x.r ->> v_col), '') end) as says
+        from jsonb_array_elements(p_rows) x(r) group by 1
+    ), held as (
+      select t.row_key as k, case when had.k is null or (had.says is not null and has.says is not null and case when had.msg is null or has.msg is null then had.says = has.says else had.msg = has.msg end)
+                                  then case when has.says is not null then coalesce(has.msg, has.says) end
+                                  when had.says is not null then coalesce(had.msg, had.says) end as msg
+        from public.silo_build_told t left join had on had.k = t.row_key left join has on has.k = t.row_key
+       where t.build_id = p_build and t.answer = '' and not exists (select 1 from public.silo_build_told c where c.build_id = p_build and c.row_key = t.row_key and c.answer <> '')
+    )
+    insert into public.silo_build_told (build_id, row_key, answer, company_entity_id)
+    select p_build, h.k, md5(h.msg), v_was.company_entity_id from held h where h.msg is not null on conflict do nothing;
+  end if;
   -- New to the tracker on this run, or filled in on it. One still waiting to
   -- be filled is counted on the run that fills it.
   with before as (
@@ -94,7 +114,6 @@ begin
   ), found as (
     select x.r ->> '_key' as k, min(x.n) as n,
            case when v_reply then md5(min(coalesce(nullif(x.r -> '_look' ->> 'id', ''), btrim(coalesce(x.r ->> v_col, ''))))) else '' end as answer,
-           bool_or(exists (select 1 from before b where b.k = x.r ->> '_key')) as here,
            min(btrim(coalesce(case when v_col is not null then x.r ->> v_col
              else (select e.value from jsonb_each_text(x.r) e where left(e.key, 1) <> '_' and btrim(coalesce(e.value, '')) <> ''
                     order by array_position(array(select c ->> 'name' from jsonb_array_elements(v_was.spec -> 'blocks') b(v), jsonb_array_elements(case when jsonb_typeof(b.v -> 'columns') = 'array' then b.v -> 'columns' else '[]'::jsonb end) c where b.v ->> 'type' = 'grid'), e.key) nulls last limit 1) end, ''))) as says
@@ -108,7 +127,7 @@ begin
      group by 1
   ), fresh as (
     select f.* from found f
-     where not exists (select 1 from public.silo_build_told t where t.build_id = p_build and t.row_key = f.k and (t.answer = f.answer or (v_reply and t.answer = '' and not f.here)))
+     where not exists (select 1 from public.silo_build_told t where t.build_id = p_build and t.row_key = f.k and (not v_reply or t.answer = f.answer))
   )
   select count(*)::integer, array_agg(f.k order by f.n), array_agg(f.answer order by f.n), (array_agg(f.says order by f.n))[1] into v_n, v_keys, v_answers, v_first from fresh f;
   if v_n = 0 then return true; end if;

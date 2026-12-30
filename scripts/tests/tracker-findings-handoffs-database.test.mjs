@@ -10,13 +10,15 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 
 const MUT = process.env.FINDINGS_DB_MUTATION || '';
 export const MUTS = {
-  toldagain: ["     where not exists (select 1 from public.silo_build_told t where t.build_id = p_build and t.row_key = f.k and (t.answer = f.answer or (v_reply and t.answer = '' and not f.here)))\n", ''],
+  toldagain: ["     where not exists (select 1 from public.silo_build_told t where t.build_id = p_build and t.row_key = f.k and (not v_reply or t.answer = f.answer))\n", ''],
   oldrows: ["       and not exists (select 1 from before b where b.k = x.r ->> '_key' and not (v_col is not null and b.due)\n             and not (v_reply and case when b.msg is null or nullif(x.r -> '_look' ->> 'id', '') is null\n                                       then b.had <> btrim(coalesce(x.r ->> v_col, '')) else b.msg <> x.r -> '_look' ->> 'id' end))\n", ''],
   answermissed: ["\n             and not (v_reply and case when b.msg is null or nullif(x.r -> '_look' ->> 'id', '') is null\n                                       then b.had <> btrim(coalesce(x.r ->> v_col, '')) else b.msg <> x.r -> '_look' ->> 'id' end)", ''],
   typedtells: ["       and (not v_reply or x.r -> '_ai' ->> v_col = x.r ->> v_col)\n", ''],
-  firstansweronly: ["(t.answer = f.answer or (v_reply and t.answer = '' and not f.here))", 'true'],
+  firstansweronly: ["(not v_reply or t.answer = f.answer)", 'true'],
   samewords: ["coalesce(nullif(x.r -> '_look' ->> 'id', ''), btrim(coalesce(x.r ->> v_col, '')))", "btrim(coalesce(x.r ->> v_col, ''))"],
-  cameback: [" or (v_reply and t.answer = '' and not f.here)", ''],
+  cameback: ["from held h where h.msg is not null", 'from held h where false'],
+  rowalone: ["(not v_reply or t.answer = f.answer)", 't.answer = f.answer'],
+  heldlast: ["case when had.k is null or (had.says", "case when true or (had.says"],
   partlost: ["p_outcome not in ('ok', 'partial')", "p_outcome <> 'ok'"],
   replyunsaid: ["\n   where c.v ->> 'name' = p_notify ->> 'column' or coalesce(c.v ->> 'fill', '') <> '' or c.v ->> 'name' = v_grid -> 'replies' ->> 'words'", "\n   where c.v ->> 'name' = p_notify ->> 'column' or coalesce(c.v ->> 'fill', '') <> ''"],
   stillwaiting: ["not x.r ? '_due' and ", ''],
@@ -223,11 +225,22 @@ assert.deepEqual(await rule(null, {}), { when: 'any' });
   await owner('insert into public.silo_build_told (build_id, row_key, company_entity_id, notification_id) select $1, $2, $3, id from public.silo_notifications where source_id = $1 limit 1', [PO, '9', A]);
   await go([...rest, from('9', 'old', 'm4')]); assert.equal((await said()).length, 6, 'taken as told');
   await go([...rest, from('9', 'new', 'm5')]); assert.deepEqual((await said()).slice(6), ['Late orders: 1 new reply | new'], 'and its next one is told');
+  await go(rest); await go([...rest, from('9', 'newest', 'm5b')]); assert.deepEqual((await said()).slice(7), ['Late orders: 1 new reply | newest'], 'one that comes while the row is away');
+  await go(rest); await go([...rest, from('9', 'newest', 'm5b')]); assert.equal((await said()).length, 8, 'and not twice');
+  // Told as a row before this, and still there: the answer it holds is not news, the one that replaces it is.
+  await go([...rest, from('9', 'newest', 'm5b'), from('8', 'held', 'k1')]); const n8 = (await said()).length;
+  await owner("update public.silo_build_told set answer = '' where build_id = $1 and row_key = '8'", [PO]);
+  await go([...rest, from('9', 'newest', 'm5b'), from('8', 'held on', 'k2')]); assert.equal((await said()).length, n8 + 1, 'the next one');
+  await go([...rest, from('9', 'newest', 'm5b')]); await go([...rest, from('9', 'newest', 'm5b'), from('8', 'held', 'k1')]); assert.equal((await said()).length, n8 + 1, 'the one it held');
+  // A rule about rows goes by the row, whatever was told of it.
+  await owner("update public.silo_builds set notify = '{\"when\":\"any\"}' where id = $1", [PO]);
+  await go([from('9', 'newest', 'm5b')]); await go([...rest, from('9', 'newest', 'm5b')]); assert.equal((await said()).length, n8 + 1, 'told already, by their answers');
+  await owner('update public.silo_builds set notify = null where id = $1', [PO]);
   // The mailbox could not be searched for every row: what was read is kept.
   const v = (await owner('select version from public.silo_builds where id = $1', [PO]))[0].version; await as(null);
   await rows('select public.silo_build_store_run_v2($1, $2, $3, $4, $5, 0)', [PO, v, JSON.stringify([...rest, from('9', 'newer', 'm6')]), 'partial', 'n']);
   const kept = (await owner('select rows, last_run_outcome from public.silo_builds where id = $1', [PO]))[0];
-  assert.deepEqual([kept.rows.length, kept.rows[2].Reply, kept.last_run_outcome, (await said()).length], [3, 'newer', 'partial', 8]);
+  assert.deepEqual([kept.rows.length, kept.rows[2].Reply, kept.last_run_outcome, (await said()).length], [3, 'newer', 'partial', n8 + 2]);
 }
 
 // A run that stops working is told once, and that is over when it works.
