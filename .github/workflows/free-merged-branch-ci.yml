@@ -39,7 +39,7 @@
 # checkout.
 #
 # The `free` job takes a runner from the very pool it is draining, so when the
-# backlog is worst it is served last (8 to 11 minutes on 2026-12-30). `supersede`
+# backlog is worst it is served last (5 to 11 minutes on 2026-12-30). `supersede`
 # is there for that wait: each of its jobs joins the exact concurrency group of
 # one of this pull request's own test runs, and GitHub cancels what a group holds
 # when a newer member is QUEUED, before that member has a runner. The groups
