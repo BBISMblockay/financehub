@@ -15,7 +15,7 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=10';
+import * as C from './silo-build-core.mjs?v=11';
 import { saidBy } from './record-links.mjs?v=5';
 import * as V from './silo-build-views.mjs?v=3';
 import * as B from './silo-build-brief.mjs?v=4';
@@ -322,6 +322,20 @@ function revisedRows(base, result, was, now, schedule) {
   return [...merged, ...kept.filter((r) => !have.has(String(r._key)) && (same || typedIn(r, now.columns)))].slice(0, C.ROWS_MAX);
 }
 
+const replyGrid = (b) => b.spec.blocks.find((x) => x.type === 'grid' && x.replies);
+function samePages(base, out) {
+  for (const s of out.spec.sources) {
+    if (s.kind !== 'app' || s.pages) continue;
+    const was = base.spec.sources.find((x) => x.kind === 'app' && x.pages && x.connection_id === s.connection_id && (x.connection_id || x.connection === s.connection) && x.tool === s.tool);
+    if (was) s.pages = was.pages;
+  }
+}
+/** Someone else's build is read with this person's own apps, so by name. */
+function anyBox(build) {
+  for (const s of build.spec.sources) delete s.connection_id;
+  const g = replyGrid(build); if (g) delete g.replies.connection_id;
+  return build;
+}
 /* What a revision brings back, laid over the build it changed. */
 export function applyRevision(base, result, mode) {
   if (!result) return base;
@@ -334,6 +348,9 @@ export function applyRevision(base, result, mode) {
   // SILO did not see what this page cannot draw, so it was not asked to go.
   for (const b of base.spec.blocks) if (newer(b) && !out.spec.blocks.some((x) => x.id === b.id && x.type === b.type)) out.spec.blocks.push(clone(b));
   out.spec.blocks = V.withIds(out.spec.blocks);
+  // How far a list is read stays. Whose mailbox comes back with the read
+  // itself (silo-chat, boundRead), never put on rows read by a name.
+  samePages(base, out);
   // Only a person allows money actions again.
   if (base.spec.money === 'off') out.spec.money = 'off';
   // A change by SILO leaves every block where the person put it.
@@ -644,7 +661,7 @@ function briefFor(o, build, b, rows) {
   return post(o, { mode: 'brief', build_id: build.id, today: V.dayOf(new Date().toISOString()), title: b.title || '', columns: build.spec.blocks.find((x) => x.type === 'grid').columns, ...(build.spec.words && build.spec.words.purpose ? { purpose: build.spec.words.purpose.t } : {}), rows: rows.slice(0, B.BRIEF_ROWS).map(({ _checks, _ai, ...r }) => r) });
 }
 function fillFor(o, build, grid, source, due) {
-  return post(o, { mode: 'fill', ...(source.kind === 'app' ? { connection: source.connection, detail: grid.detail } : {}), columns: grid.columns, ...(build.spec.words && build.spec.words.purpose ? { purpose: build.spec.words.purpose.t } : {}), rows: due, ...(build.id ? { build_id: build.id } : {}) }, 'The new rows could not be filled in.');
+  return post(o, { mode: 'fill', ...(source.kind === 'app' ? { connection: source.connection, connection_id: source.connection_id, detail: grid.detail } : {}), columns: grid.columns, ...(build.spec.words && build.spec.words.purpose ? { purpose: build.spec.words.purpose.t } : {}), rows: due, ...(build.id ? { build_id: build.id } : {}) }, 'The new rows could not be filled in.');
 }
 
 /* Every SQL block re-read as the person; the grid's app source read through
@@ -662,7 +679,7 @@ export async function refresh(build, o, { withApps = false, grid: withGrid = tru
     try {
       const incoming = src.kind === 'sql'
         ? C.rowsFromSource(data[src.id] && data[src.id].rows, { columns: grid.columns, key: grid.key || null, source: src.id })
-        : C.rowsFromSource(C.appResultRows(await readApp(o, src), grid.rows_path || src.rows_path || null, grid, { allowEmpty: (build.schedule && build.schedule.mode) === 'append' }), { columns: grid.columns, key: grid.key || null, source: src.id });
+        : C.rowsFromSource((await C.readPages(src, (args) => readApp(o, { ...src, arguments: args }), (got) => C.appResultRows(got, grid.rows_path || src.rows_path || null, grid, { allowEmpty: (build.schedule && build.schedule.mode) === 'append' })).then((x) => { if (x.more) unsearched = 'More than ' + x.rows.length + ' matched, not all were read'; return x; })).rows, { columns: grid.columns, key: grid.key || null, source: src.id });
       if (src.kind === 'sql' && data[src.id] && data[src.id].error) throw new Error(data[src.id].error);
       const gone = new Set(draft ? build.removed_rows || [] : []);
       const merged = C.mergeRows(build.rows || [], incoming.filter((r) => !gone.has(r._key)), grid.columns, (build.schedule && build.schedule.mode) || 'refresh', grid.detail || null);
@@ -675,7 +692,7 @@ export async function refresh(build, o, { withApps = false, grid: withGrid = tru
       if (grid.replies) {
         // Its owner's mailbox and nobody else's: what is found is stored for all who open it.
         const looked = replies && (!build.created_by || build.created_by === o.userId)
-          ? await R.lookForReplies({ rows: build.rows, replies: grid.replies, read: (tool, args) => readApp(o, { connection: grid.replies.connection, tool, arguments: args }) }) : null;
+          ? await R.lookForReplies({ rows: build.rows, replies: grid.replies, read: (tool, args) => readApp(o, { connection: grid.replies.connection, connection_id: grid.replies.connection_id, tool, arguments: args }) }) : null;
         build.rows = R.applyReplies(build.rows, grid.replies, looked).rows;
         const said = (x) => R.repliesWords(x, grid.replies.connection).replace(/\.$/, '');
         if (looked && looked.unread) unsearched = said({ unread: looked.unread });
@@ -1196,6 +1213,7 @@ export function mount(host, build, o) {
   // A change made from the instructions is shown where it was written, and
   // words whose change did not come back are still there to try again.
   if ((st.did && st.did.lines) || Object.keys(st.lines).length) st.panel = 'lines';
+  if (st.build.created_by && st.build.created_by !== o.userId) anyBox(st.build);
   if (build.id && !st.wait) st.saved = clone(st.build);
   const root = el('section', 'sb-build');
   const records = o.records ? o.records() : null;
@@ -1432,6 +1450,17 @@ export function mount(host, build, o) {
   const notSaved = (m) => { st.problem = m; say(m, 'error'); };
   const whySaved = (e) => (/row-level security|permission|42501/i.test(String(e && e.message)) ? 'Not saved: your access does not allow this change.' : 'Not saved: ' + String(e && e.message || e));
   const kept = (row) => { st.saved = clone({ ...st.build, ...row }); delete st.saved.did; };
+  /** What a save writes. Its clock goes along only where it was changed here: a
+   *  copy opened before it was stopped in another tab must not start it again. */
+  const sameClock = (a, b) => JSON.stringify(sorted(a || null)) === JSON.stringify(sorted(b || null));
+  const patchOf = (row) => { const was = st.saved || st.base || o.base; if (!was || !sameClock(was.schedule, row.schedule)) return row; const { schedule: _s, ...rest } = row; return rest; };
+  /** The clock as it is there now, where the save did not say. */
+  const clockIs = (patch, row, there) => {
+    if ('schedule' in patch || there.schedule === undefined) return row;
+    const now = there.schedule ? C.cleanSchedule(there.schedule) : null;
+    if (sameClock(st.build.schedule, row.schedule)) st.build.schedule = now;
+    return { ...row, schedule: now };
+  };
   /** Being placed, with something in it that Done or Cancel has yet to save. */
   const waiting = () => !!st.arranging && !!(st.moved || st.dirty);
   const itself = () => !st.wait && !!st.build.id && mine() && !!o.companyId;
@@ -1458,14 +1487,14 @@ export function mount(host, build, o) {
     st.saving = true; st.problem = ''; flagHead();
     try {
       for (let tries = 0; ; tries++) {
-        const seq = st.seq, row = rowOf(st.build);
-        let q = o.db.from('silo_builds').update(row).eq('id', st.build.id);
+        const seq = st.seq, row = rowOf(st.build), patch = patchOf(row);
+        let q = o.db.from('silo_builds').update(patch).eq('id', st.build.id);
         if (Number.isInteger(st.build.version)) q = q.eq('version', st.build.version);
-        const r = await q.select('id, version, updated_at, next_run_at').maybeSingle();
+        const r = await q.select('id, version, updated_at, schedule, next_run_at').maybeSingle();
         if (r.error) throw new Error(r.error.message);
         if (r.data) {
           Object.assign(st.build, { version: r.data.version, updated_at: r.data.updated_at, next_run_at: r.data.next_run_at });
-          kept(row); st.versions = null;
+          const clock = JSON.stringify(row.schedule || null); kept(clockIs(patch, row, r.data)); if (JSON.stringify(st.saved.schedule || null) !== clock) over = true; st.versions = null;
           if (st.seq === seq && !st.wait) st.dirty = st.touched = false;
           break;
         }
@@ -1508,7 +1537,7 @@ export function mount(host, build, o) {
             const g = fresh.spec.blocks.find((b) => b.type === 'grid');
             // Written rows are numbered r1, r2 in every build: these are other rows.
             if (!g || !g.source) fresh.rows = (fresh.rows || []).map((r) => ({ ...r, _key: 'm' + crypto.randomUUID().slice(0, 13) }));
-            letGo(); st.build = applyRevision(there, fresh, 'revise'); delete st.build.did;
+            letGo(); st.build = applyRevision(there, fresh, 'revise'); st.saved = clone(there); delete st.build.did;
             for (const x of mine.spec.asks || []) cameFrom(st.build, x);
             st.dirty = st.draft = true; draw(); void save();
           }];
@@ -1518,11 +1547,12 @@ export function mount(host, build, o) {
         }
       }
       const row = rowOf(st.build);
-      let r;
+      let r, patch = row;
       if (st.build.id && mine()) {
-        let q = o.db.from('silo_builds').update(row).eq('id', st.build.id);
+        patch = patchOf(row);
+        let q = o.db.from('silo_builds').update(patch).eq('id', st.build.id);
         if (Number.isInteger(st.build.version)) q = q.eq('version', st.build.version);
-        r = await q.select('id, version, shared, created_by, forked_from, updated_at, next_run_at, last_run_at, last_run_outcome, last_run_note, rows').maybeSingle();
+        r = await q.select('id, version, shared, created_by, forked_from, updated_at, schedule, next_run_at, last_run_at, last_run_outcome, last_run_note, rows').maybeSingle();
         if (!r.error && !r.data) {
           // Changed since it was opened (a scheduled run, another tab): read
           // what is there now; the person's edit is not written over it.
@@ -1547,7 +1577,7 @@ export function mount(host, build, o) {
       root.setAttribute('data-silo-build', st.build.id);
       if (st.did && st.did.lines && st.panel === 'lines' && !Object.keys(st.lines).length) st.panel = null;
       st.wait = st.draft = false; st.versions = null; st.did = st.base = st.filled = st.offer = null; delete st.build.removed_rows;
-      kept(row);
+      kept(clockIs(patch, row, r.data));
       // Typed while it was saving: that saves itself next.
       st.dirty = st.touched = st.seq !== seq;
       if (o.onSaved) o.onSaved(clone(st.build));
@@ -2324,6 +2354,8 @@ export function mount(host, build, o) {
     /** Drawn again where nobody is typing. */
     redraw() { if (!st.arranging && !root.contains(document.activeElement)) draw(); },
     schedule() { st.panel = 'schedule'; draw(); },
+    /** Its clock was changed elsewhere on this page: what is saved from here says the same. */
+    clock(schedule, next) { for (const b of [st.build, st.saved, st.base]) if (b) { b.schedule = schedule || null; b.next_run_at = next || null; } if (!st.arranging) paintHead(); },
     /** The header again, once a switch it depends on is known. */
     head() { if (!st.arranging) paintHead(); freshBriefs(); } };
 }

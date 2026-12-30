@@ -79,6 +79,7 @@ const MUTATIONS = {
   liveanybill: [' && ours.includes(body.p_key)', '', 'live/findings.mjs'],
   liveplaces: ['Object.values(a).every(Boolean) && flat(a) === flat(b)', 'true', 'live/arrange.mjs'],
   livefailedread: ['!theirs.error && Array.isArray(theirs.data) && theirs.data.length === 0', '!(theirs.data || []).length', 'live/tracker-views.mjs'],
+  livechoice: [" && body?.p_area === 'purchasing' && body.p_stance === 'first'", '', 'live/workflows.mjs'],
   livewide: ['OWNED.filter((x) => tables.includes(x))', 'OWNED'],
   livetwice: ['holds.length === ids.length && ', '', 'live.mjs'],
   raiseany: ["  if (!script.raises || method !== 'POST') return false;", "  if (method !== 'POST') return false;", 'live.mjs'],
@@ -99,7 +100,7 @@ assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
 const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
 mkdirSync(join(dir, 'live'), { recursive: true });
-for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs', 'live/email-links.mjs', 'live/arrange.mjs', 'live/invoice-steps.mjs', 'live/reply-bell.mjs', 'live/briefs.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs', 'live/email-links.mjs', 'live/arrange.mjs', 'live/invoice-steps.mjs', 'live/reply-bell.mjs', 'live/briefs.mjs', 'live/workflows.mjs']) copyFileSync(join(BANK, f), join(dir, f));
 writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
   .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 writeFileSync(join(dir, 'live/tracker-views.mjs'), readFileSync(join(dir, 'live/tracker-views.mjs'), 'utf8').replaceAll("'../../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
@@ -511,6 +512,12 @@ test('the reply play hands its answers to a run as the runner writes them', asyn
   // The status a run left is one the query never returns, or a re-read that never happened looks the same.
   assert.ok(R.row('x').Status && !R.build('desktop').spec.sources[0].sql.includes(R.row('x').Status));
   assert.equal(R.row('x')._look, undefined); assert.equal(R.may('silo_handoff_send'), false);
+});
+
+test('the workflows play makes one choice about what comes first, and no other', async () => {
+  const W = await import(pathToFileURL(join(dir, 'live/workflows.mjs')).href);
+  assert.equal(W.may('silo_today_prefer', { p_area: 'purchasing', p_stance: 'first' }), true);
+  for (const [rpc, body] of [['silo_today_prefer', { p_area: 'cash', p_stance: 'first' }], ['silo_today_prefer', { p_area: 'purchasing', p_stance: 'fewer' }], ['silo_today_prefer'], ['silo_handoff_send', {}], ['insert silo_mcp_connections', {}]]) assert.equal(W.may(rpc, body), false, rpc);
 });
 
 test('a live play finds its users and changes nobody', async () => {

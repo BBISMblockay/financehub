@@ -369,6 +369,9 @@ test('fill reads each row through the caller\'s own connection, read tools only,
   const writes = await ask({ detail: { ...detail, tool: 'send_email' } });
   assert.deepEqual([writes.unread, writes.patches.m1.n, models.length], [1, 1, 1]);
   assert.deepEqual(await ask({ rows: [] }), { ok: true, patches: {}, unread: 0, stopped: null });
+  // Bound to a mailbox that is gone, another of its name is not read.
+  const gone = await ask({ connection_id: '99999999-9999-4999-8999-999999999999' });
+  assert.deepEqual([gone.unread, gone.patches.m1.full, models.length], [1, undefined, 1]);
 });
 
 test('a brief is written only for the owner of a saved build, where briefs are on', async () => {

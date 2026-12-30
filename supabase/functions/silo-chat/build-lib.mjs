@@ -156,6 +156,19 @@ export const buildToolFor = (views, briefs = false) => (briefs ? FULL_TOOL : vie
 export const BUILD_RULE = `BUILDS ON THE CANVAS. Anything the person asks to see together, keep, track, revisit or have happen on its own (a dashboard, report, tracker, list, board, checklist, plan, what-if, "every morning…") is ONE build, made with compose_silo_build. Read first (SILO's reports or rollups, one statement per figure; a connected app with call_connected_tool), then compose from what ran. A tracker is a build with an editable grid: source columns from the read, plus the person's own columns (Status, Owner, Notes) that survive every refresh, with a starting value, or an instruction SILO fills them by, where the person wants that done for them. A connected app's rows belong in a grid whose source is that read (C1) with its id as key. \`instructions\` is the build in the person's own terms, one short plain line each, in their language: purpose (what it is for), reads, shows, writes (each column SILO fills, and with what), order, runs. Write every line that applies, so that together they say exactly what this build does and nothing it does not: never a query, a tool or a field name. On a change, a line it does not touch stays as it is. Ask for a schedule only when the person said when. Never say you cannot build, save, schedule or share something, never send them to another page or builder, and never mention the buttons: the person can see them.`;
 
 /** The build being revised or forked, as the page sent it. Untrusted data. */
+const boxed = (x) => (typeof x?.connection_id === 'string' && UUID.test(x.connection_id) ? { connection_id: x.connection_id } : {});
+/** Which connection a read for this build goes to, where the build is bound to
+ *  one: the model names a label, and two connections can share it. `rows` are
+ *  the ones this person has; null reads by the label, as for any other. */
+export function boundRead(context, rows, label) {
+  const said = (v) => String(v ?? '').trim().toLowerCase(), name = said(label);
+  const grid = (Array.isArray(context?.spec?.blocks) ? context.spec.blocks : []).find((b) => b?.type === 'grid');
+  const bound = [...(context?.spec?.sources || []).filter((s) => s.kind === 'app'), ...(grid?.replies ? [grid.replies] : [])].filter((x) => boxed(x).connection_id);
+  // Under the name it has now, else the name it had: gone, that read is refused.
+  const here = (rows || []).find((r) => said(r.label) === name && bound.some((x) => x.connection_id === r.id));
+  return here?.id ?? bound.find((x) => said(x.connection) === name)?.connection_id ?? null;
+}
+
 export function cleanBuildContext(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const title = text(raw.title, 100);
@@ -169,7 +182,7 @@ export function cleanBuildContext(raw) {
     if (s.kind === 'app' && text(s.connection, 80) && text(s.tool, 120)) {
       return [{ id, kind: 'app', connection: text(s.connection, 80), tool: text(s.tool, 120),
         arguments: s.arguments && typeof s.arguments === 'object' && !Array.isArray(s.arguments) ? s.arguments : {},
-        ...(text(s.rows_path, 120) ? { rows_path: text(s.rows_path, 120) } : {}) }];
+        ...(text(s.rows_path, 120) ? { rows_path: text(s.rows_path, 120) } : {}), ...boxed(s) }];
     }
     return [];
   });
@@ -201,7 +214,8 @@ export function revisionOf(context) {
 }
 
 /** Where the blocks stand is the person's own, and not the model's to read or change. */
-const unplaced = (spec) => (Array.isArray(spec?.blocks) ? { ...spec, blocks: spec.blocks.map((b) => { if (!b || typeof b !== 'object') return b; const { at: _at, ...rest } = b; if (b.type === 'brief') { delete rest.lines; delete rest.of; } return rest; }) } : spec);
+const unplaced = (whole) => unlaid({ ...whole, sources: (whole?.sources || []).map(({ connection_id: _c, ...s }) => s) });
+const unlaid = (spec) => (Array.isArray(spec?.blocks) ? { ...spec, blocks: spec.blocks.map((b) => { if (!b || typeof b !== 'object') return b; const { at: _at, ...rest } = b; if (b.type === 'brief') { delete rest.lines; delete rest.of; } if (rest.replies) { const { connection_id: _c, ...r } = rest.replies; rest.replies = r; } return rest; }) } : spec);
 
 export function buildContextMessage(context, kind) {
   const head = 'This is a SILO build request on the canvas: call compose_silo_build. Use SILO reads (and the connected-app read tool, when listed) only where the build needs data. Nothing is saved, sent or scheduled until the person presses Save.';
@@ -306,7 +320,7 @@ function provenReplies(raw, columns, was, appReads, key) {
   const connection = ran?.connection || had?.connection;
   if (!connection) return { replies: null, why: `replies: run ${REPLY_TOOL} on the person's mailbox once in this answer and name it as source` };
   if (!key) return { replies: null, why: 'replies needs the grid\'s `key`: the source field that names each row' };
-  const said = cleanReplies({ ...raw.replies, connection }, columns);
+  const said = cleanReplies({ ...raw.replies, connection, connection_id: (ran || had).connection_id }, columns);
   return said ? { replies: said } : { replies: kept, why: 'replies needs `to`, `name` and `since` as columns with a `field`, and `words` as a text column with no field, fill or start' };
 }
 
@@ -332,7 +346,7 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
     if (typeof sql === 'string' && !isDiagnosticSql(sql)) ran.set(q.result_id, { id: q.result_id, kind: 'sql', sql });
   }
   for (const r of appReads || []) {
-    if (r && /^C[1-9]\d*$/.test(r.id)) ran.set(r.id, { id: r.id, kind: 'app', connection: r.connection, tool: r.tool, arguments: r.arguments || {}, structured: r.structured });
+    if (r && /^C[1-9]\d*$/.test(r.id)) ran.set(r.id, { id: r.id, kind: 'app', connection: r.connection, tool: r.tool, arguments: r.arguments || {}, structured: r.structured, ...boxed(r) });
   }
   for (const s of context?.spec?.sources || []) if (!ran.has(s.id)) ran.set(s.id, s);
   const used = new Map();
@@ -484,7 +498,7 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
   }
   const sources = [...used.values()].map((s) => s.kind === 'sql'
     ? { id: s.id, kind: 'sql', sql: s.sql }
-    : { id: s.id, kind: 'app', connection: s.connection, tool: s.tool, arguments: s.arguments || {}, ...(s.rows_path ? { rows_path: s.rows_path } : {}) });
+    : { id: s.id, kind: 'app', connection: s.connection, tool: s.tool, arguments: s.arguments || {}, ...(s.rows_path ? { rows_path: s.rows_path } : {}), ...boxed(s) });
   const schedule = cleanSchedule(input.schedule), scheduleOff = input.schedule?.off === true && context?.mode === 'revise';
   const scheduleOk = schedule && sources.length ? schedule : null;
   const next = (Array.isArray(input.next) ? input.next : []).map((n) => ({ label: text(n?.label, 40), ask: text(n?.ask, 300) }))

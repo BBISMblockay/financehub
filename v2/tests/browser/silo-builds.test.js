@@ -32,6 +32,19 @@ const R = createReporter('silo-builds');
 
 const MUT = process.env.SILO_BUILDS_MUTATION || '';
 const MUTATIONS = {
+  // Stopped in another tab, a copy opened before starts it again when it saves.
+  clockback: ['/silo-builds.mjs', "!sameClock(was.schedule, row.schedule)", "true"],
+  // Its clock, turned off here, is not saved.
+  clockkept: ['/silo-builds.mjs', "!sameClock(was.schedule, row.schedule)", "false"],
+  // The open copy goes on saying it runs.
+  clocksaid: ['/silo-builds.mjs', "if (sameClock(st.build.schedule, row.schedule)) st.build.schedule = now;", ""],
+  // A change asked of SILO reads the first page only from then on.
+  pageslost: ['/silo-builds.mjs', "  samePages(base, out);", ""],
+  // Someone else's build stays bound to their mailbox in this person's copy.
+  boxtheirs: ['/silo-builds.mjs', "st.build.created_by !== o.userId) anyBox(st.build);", "0) anyBox(st.build);"],
+  // Only the first page of a list is read; or the rest is not said.
+  onepage: ['/silo-build-core.mjs', "if (!next || page >= most)", "if (true)"],
+  quietmore: ['/silo-builds.mjs', "if (x.more) unsearched =", "if (0) unsearched ="],
   // A block may name any source, not only the build's own.
   anysource: ['/silo-builds.mjs', "    if (CHART[b.type]) return ids.has(b.source) && sources.find((s) => s.id === b.source).kind === 'sql';", "    if (CHART[b.type]) return true;"],
   // Opening a build reads the connected app by itself.
@@ -377,7 +390,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await until(page, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'));
     const up = (await writes(page, 'silo_builds', 'update'))[0];
     R.ok('an update of that build', up.filters.some((f) => f.col === 'id' && f.val === 'fixture-inserted-id'));
-    R.eq(Object.keys(up.patch).sort().join(','), 'rows,schedule,spec,title');
+    R.eq(Object.keys(up.patch).sort().join(','), 'rows,spec,title', 'and says nothing of a clock it did not change');
     await isSaved(page);
     R.eq(await page.locator('[data-build-unsaved]:visible').count(), 0, 'and it never reads as not saved');
 
@@ -387,7 +400,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
       window.__FIXTURE_RPC__ = window.__FIXTURE_RPC__ || {};
       // What is there now: the save from the other tab.
       const last = window.__QUERIES__.filter((q) => q.table === 'silo_builds' && q._op === 'update').at(-1).patch;
-      window.__FIXTURE_TABLES__.silo_builds = [{ ...JSON.parse(JSON.stringify(last)), id: 'fixture-inserted-id', version: 2, created_by: 'test-user' }];
+      window.__FIXTURE_TABLES__.silo_builds = [{ schedule: { cadence: 'daily', at: '07:00', mode: 'append' }, ...JSON.parse(JSON.stringify(last)), id: 'fixture-inserted-id', version: 2, created_by: 'test-user' }];
     });
     await page.click('[data-build-schedule]'); await page.click('[data-schedule-set]');
     await page.click('[data-build-save]');
@@ -495,7 +508,8 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await until(back, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'));
     R.eq((await writes(back, 'silo_builds', 'insert')).length, 0, 'Save makes no second build');
     const upd = (await writes(back, 'silo_builds', 'update'))[0].patch;
-    R.eq([upd.spec.asks, upd.schedule, upd.rows.length], [['r-1'], BRETT.schedule, 1], 'and keeps its rows and schedule');
+    R.eq([upd.spec.asks, 'schedule' in upd, upd.rows.length], [['r-1'], false, 1], 'keeps its rows, and leaves its schedule as it is');
+    R.ok('which still stands', /Every day/.test(await text(back, '[data-build-schedule-label]')));
     await back.close();
 
     R.test('what was typed and not saved is kept when a chat is reopened', async () => {});
@@ -733,7 +747,9 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     // ── 6: someone else's shared build ─────────────────────────────────
     R.test('a shared build someone else owns can be copied, never saved over', async () => {});
     const theirs = { ...saved, id: 'b-2', title: 'Ops board', created_by: OTHER, shared: true };
-    const { rows: _theirRows, company_entity_id: _co, ...design } = theirs;
+    const { rows: _theirRows, company_entity_id: _co, ...design } = JSON.parse(JSON.stringify(theirs));
+    // Bound to its owner's own mailbox.
+    design.spec.sources.push({ ...GMAIL, id: 'C8', connection_id: 'c1c1c1c1-0000-4000-8000-000000000009' });
     const shared = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds_shared: [design] }, { cachedCompany: CO, ready: READY, rpc: RPC });
     await shared.getByRole('button', { name: 'Workflows', exact: true }).click();
     await shared.getByRole('button', { name: 'Boards', exact: true }).click();
@@ -748,6 +764,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await shared.click('[data-build-save]');
     await until(shared, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'insert'));
     R.eq((await writes(shared, 'silo_builds', 'insert'))[0].rows.forked_from, 'b-2', 'the copy is the person\'s own');
+    R.eq((await writes(shared, 'silo_builds', 'insert'))[0].rows.spec.sources.filter((x) => x.id === 'C8').map((x) => [x.connection, x.connection_id]), [['Gmail', undefined]], 'and reads their Gmail, not the owner\'s');
     R.eq((await writes(shared, 'silo_builds', 'update')).length, 0, 'theirs is untouched');
     await shared.close();
 
@@ -1488,6 +1505,46 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await tk.click('[data-build-run]');
     await until(tk, () => !!document.querySelector('[data-build-checked]'));
     R.eq((await edges(tk, 'silo-action-run')).length, 0);
+    await tk.close();
+
+    const RUNS = { cadence: 'daily', at: '07:00', mode: 'refresh' };
+    const stoppedElsewhere = (p) => p.evaluate(() => { Object.assign(window.__FIXTURE_TABLES__.silo_builds[0], { schedule: null, next_run_at: null }); });
+    for (const [name, change] of [['typed in', async (p) => { await p.fill('tr[data-row="b"] [aria-label="Action Item"]', 'typed after'); await p.dispatchEvent('tr[data-row="b"] [aria-label="Action Item"]', 'change'); }],
+      ['changed and saved', async (p) => { await p.click('th[data-col="Status"] [data-col-edit]'); await p.fill('[data-col-menu] [aria-label="Column name"]', 'Where it is'); await p.click('[data-col-apply]'); await p.click('[data-build-save]'); }]]) {
+      R.test('stopped in another tab, a copy opened before and ' + name + ' does not start it again', async () => {});
+      tk = await openTrack(TRACK({ schedule: RUNS, next_run_at: '2027-01-01T15:00:00Z' }), { body: {} });
+      R.ok('it runs', /Every day/.test(await text(tk, '[data-build-schedule-label]')));
+      await stoppedElsewhere(tk); await change(tk);
+      await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 4);
+      R.eq((({ schedule, next_run_at }) => ({ schedule, next_run_at }))(await stored(tk)), { schedule: null, next_run_at: null }, 'still stopped');
+      await until(tk, () => !document.querySelector('[data-build-schedule-label]'));
+      R.ok('and the copy says so', true);
+      await tk.close();
+    }
+    R.test('its clock turned off here is saved', async () => {});
+    tk = await openTrack(TRACK({ schedule: RUNS }), { body: {} });
+    await more(tk, '[data-build-schedule]').catch(() => tk.click('[data-build-schedule]')); await tk.click('[data-schedule-off]'); await tk.click('[data-build-save]');
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version === 4);
+    R.eq((await stored(tk)).schedule, null);
+    await tk.close();
+
+    R.test('bound to one mailbox: every page is read from that one, up to what it allows, and the rest is said', async () => {});
+    const BOX = 'c1c1c1c1-0000-4000-8000-000000000001', bound = TRACK(); bound.spec = { ...bound.spec, sources: [{ ...GMAIL, connection_id: BOX, pages: 2 }] };
+    const page1 = (id, next) => ({ body: { ok: true, structured: { threads: [{ id, subject: id }], nextPageToken: next } } });
+    tk = await openTrack(bound, [page1('x1', 'p2'), page1('x2', 'p3'), { body: { ok: true, patches: {} } }]);
+    await tk.click('[data-build-run]');
+    await until(tk, () => /More than 2 matched, not all were read/.test((document.querySelector('[data-build-checked]') || {}).textContent || ''));
+    const asked = (await edges(tk, 'silo-action-run')).filter((c) => c.tool === GMAIL.tool);
+    R.eq(asked.map((c) => [c.connection_id, c.arguments.pageToken || '']), [[BOX, ''], [BOX, 'p2']]);
+    R.ok('both pages came in', (await order(tk)).includes('x1') && (await order(tk)).includes('x2'));
+    const carried = await tk.evaluate((b) => { const clone = (x) => JSON.parse(JSON.stringify(x)), B = window.SiloBuilds, was = B.normalise(b), said = B.contextOf(was, 'revise');
+      // As silo-chat hands it back: which mailbox, and nothing of pages.
+      const kept = clone(said.spec); delete kept.sources[0].pages;
+      const back = B.applyRevision(was, B.normalise({ title: was.title, spec: kept, revision: 'revise' }), 'revise');
+      const other = clone(said.spec); delete other.sources[0].connection_id;
+      const byName = B.applyRevision(was, B.normalise({ title: was.title, spec: other, revision: 'revise' }), 'revise');
+      return [said.spec.sources[0].connection_id, back.spec.sources[0].pages, byName.spec.sources[0].connection_id]; }, bound);
+    R.eq(carried, [BOX, 2, undefined], 'a change is told which, reads as far, and rows read by a name are never called that mailbox\'s');
     await tk.close();
 
     R.test('leaving right after typing still saves it, and the list opens it as typed', async () => {});

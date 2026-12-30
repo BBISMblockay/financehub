@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BUILD_TOOL, buildToolFor, viewsOn, briefsOn, BUILD_RULE, RECORD_KEYS, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
+import { BUILD_TOOL, buildToolFor, viewsOn, briefsOn, BUILD_RULE, RECORD_KEYS, cleanBuild, cleanBuildContext, boundRead, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 
 const SALES = 'select sum(net_sales) as net_sales from sales_by_day';
 const log = [{ result_id: 'R1', ok: true }, { result_id: 'R2', ok: false }, { result_id: 'R3', ok: true }];
@@ -342,4 +342,23 @@ test('a change keeps the brief\'s words, the checks and "no money actions", whic
   assert.deepEqual([again.spec.money, by.brief.lines, by.brief.of, by.filters.columns, by.grid.pay], ['off', [{ t: 'Mill asks for a reply.', rows: ['1'] }], '1-abc', ['Sort', 'Due'], { column: 'Sort', is: ['Bill'] }]);
   const other = cleanBuild({ title: 'Executive watch', blocks: [{ type: 'brief', title: 'Today', view: { where: [{ column: 'Kind', is: ['Bill'] }] } }, { type: 'grid', source: 'S1', key: 'id', columns: made.spec.blocks.find((x) => x.type === 'grid').columns }] }, { context, briefs: true });
   assert.equal(other.spec.blocks.find((x) => x.type === 'brief').lines, undefined, 'about other rows, it is written again');
+});
+
+test('a build bound to one mailbox: read from that one under whatever name it has, the model never shown which', () => {
+  const MINE = 'c1c1c1c1-0000-4000-8000-000000000001', SHARED = 'c1c1c1c1-0000-4000-8000-000000000002';
+  const columns = [{ name: 'PO', type: 'text', field: 'po' }, { name: 'Sent to', type: 'text', field: 'to' }, { name: 'Sent', type: 'date', field: 'sent' }, { name: 'They said', type: 'text' }];
+  const replies = { connection: 'Gmail', connection_id: MINE, to: 'Sent to', name: 'PO', since: 'Sent', words: 'They said' };
+  const context = cleanBuildContext({ title: 'Late', spec: { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', connection_id: MINE, tool: 'search_threads' }], blocks: [{ type: 'grid', title: 'Orders', source: 'C1', key: 'po', columns, replies }] } });
+  assert.ok(!buildContextMessage(context, 'tracker').includes(MINE));
+  assert.equal(boundRead(context, [{ id: SHARED, label: 'Gmail' }, { id: MINE, label: 'Gmail' }], 'gmail'), MINE);
+  assert.equal(boundRead(context, [{ id: SHARED, label: 'Gmail' }], 'Gmail'), MINE, 'gone, it is asked for and refused, not swapped');
+  assert.equal(boundRead(context, [{ id: MINE, label: 'Work mail' }], 'Work mail'), MINE, 'renamed');
+  assert.equal(boundRead(context, [{ id: SHARED, label: 'Linear' }], 'Linear'), null, 'another app is read by its name');
+  assert.equal(boundRead(null, [{ id: MINE, label: 'Gmail' }], 'Gmail'), null);
+  // Not read again: it stands as it was, bound.
+  const b = cleanBuild({ title: 'Late', blocks: [{ type: 'grid', title: 'Orders', source: 'S1', key: 'po', columns }] }, { context });
+  assert.deepEqual([b.spec.sources[0].connection_id, b.spec.blocks[0].replies.connection_id], [MINE, MINE]);
+  // Said again by the model, with an id of its own making.
+  const said = cleanBuild({ title: 'Late', blocks: [{ type: 'grid', title: 'Orders', source: 'S1', key: 'po', columns, replies: { ...replies, connection_id: SHARED } }] }, { context });
+  assert.equal(said.spec.blocks[0].replies.connection_id, MINE);
 });

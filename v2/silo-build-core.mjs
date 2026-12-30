@@ -98,6 +98,22 @@ export function requireRowArray(value) {
 // that is plainly empty -- Gmail's `{}` for "no matches" -- is zero new rows
 // rather than a failure. Anything else without rows still fails, and
 // replacing reads keep failing closed on `{}` too.
+/** An app's list, page after page where the source asks for it (`pages`) and
+ *  the app hands on a `nextPageToken`. `more`: it had more than that. */
+export const PAGES_MAX = 5;
+export async function readPages(source, read, rowsOf) {
+  const most = Number.isInteger(source.pages) ? Math.min(Math.max(source.pages, 1), PAGES_MAX) : 1, rows = [];
+  let args = source.arguments || {};
+  for (let page = 1; ; page++) {
+    const got = await read(args);
+    rows.push(...rowsOf(got));
+    let said = got?.structured;
+    if (said == null) { try { said = JSON.parse(got?.text || 'null'); } catch { said = null; } }
+    const next = most > 1 ? text(said?.nextPageToken, 2000) : '';
+    if (!next || page >= most) return { rows, more: !!next };
+    args = { ...args, pageToken: next };
+  }
+}
 export function appResultRows(reply, path, { columns = [], key = null } = {}, { allowEmpty = false } = {}) {
   const validate = (rows) => {
     const valid = requireRowArray(rows);
@@ -360,7 +376,8 @@ export function cleanReplies(raw, columns) {
   const connection = text(raw?.connection, 80), to = col(raw?.to, from), name = col(raw?.name, from), since = col(raw?.since, from), words = col(raw?.words, free('text'));
   if (!connection || !to || !name || !since || !words) return null;
   const date = col(raw.date, free('date')), link = col(raw.link, free('link'));
-  return { connection, to, name, since, words, ...(date ? { date } : {}), ...(link ? { link } : {}) };
+  const id = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(raw.connection_id || '') ? { connection_id: raw.connection_id } : {};
+  return { connection, ...id, to, name, since, words, ...(date ? { date } : {}), ...(link ? { link } : {}) };
 }
 
 /** The arguments of one row's second read. */

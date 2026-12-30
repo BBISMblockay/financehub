@@ -17,6 +17,11 @@
 //   replysame  the same newest rows are looked for every run
 //   replyholds rows are not stored when the mailbox cannot be searched
 //   replyid    a later message with the same words is not put on record
+//   boxname    a list is read from whichever connection has the name, not the one it is bound to
+//   fillname   so is each row's full text
+//   replyname  so are the replies
+//   onepage    only the first page of an app's list is read
+//   quietmore  a list longer than what was read is recorded as a clean run
 //   vaguenote  a refused answer is recorded only as "could not be read", not what was wrong
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -26,7 +31,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_RUNNER_MUTATION || '';
-const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown', 'stalemerge', 'emptyfails', 'anyempty', 'vaguenote', 'replytyped', 'replyquiet', 'replyholds', 'replystale', 'replysame', 'replyreplay', 'replyid'];
+const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown', 'stalemerge', 'emptyfails', 'anyempty', 'vaguenote', 'replytyped', 'replyquiet', 'replyholds', 'replystale', 'replysame', 'replyreplay', 'replyid', 'boxname', 'fillname', 'replyname', 'onepage', 'quietmore'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const FN = new URL('../../supabase/functions/', import.meta.url);
 const dir = await mkdtemp(join(tmpdir(), 'build-run-'));
@@ -41,7 +46,12 @@ if (MUT === 'emptyfails') await swap('silo-build-run/handler.mjs', "    const al
 if (MUT === 'anyempty') await swap('_shared/silo-build-core.mjs', "rowObject(value) && Object.values(value).every((v) => Array.isArray(v) && v.length === 0)", "rowObject(value)");
 if (MUT === 'vaguenote') await swap('silo-build-run/handler.mjs', "error instanceof Refusal || error?.silo_build_core ? error.message", "error instanceof Refusal ? error.message");
 if (MUT === 'replytyped') await swap('_shared/silo-reply-match.mjs', "if (was !== '' && (was === v || ai !== was)) continue;", "if (was !== '' && was === v) continue;");
-if (MUT === 'replyquiet') await swap('silo-build-run/handler.mjs', "const outcome = looked?.unread ? 'partial' : 'ok';", "const outcome = 'ok';");
+if (MUT === 'replyquiet') await swap('silo-build-run/handler.mjs', "const outcome = looked?.unread || fresh.more ? 'partial' : 'ok';", "const outcome = 'ok';");
+if (MUT === 'boxname') await swap('silo-build-run/handler.mjs', "connectionId: source.connection_id, toolName: source.tool", "toolName: source.tool");
+if (MUT === 'fillname') await swap('silo-build-run/handler.mjs', "connectionId: source.connection_id, toolName, args", "toolName, args");
+if (MUT === 'replyname') await swap('silo-build-run/handler.mjs', "connectionId: grid.replies.connection_id, ", "");
+if (MUT === 'onepage') await swap('_shared/silo-build-core.mjs', "if (!next || page >= most)", "if (true)");
+if (MUT === 'quietmore') await swap('silo-build-run/handler.mjs', "if (all.more) rows.more = true;", "");
 if (MUT === 'replystale') await swap('_shared/silo-reply-match.mjs', "if (!of || (r._look && r._look.of) !== of) {", "if (false) {");
 if (MUT === 'replyreplay') await swap('silo-build-run/handler.mjs', "if (grid.replies && readState(", "if (false && readState(");
 if (MUT === 'replysame') await swap('_shared/silo-reply-match.mjs', "a.last - b.last || ", "");
@@ -337,4 +347,40 @@ test('the person stopped it looking while it ran: the answers are not laid in', 
   const db = fakeDb({ reads: POS, latest: { version: 4, spec, schedule: base.schedule, rows: [] } });
   assert.equal(await H.runBuild({ db, build: base, read: answers([]) }), 'skipped');
   assert.equal(stored(db).at(-1).p_rows, null);
+});
+
+const BOX = 'cccccccc-0000-4000-8000-000000000001';
+const mailBuild = (source = {}, over = {}) => build({ schedule: { cadence: 'daily', at: '07:00', mode: 'append' }, rows: [],
+  spec: { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', connection_id: BOX, tool: 'search_threads', arguments: { query: 'invoice' }, ...source }],
+    blocks: [{ type: 'grid', source: 'C1', key: 'id', rows_path: 'threads', columns: [{ name: 'Subject', type: 'text', field: 'subject' }], detail: { tool: 'get_thread', argument: 'threadId', text: 'body' } }] }, ...over });
+
+test('bound to one mailbox, every read names that one, never only its name', async () => {
+  const seen = [], read = async (q) => { seen.push([q.toolName, q.connectionId]); return q.toolName === 'get_thread' ? { ok: true, structured: { body: 'Full words' } } : { ok: true, structured: { threads: [{ id: 't1', subject: 'Invoice' }] } }; };
+  await H.runBuild({ db: fakeDb(), build: mailBuild(), read });
+  assert.deepEqual(seen, [['search_threads', BOX], ['get_thread', BOX]]);
+  seen.length = 0;
+  const b = late(); b.spec.blocks[0].replies = { ...REPLIES, connection_id: BOX };
+  await H.runBuild({ db: fakeDb({ reads: POS }), build: b, read });
+  assert.ok(seen.length && seen.every((x) => x[1] === BOX));
+});
+
+test('the mailbox is gone and a shared one has its name: the run fails and nothing is read', async () => {
+  const db = fakeDb();
+  assert.equal(await H.runBuild({ db, build: mailBuild(), fetchImpl: async () => { throw new Error('read'); }, now: () => new Date() }), 'failed');
+  assert.match(stored(db)[0].p_note, /No connected system called "Gmail"/);
+});
+
+test('an app\'s list is read page after page, up to what the source allows, and the rest is said', async () => {
+  const mail = (n) => async (q) => {
+    if (q.toolName !== 'search_threads') return { ok: true, structured: { body: 'x' } };
+    const at = Number(q.args.pageToken || 0), threads = Array.from({ length: Math.min(50, n - at) }, (_, i) => ({ id: 't' + (at + i), subject: 'S' + (at + i) }));
+    return { ok: true, structured: { threads, ...(at + 50 < n ? { nextPageToken: String(at + 50) } : {}) } };
+  };
+  const all = fakeDb();
+  assert.equal(await H.runBuild({ db: all, build: mailBuild({ pages: 4 }), read: mail(120) }), 'ok');
+  assert.equal(new Set(stored(all)[0].p_rows.map((r) => r._key)).size, 120);
+  const some = fakeDb();
+  assert.equal(await H.runBuild({ db: some, build: mailBuild({ pages: 2 }), read: mail(120) }), 'partial');
+  assert.equal(stored(some)[0].p_rows.length, 100);
+  assert.match(stored(some)[0].p_note, /More than 100 matched, not all were read\./);
 });

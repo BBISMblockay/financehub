@@ -2291,7 +2291,7 @@ async function fillBuildRows({ body, caller, admin, env, fetchImpl, now, userId 
     rows, columns, detail, purpose: body.purpose, deadline: Date.now() + FILL_MS,
     read: async (toolName, args) => {
       visible ||= list();
-      return readVisibleConnection({ rows: await visible, label: String(body.connection || '').trim(), toolName, args, admin, fetchImpl, now, userId });
+      return readVisibleConnection({ rows: await visible, label: String(body.connection || '').trim(), connectionId: typeof body.connection_id === 'string' ? body.connection_id : undefined, toolName, args, admin, fetchImpl, now, userId });
     },
     ai: { db: admin, fetchImpl, apiKey: env('ANTHROPIC_API_KEY'), model: env('BUILD_FILL_MODEL'), companyId: company, userId, sourceRef: build, newId: () => crypto.randomUUID() },
   });

@@ -158,7 +158,7 @@
       s.dataset.group = title;
       return s;
     }
-    var run = 0;
+    var run = 0, flow = null;   // the workflow whose steps are open
     /** One press, once, and the list read again: what it says is what is saved. */
     function press(fn) {
       return async function (ev) {
@@ -170,7 +170,7 @@
     async function drawMine() {
       var turn = ++run;
       if (!mine.childElementCount) mine.append(el('p', 'tc-muted', 'Reading…'));
-      var got = await h.recurring();
+      var both = await Promise.all([h.recurring(), h.workflows()]), got = both[0];
       if (turn !== run) return;
       var g = h.grant();
       map.bg.className = 'bcn-btn';
@@ -184,10 +184,12 @@
       bg.setAttribute('aria-label', g ? 'Stop working while you are away' : 'Work while you are away');
       var out = desk ? order(desk) : [];
       var offers = h.suggestions();
-      if (offers.length) out.push(group('Suggested', offers.map(suggestion)));
+      if (offers.length || both[1]) out.push(group('Suggested', offers.map(suggestion), ''));
+      if (both[1]) out[out.length - 1].append(el('p', 'tc-control-bad', both[1]));
       out.push(group('Recurring', got.rows.map(function (r) {
         var acts = [];
         if (r.pause) acts.push(button(r.paused ? 'Resume' : 'Pause', 'bcn-btn--ghost', press(r.pause)));
+        if (r.stop) acts.push(button('Stop', 'bcn-btn--ghost', press(r.stop)));
         if (r.open) acts.push(button('Edit', 'bcn-btn--ghost', function () { map.dialog.close(); r.open(); }));
         if (r.href) { var a = el('a', 'bcn-btn bcn-btn--ghost', 'Open'); a.href = r.href; a.target = '_blank'; a.rel = 'noopener'; acts.push(a); }
         return line({ title: r.title, note: r.note, bad: r.bad, pill: r.pill, why: r.why, acts: acts });
@@ -196,6 +198,10 @@
       out = out.concat(away);
       var told = h.choices();
       if (told.length) out.push(group('What you told SILO', told.map(function (c) { return line({ title: c.title, note: c.note, acts: [button('Undo', 'bcn-btn--ghost', press(c.undo))] }); })));
+      var opened = flow && offers.filter(function (s) { return s.key === flow; })[0];
+      if (!opened) flow = null;
+      mine.classList.toggle('has-flow', !!opened);
+      if (opened) { var rest = el('div', 'tc-control-rest'); rest.append.apply(rest, out); out = [rest, steps(opened)]; }
       mine.replaceChildren.apply(mine, out);
       if (held) { var again = Array.prototype.filter.call(mine.querySelectorAll('button'), function (b) { return b.textContent === held; })[0] || parts[1].tab; again.focus(); }
     }
@@ -225,7 +231,30 @@
       if (fewer.length) out.push(group('Show fewer', fewer.map(remove)));
       return out;
     }
+    /* What it does, step by step, and which of those are the person's press. */
+    function steps(s) {
+      var a = el('aside', 'bcn-card tc-control-flow'), top = el('header'), shut = button('×', 'bcn-btn--ghost', function () { show(null); });
+      a.setAttribute('aria-label', s.title); shut.setAttribute('aria-label', 'Close steps');
+      top.append(el('h3', null, s.title), shut);
+      var ol = el('ol');
+      s.flow.steps.forEach(function (x) { var li = el('li', null, x[0]); li.append(el('span', x[1] ? 'tc-control-you' : null, x[1] ? 'You press' : 'SILO')); ol.append(li); });
+      a.append(top, el('p', 'tc-muted', s.when), ol, el('p', null, s.flow.stop),
+        s.mail ? button('Turn on', 'bcn-btn--primary', press(function () { return h.turnOnWorkflow(s.flow.key); }))
+          : button('Connect Gmail', 'bcn-btn--primary', function () { map.dialog.close(); h.connect(); }));
+      return a;
+    }
+    async function show(key) {
+      var was = flow; flow = key;
+      await drawMine();
+      var to = key ? mine.querySelector('.tc-control-flow header button') : mine.querySelector('[data-flow="' + was + '"]');
+      if (to) to.focus({ preventScroll: true });
+      if (key) map.dialog.scrollTop = 0;
+    }
     function suggestion(s) {
+      if (s.kind === 'workflow') {
+        var see = button('See steps', '', function () { void show(s.key); }); see.dataset.flow = s.key; see.setAttribute('aria-expanded', String(flow === s.key));
+        return line({ title: s.title, note: s.why, acts: [see, button('Not for me', 'bcn-btn--ghost', press(function () { return h.decline(s.key); }))] });
+      }
       return line({ title: s.title, note: s.why + (s.kind === 'watch' ? ' · ' + s.offer.cadence + ', for the whole workspace' : ''), acts: [
         s.kind === 'prefer' ? button(s.stance === 'first' ? 'Put first' : 'Show fewer', '', press(function () { return h.prefer(s.area, s.stance, 'accepted'); }))
           : s.kind === 'watch' ? button('Start watching', '', press(function () { return h.startWatch(s.offer); }))
