@@ -99,11 +99,18 @@ function namesDay(words, date, from) {
  *  and nothing else that could be one. A model gets business days wrong. What
  *  stands around them in the row can say otherwise: a range, a part of a day,
  *  or a count from some other day ("30 days after delivery"). */
-const COUNT_ELSEWHERE = /\d\s*(?:[.,–—-]|to|or|and)\s*\d+\s*(?:(?:business|working|calendar)\s+)?(?:day|week|hour)|(?:day|week|hour)s?\s+(?:before|after|from|of|prior|following|until|till|past|past due|overdue|late|ago)\b(?!\s+(?:today|now|receipt|receiving|this)\b)/;
-function countedDay(words, base, row) {
-  const flat = (v) => String(v ?? '').normalize('NFKC').toLowerCase().replace(/[*_\s]+/g, ' ').trim(), w = flat(words), all = flat(row), i = all.indexOf(w);
-  if (COUNT_ELSEWHERE.test(i < 0 ? w : all.slice(Math.max(0, i - 8), i + w.length + 24))) return undefined;
-  const said = plain(String(words ?? '').toLowerCase().replace(/\p{L}+/gu, (w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w)));
+const flat = (v) => String(v ?? '').normalize('NFKC').toLowerCase().replace(/[*_\s]+/g, ' ').trim();
+const numbered = (v) => plain(String(v ?? '').toLowerCase().replace(/\p{L}+/gu, (w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w)));
+const COUNTS = / ((\d+|an?) (business |working |calendar )?(day|week|hour)s?|net \d+) /;
+const COUNT_ELSEWHERE = /\d\s*(?:[.,–—-]|to|or|and)\s*\d+\s*(?:(?:business|working|calendar)\s+)?(?:day|week|hour)|(?:(?:day|week|hour)s?|\bnet \d+),?\s+(?:before|after|from|of|prior|following|until|till)\b(?!\s+(?:today|now|receipt(?! of (?!this))|receiving this|this (?:email|message|letter|notice))\b)/;
+function countsElsewhere(words, row) {
+  const w = flat(words), all = flat(row), i = all.indexOf(w);
+  return COUNTS.test(numbered(words)) && COUNT_ELSEWHERE.test(i < 0 ? w : all.slice(Math.max(0, i - 8), i + w.length + 40));
+}
+/** The column holding the day the message was sent, by what its source calls it. */
+const isSent = (field, row) => { const last = String(field || '').split('.').pop(); return /^(internal_?date|(sent|received)(_?(at|on|date|date_?time))?|(date|time)_?(sent|received)|message_?date)$/i.test(last) || (!!row._full && /^(date|timestamp)$/i.test(last)); };
+function countedDay(words, base) {
+  const said = numbered(words);
   const counts = [...said.matchAll(/(?<= )(?:(\d{1,3}) (business |working |calendar )?(days?|weeks?|hours?)(?! (?:past due|overdue|late|ago) )|net (\d{1,3}))(?= )/g)];
   if (counts.length !== 1) return undefined;
   const [, n, how, unit, net] = counts[0], at = new Date(base + 'T12:00:00Z');
@@ -124,17 +131,21 @@ function asksField(fill, name) {
 export function dateFromRow(col, date, words, row, columns, today) {
   const { from, text } = rowForFill(row, columns, 0);
   if (!plain(words).trim()) return undefined;
-  const stamps = [], tells = text ? [text] : [];
+  const stamps = [], sent = [], tells = text ? [text] : [];
   for (const [name, value] of Object.entries(from)) {
     const c = columns.find((x) => x.name === name), v = String(value).trim();
     const stamp = c?.type === 'date' || isStamp(v);
     if (stamp) stamps.push(v);
+    if (stamp && isSent(c?.field, row)) sent.push(v);
     if (!stamp || asksField(col.fill, name)) tells.push(v.replace(/(\d)T(\d)/, '$1 $2'));
   }
-  const days = stamps.flatMap(stampDays);
   const told = tells.find((t) => holds(t, words));
   if (told === undefined) return undefined;
-  return date && namesDay(words, date, days.length ? days : [today]) ? date : countedDay(words, days[0] || today, told);
+  // A count needs the one day it starts from: when the message was sent.
+  const counts = COUNTS.test(numbered(words)), sentOn = sent.map(stampDays), one = new Set(sentOn.map((d) => d[0])).size === 1 && !countsElsewhere(words, told) ? sentOn[0] : [];
+  const days = counts ? one : stamps.length ? stamps.flatMap(stampDays) : [today];
+  if (date && namesDay(words, date, days)) return date;
+  return counts && one.length ? countedDay(words, one[0]) : undefined;
 }
 
 async function callModel({ fetchImpl, apiKey, body, deadline, clock }) {

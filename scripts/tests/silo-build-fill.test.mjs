@@ -20,6 +20,7 @@
 //   uncounted  a count of days the model got wrong leaves the cell blank
 //   weekendcounts Saturday and Sunday are business days
 //   elsewhere  "30 days after delivery" is counted from the day it was sent
+//   anystamp   any date in the row is taken for the day it was sent
 //   rownames   a source field called row stands in for the row's number
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,7 +30,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_FILL_MUTATION || '';
-const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere'];
+const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere', 'anystamp'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const dir = await mkdtemp(join(tmpdir(), 'build-fill-'));
 await cp(new URL('../../supabase/functions/', import.meta.url), dir, { recursive: true });
@@ -53,13 +54,14 @@ if (MUT === 'rownames') await swap(FILL, 'from: about,', 'from: about, ...about,
 if (MUT === 'purposeless') await swap(FILL, 'const system = why ?', 'const system = false ?');
 if (MUT === 'runforgets') await swap(RUN, 'purpose: build.spec?.words?.purpose?.t, ', '');
 if (MUT === 'anydate') await swap(FILL, "if (c.type === 'date' && may", "if (false && may");
-if (MUT === 'uncounted') await swap(FILL, ': countedDay(words, days[0] || today, told)', ': undefined');
+if (MUT === 'uncounted') await swap(FILL, '? countedDay(words, one[0]) :', '? undefined :');
 if (MUT === 'weekendcounts') await swap(FILL, "![0, 6].includes(at.getUTCDay())) left -= 1", 'true) left -= 1');
-if (MUT === 'elsewhere') await swap(FILL, 'if (COUNT_ELSEWHERE.test(', 'if (false && COUNT_ELSEWHERE.test(');
-if (MUT === 'sentday') await swap(FILL, 'date && namesDay(words, date, days.length ? days : [today])', 'date');
+if (MUT === 'elsewhere') await swap(FILL, ' && !countsElsewhere(words, told)', '');
+if (MUT === 'anystamp') await swap(FILL, 'if (stamp && isSent(c?.field, row))', 'if (stamp)');
+if (MUT === 'sentday') await swap(FILL, 'date && namesDay(words, date, days)', 'date');
 if (MUT === 'stampwords') await swap(FILL, 'if (!stamp || asksField(col.fill, name)) tells', 'tells');
 if (MUT === 'anyfield') await swap(FILL, 'asksField(col.fill, name)', "holds(col.fill, name)");
-if (MUT === 'fromtoday') await swap(FILL, 'days.length ? days : [today]', '[today]');
+if (MUT === 'fromtoday') await swap(FILL, 'stamps.length ? stamps.flatMap(stampDays) : [today]', '[today]');
 const F = await import(pathToFileURL(join(dir, FILL)).href);
 const H = await import(pathToFileURL(join(dir, RUN)).href);
 const C = await import(pathToFileURL(join(dir, CORE)).href);
@@ -261,7 +263,13 @@ test('a date goes in only on words of the row that name it', async () => {
   assert.equal(await fill('Update it within 3 days.', '2026-12-26', 'within 3 days', { received: '2026-12-22T23:33:14Z' }), '2026-12-25');
   for (const [full, words] of [['Pay by January 4', 'January 4'], ['60 days past due', '60 days past due'], ['Open 3 days, closed 4 days', 'Open 3 days, closed 4 days'], ['Between 5 and 7 hours', '7 hours']]) assert.equal(await fill(full, null, words), '', words);
   // Not a count from the day it was sent, also where the words given leave that out.
-  for (const [full, words] of [['It takes 1.5 days', '1.5 days'], ['In 3-5 days', '5 days'], ['Pay 30 days after delivery', '30 days'], ['Send it 3 days before the event', '3 days'], ['Within 1,000 days', '1,000 days'], ['Within 10 days of the invoice date', 'Within 10 days']]) assert.equal(await fill(full, null, words), '', full);
+  for (const [full, words] of [['It takes 1.5 days', '1.5 days'], ['In 3-5 days', '5 days'], ['Pay 30 days after delivery', '30 days'], ['Send it 3 days before the event', '3 days'], ['Within 1,000 days', '1,000 days'], ['Within 10 days of the invoice date', 'Within 10 days'], ['Payment terms are net 30 from the invoice date', 'net 30'], ['30 days from receipt of the goods', '30 days']]) for (const date of [null, '2027-01-28', '2027-01-01', '2027-01-08', '2026-12-26']) assert.equal(await fill(full, date, words), '', `${full} (${date})`);
+  // Counted only from the day the message was sent: never from today, or from another date in the row.
+  const sentless = cols.filter((c) => c.name !== 'Received'), invoiced = (name, field) => [{ name, type: 'date', field }, ...sentless];
+  for (const date of [null, '2027-01-02']) assert.equal(await fill('Reply within 3 days', date, 'within 3 days', { columns: sentless }), '', 'no day it was sent');
+  assert.equal(await fill('Reply within 3 days', null, 'within 3 days', { columns: invoiced('Received', 'invoice_date') }), '', 'an invoice date is not it');
+  assert.equal(await fill('Reply within 3 days', null, 'within 3 days', { columns: [{ name: 'Subject', type: 'date', field: 'invoice_date' }, { name: 'Received', type: 'date', field: 'messages.0.date' }, cols[2]] }), '2027-01-01', 'another date column first');
+  assert.equal(await fill('We need it tomorrow', '2026-12-31', 'tomorrow', { columns: sentless }), '2026-12-31', 'words that count nothing go as before');
   for (const [full, words, day] of [['Update it within 3 days. After that it closes.', 'within 3 days', '2027-01-01'], ['Within 3 days of receipt', 'Within 3 days', '2027-01-01'], ['Reply 2 days from today', '2 days', '2026-12-31']]) assert.equal(await fill(full, null, words), day, full);
   assert.equal(await fill('Balance of $4.00 and 1,004', '2027-01-04', 'Balance of $4.00 and 1,004'), '', 'an amount is not a day');
   // The source's own stamp, only for a column that asks for that field.
