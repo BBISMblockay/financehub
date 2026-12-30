@@ -572,7 +572,9 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.eq(await text(page, '[data-head] .tc-headline'), '13 launches in the next 60 days have nothing linked to buy or sell.');
     R.eq(await page.getAttribute('[data-head] [data-primary]', 'href'), '/v2/launch-calendar.html', 'the page that owns the fix');
     R.has(await text(page, '[data-head] .tc-ctx'), '13 stuck here', 'the count sits with the hand-off it belongs to');
-    R.ok('the ring marks it', await page.locator('.tr-gap--on[data-gap="launches>purchasing"]').count() === 1);
+    // The ring turns to it over the next frames, after the centre has changed.
+    R.ok('the ring marks it', await page.waitForFunction(() =>
+      document.querySelectorAll('.tr-gap--on[data-gap="launches>purchasing"]').length === 1).then(() => true, () => false));
     // A break is what is stuck at it, not a sentence about it: with no loop
     // declared for the area, the stories either side are there to open.
     const gapPicks = await page.$$eval('[data-gap-focus="launches>purchasing"] .tc-sheet-pick',
@@ -667,9 +669,20 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     await openS(page, 'stock.runway');
     R.eq(await text(page, '[data-head] [data-primary]'), "Move the purchase order · O'Brien-K3", 'the first thing the PO\'s capabilities allow');
     R.eq(await page.locator('[data-head] .tc-gh:has-text("Send the purchase order · O\'Brien-K3")').count(), 1, 'and the other, beside it or under More');
-    const rowFit = await page.$eval('[data-head] .tc-focus-story > .tc-row', (r) => ({ over: r.scrollWidth - r.clientWidth,
-      cut: [...r.children].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent) }));
-    R.ok('no press in the row is cut short', rowFit.over <= 1 && !rowFit.cut.length, JSON.stringify(rowFit));
+    // Read for a quarter second, five times at least: every reading must be whole,
+    // so one early look cannot hide a cut press, and no later one excuses it.
+    const fits = await page.evaluate(async () => {
+      const seen = [];
+      for (const end = performance.now() + 250; seen.length < 5 || performance.now() < end;) {
+        const r = document.querySelector('[data-head] .tc-focus-story > .tc-row');
+        seen.push(r && r.clientWidth ? { over: r.scrollWidth - r.clientWidth,
+          cut: [...r.children].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent) } : { over: 0, cut: ['no row'] });
+        await new Promise(requestAnimationFrame);
+      }
+      return seen;
+    });
+    const unfit = fits.filter((f) => f.over > 1 || f.cut.length);
+    R.ok('no press in the row is cut short', fits.length >= 5 && !unfit.length, JSON.stringify(unfit.slice(0, 3)));
     if (await page.locator('[data-head] [data-more]').count()) {
       await page.click('[data-head] [data-more]');
       R.ok('More opens what did not fit, whole', await page.locator('[data-head] [data-more-menu]:not([hidden]) .tc-gh').count() >= 1);
