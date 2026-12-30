@@ -188,7 +188,7 @@ jobs:
           area shared '^(shared:|v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|pages/(config|mfa)\.js|pages/(login|set-password)\.html|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml|scripts/(lib/(ci-|each-guard)|tests/ci-scope-gate\.test\.mjs))' /tmp/shared.txt
           area payments     '^(v2/payment-request|v2/tests/draft-storage/|supabase/functions/payment-request-extract/)'
           area affiliates   '^(v2/affiliates/|v2/settings-company\.html|v2/tests/browser/affiliate-)'
-          area billing      '^(v2/billing|v2/shopify-install\.(html|js)|v2/integrations\.html|v2/tasks\.html|v2/bi-sales-overview\.html|v2/products\.html|v2/tests/browser/(pay-gate-ui|first-data-visible|shopify-install-continue|shopify-plan-return|integrations-new-install-usable)\.)'
+          area billing      '^(v2/billing|v2/invoicing\.html|v2/shopify-install\.(html|js)|v2/integrations\.html|v2/tasks\.html|v2/bi-sales-overview\.html|v2/products\.html|v2/tests/browser/(pay-gate-ui|invoicing-rail-paint|first-data-visible|shopify-install-continue|shopify-plan-return|integrations-new-install-usable)\.)'
           area integrations '^(v2/integrations\.html|v2/tests/browser/integrations-)'
           area marketing    '^(v2/(marketing-|ad-studio|launch-calendar)|v2/tests/browser/(marketing-email-sms-vendors|performance-context|drill-launch-links)\.)'
           area bell         '^(v2/(tasks|comp-requests|request_manager)\.html|v2/tests/browser/notification-bell\.)'
@@ -1179,6 +1179,21 @@ jobs:
           set -u
           for m in shared-inert own-inert-anyway stale-wall rail-unknown-is-stripe; do
             out="$(PAY_GATE_MUTATION="$m" node v2/tests/browser/pay-gate-ui.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+
+      # Invoicing must not paint its Stripe surface before the billing rail is
+      # known, and a failed read is not a Stripe workspace.
+      - name: Invoicing rail guards (mutations)
+        run: |
+          set -u
+          for m in shell-in-markup unknown-is-stripe no-second-source shopify-gets-shell; do
+            out="$(INVOICING_RAIL_MUTATION="$m" node v2/tests/browser/invoicing-rail-paint.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi

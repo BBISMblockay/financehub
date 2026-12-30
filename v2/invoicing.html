@@ -80,16 +80,25 @@
       <header class="bcn-header">
         <div class="bcn-header-title">
           <div>Invoicing</div>
-          <div class="bcn-header-sub bcn-header-sub--trimmed">Review invoices, follow up on balances and manage your Stripe customers.</div>
+          <div class="bcn-header-sub bcn-header-sub--trimmed"></div>
         </div>
+        <!-- Everything that offers invoicing, or names a payment processor, is
+             in a template: it is not in the page until showInvoicing() puts it
+             there, which happens only once this workspace is known to bill
+             through Stripe. Hiding it from JS afterwards is what let a Shopify
+             workspace watch it paint and vanish on every load. -->
+        <template data-invoicing>
         <div class="bcn-header-actions">
           <button class="bcn-btn bcn-btn--ghost" id="btnNewCustomer"><span data-pay-icon="customer"></span> New customer</button>
           <button class="bcn-btn bcn-btn--primary" id="btnNewInvoice"><span data-pay-icon="plus"></span> New invoice</button>
         </div>
+        </template>
       </header>
 
       <div class="inv-page">
         <div class="bcn-status" id="status" role="status" hidden></div>
+        <div class="inv-empty" id="invoicingGate" role="status">Loading…</div>
+        <template data-invoicing>
         <div id="setup"></div>
         <p class="inv-scope" id="invoiceScope">Latest invoices · loading</p>
         <section class="inv-overview" id="invoiceOverview" aria-label="Filter latest invoices" hidden></section>
@@ -135,10 +144,12 @@
           </div>
         </div>
         <div class="pay-footnote"><span data-pay-icon="lock"></span> Payments settle to your Stripe account.</div>
+        </template>
       </div>
     </main>
   </div>
 
+  <template data-invoicing>
   <dialog id="dlgInvoiceDetail" class="payments-detail" aria-labelledby="invoiceDetailTitle">
     <div class="inv-dlg-head"><span id="invoiceDetailTitle">Invoice details</span>
       <form method="dialog"><button class="bcn-btn bcn-btn--ghost" aria-label="Close invoice details" title="Close"><span data-pay-icon="close"></span></button></form>
@@ -222,6 +233,7 @@
       </div>
     </form>
   </dialog>
+  </template>
 
 <script>
 (function () {
@@ -253,7 +265,6 @@
 
   const el = (id) => document.getElementById(id);
   const { icon, decorate, filterInvoices } = window.SiloPaymentsUI;
-  decorate();
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -754,6 +765,35 @@
     }
   }
 
+  /** Which rail bills this workspace, or null when nobody could tell us.
+   *  Same two sources, in the same order, as readRail() in v2/billing.html. */
+  async function readRail() {
+    try {
+      const { data, error } = await sb.rpc('billing_source_for_company', { p_company: _co?.id || null });
+      if (!error && (data === 'stripe' || data === 'shopify')) return data;
+    } catch (_) { /* fall through to the entitlement */ }
+    try {
+      const { data, error } = await sb.rpc('billing_entitlement');
+      const ent = Array.isArray(data) ? data[0] : data;
+      if (!error && ent && (ent.source === 'stripe' || ent.source === 'shopify')) return ent.source;
+    } catch (_) { /* unknown */ }
+    return null;
+  }
+
+  /** Put the invoicing surface into the page. Stripe workspaces only. */
+  function showInvoicing() {
+    document.querySelectorAll('template[data-invoicing]').forEach((t) => t.replaceWith(t.content));
+    el('invoicingGate').hidden = true;
+    decorate();
+  }
+
+  /** The rail could not be read, so neither answer is safe to draw. */
+  function renderRailUnknown() {
+    el('invoicingGate').innerHTML = '<p>This page could not be loaded just now.</p>'
+      + '<button class="bcn-btn bcn-btn--primary" id="btnRailRetry">Try again</button>';
+    el('btnRailRetry').addEventListener('click', () => window.location.reload());
+  }
+
   (async function boot() {
     const sess = await sb.auth.getSession();
     if (!sess?.data?.session) {
@@ -780,14 +820,10 @@
     // functions refuse the same workspace, so this is a courtesy panel rather
     // than the boundary; it is here because a reviewer types URLs.
     //
-    // A failed read is treated as Stripe, like everywhere else: every workspace
-    // that existed before the second rail is a Stripe one, and an unreadable
-    // rail must never take a working page away from them.
-    let rail = 'stripe';
-    try {
-      const { data } = await sb.rpc('billing_source_for_company', { p_company: _co?.id || null });
-      rail = data === 'shopify' ? 'shopify' : 'stripe';
-    } catch (_) { rail = 'stripe'; }
+    // A failed read is NOT treated as Stripe: that drew the whole Stripe surface
+    // at a Shopify merchant whose read happened to fail. Unknown offers a retry.
+    const rail = await readRail();
+    if (rail === null) { renderRailUnknown(); return; }
     if (rail === 'shopify') {
       const main = document.querySelector('.silo-main');
       if (main) {
@@ -802,6 +838,7 @@
       return;
     }
 
+    showInvoicing();
     await loadConnection();
 
     // Coming back from Stripe's hosted onboarding. The return_url is reached
