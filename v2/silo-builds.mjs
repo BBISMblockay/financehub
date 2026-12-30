@@ -1165,9 +1165,9 @@ export function mount(host, build, o) {
       if (!records || !fromApp(st.build)) return null;
       const list = (st.build.rows || []).filter((r) => !r._manual).slice(0, 200), sig = JSON.stringify(list.map((r) => [r._key, (r._full || '').length, r._pick]));
       if (st.aboutSig !== sig) {
-        st.aboutSig = sig;
+        const run = st.aboutRun = {}; st.aboutSig = sig;
         records.all(list, grid().columns).catch(() => Object.assign(new Map(), { failed: true })).then((m) => {
-          if (st.aboutSig !== sig) return;
+          if (st.aboutRun !== run) return;
           st.about = m;
           // The column that is there says what was read now, also where that is
           // nothing or could not be; a new one waits until nobody is typing.
@@ -1374,7 +1374,7 @@ export function mount(host, build, o) {
     st.data = out.data; st.readError = out.gridError; st.reading = false;
     showFigures();
     if (st.build.id && JSON.stringify(st.build.rows || []) !== before) { st.dirty = true; st.seq++; }
-    st.aboutSig = null; st.about = null;
+    st.aboutSig = null; st.aboutRun = null; st.about = null;
     const got = readWords(rows, out, st.build);
     st.checked = { at: new Date(), ...got };
     if (got.ok && st.build.id && st.build.created_by === o.userId && reads && reads === whatItReads(st.build)) { try { global().localStorage.setItem(checkedKey(st.build.id), JSON.stringify({ at: st.checked.at.toISOString(), reads })); } catch { /* this device keeps nothing */ } }

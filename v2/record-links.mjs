@@ -87,7 +87,7 @@ export function saysAmount(amount, words) {
     const before = text(words).slice(Math.max(0, m.index - 40), m.index), after = text(words).slice(m.index + m[0].length, m.index + m[0].length + 12);
     if (/[\d.,-]$/.test(before) && !m[1]) continue;
     // Money the other way, a credit or a refund, is no sign of a bill.
-    if (/[-\u2212\u2013]$/.test(before) || (/\($/.test(before) && /^\s?\)/.test(after)) || /^\s?(?:-(?!\w)|cr\b|credit)/i.test(after) || /\b(?:credit(?:ed)?|refund(?:ed)?)\b[^.;\n]{0,24}$/i.test(before)) continue;
+    if (/[-\u2212\u2013]$/.test(before) || (/\(\s*$/.test(before) && /^\s*\)/.test(after)) || /^\s?(?:-(?!\w)|cr\b|credit)/i.test(after) || /\b(?:credit(?:ed)?|refund(?:ed)?)\b[^.;\n]{0,24}$/i.test(before)) continue;
     if ((m[1] || m[3] || m[4]) && cents((m[2] + (m[3] || '')).replace(/,/g, '')) === c) return true;
   }
   return false;
@@ -118,13 +118,12 @@ export function settle(said, numbers, bills, pos, whole = true) {
   return { linked, possible };
 }
 
-/** What a row is about once a person has chosen: theirs stands in for what
- *  SILO linked by the same number, or, where theirs has no number the email
- *  says, for all it linked of that kind. */
+/** What a row is about once a person has chosen: theirs settles its own number,
+ *  or, where the email does not say that number, everything of that kind. */
 export function chose(found, chosen) {
-  const num = (rec) => (typeOf(rec) === 'po' ? poCore(rec.po_name) : core(rec.invoice_number)), types = new Set(chosen.map((x) => typeOf(x.rec)));
+  const num = (rec) => (typeOf(rec) === 'po' ? poCore(rec.po_name) : core(rec.invoice_number));
   const over = (x) => chosen.some((c) => typeOf(c.rec) === typeOf(x.rec) && (num(c.rec) === num(x.rec) || ![...found.linked, ...found.possible].some((f) => typeOf(f.rec) === typeOf(c.rec) && num(f.rec) === num(c.rec))));
-  return { done: [...chosen, ...found.linked.filter((x) => !over(x))], possible: found.possible.filter((x) => !types.has(typeOf(x.rec))) };
+  return { done: [...chosen, ...found.linked.filter((x) => !over(x))], possible: found.possible.filter((x) => !over(x)) };
 }
 
 export const typeOf = (rec) => ('po_name' in rec ? 'po' : 'bill');

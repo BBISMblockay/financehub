@@ -39,6 +39,12 @@ const MUTATIONS = {
   bothstay: [L, 'found.linked.filter((x) => !over(x))', 'found.linked.filter((x) => !chosen.some((c) => c.rec.id === x.rec.id))'],
   // A correction takes the email's other bills away too.
   alltaken: [L, '(num(c.rec) === num(x.rec) || !', '(true || !'],
+  // Or hides that another of its invoices is still open.
+  otherhidden: [L, 'found.possible.filter((x) => !over(x))', 'found.possible.filter((x) => !chosen.some((c) => typeOf(c.rec) === typeOf(x.rec)))'],
+  // A credit in brackets with a space in them is money owed.
+  spacedcredit: [L, '/\\(\\s*$/.test(before)', '/\\($/.test(before)'],
+  // An answer from before the refresh is put over the one after it.
+  lateanswer: [B, 'if (st.aboutRun !== run) return;', 'if (st.aboutSig !== sig) return;'],
   // The other tab's choice goes with this one's.
   otherpick: [B, 'const next = { ...r._pick };\n      for', 'const next = {};\n      for'],
   // The table goes on naming a record that has gone, or could not be read.
@@ -125,12 +131,14 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
   is(goes(say('Invoice 1042', 'Al <al@gmail.com>', 'All of it'), [bill(1, '1042', 'Gmail', 1)]), [], [id(1)], 'a public mailbox is nobody\'s name');
   is(goes(say('Invoice 1042', 'Al <al@x.example>', 'Total 9918,420.00'), [bill(1, '1042', 'Zed', 918420), bill(2, '1042', 'Zed', 420)]), [], [id(1), id(2)], 'an amount inside a longer one is not it');
   const owes = (words) => S.saysAmount(50, words);
-  R.eq(['credit -$50.00', 'a credit of $50.00', 'refund: $50.00', '($50.00)', '$50.00 CR', '$50.00-', '-$50.00', '\u2212$50.00'].filter(owes).join('|'), '', 'money the other way is no sign of a bill');
+  R.eq(['credit -$50.00', 'a credit of $50.00', 'refund: $50.00', '($50.00)', 'adjustment ( $50.00 )', '$50.00 CR', '$50.00-', '-$50.00', '\u2212$50.00'].filter(owes).join('|'), '', 'money the other way is no sign of a bill');
   R.eq(['Invoice 1042 - $50.00', 'Invoice 1042 \u2013 $50.00', '(total $50.00)', '$50.00 due', 'USD 50.00'].filter((w) => !owes(w)).join('|'), '', 'a dash or a bracket beside it is not');
   R.eq(['INV-1042', 'INV 1042', 'Bill #1042', 'bill inv.1042', '#1042', 'invoice1042', ' 1042 '].map(S.core).join(), Array(7).fill('1042').join(), 'one number, however it is written');
   R.eq(S.core('INVERNESS-12'), 'INVERNESS-12', 'and a name that starts like one is not');
   const at = (rec, by = ['vendor']) => ({ rec, by }), left = (found, own) => { const c = S.chose({ linked: [], possible: [], ...found }, own.map((rec) => ({ rec, own: true }))); return [c.done, c.possible].map((l) => l.map((x) => x.rec.id.slice(-1)).join('')).join('/'); };
   R.eq(left({ linked: [at(bill(1, '1042', 'A', 1)), at(bill(2, '1043', 'A', 1)), at(PO)] }, [bill(3, 'INV-1042', 'B', 1)]), '329/', 'a correction stands in for the bill of its own number');
+  R.eq(left({ possible: [at(bill(1, '1042', 'A', 1)), at(bill(2, '1042', 'B', 1)), at(bill(3, '1043', 'A', 1)), at(bill(4, '1043', 'B', 1))] }, [bill(1, '1042', 'A', 1)]), '1/34', 'one invoice settled leaves the other one open');
+  is(goes(say('Invoice 1042', 'Al <al@x.example>', 'An adjustment ( $50.00 ) is due to you'), [bill(1, '1042', 'Zed', 50)]), [], [id(1)], 'and links no bill');
   R.eq(left({ linked: [at(bill(1, '1042', 'A', 1)), at(PO)] }, [bill(5, 'A-77', 'B', 1)]), '59/', 'one the email does not name, for the bill it linked');
   is(goes(S.saidBy(ROWS[0], COLS), [BILLS[1]]), [], [], 'what an earlier reply quoted is not what this one is about');
   is(goes(say('Invoice 5', H, 'due 2026-12-31, 12/31/2026, https://x.example/20418 and $1,042.00'), [bill(1, '2026', 'Harbor Mill Textiles', 1), bill(2, '20418', 'Harbor Mill Textiles', 1), bill(3, '1042', 'Harbor Mill Textiles', 1)]), [], [], 'dates, links and money are no numbers');
@@ -235,6 +243,15 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
     await broke.click('[data-build-run]'); await until(broke, () => /not read/.test((document.querySelector('th.rl-col') || {}).textContent || ''), null, 5000);
     R.eq(await broke.$$eval('th.rl-col', (es) => es.map((e) => e.textContent).join()), 'Record, not read', 'a failed read says so');
     R.eq((await about(broke)).join(''), '', 'and names nothing');
+
+    const late = await open(tables()); await said(late, ['INV-20418, PO-1187', '2 possible', '']);
+    await late.evaluate(() => { let held; window.__HOLD_READ__ = (q) => (q.table === 'payment_requests' && !held ? held = new Promise((ok) => { window.__LET_GO__ = ok; }) : null); });
+    await late.click('[data-build-run]'); R.ok('one read is still out', await until(late, () => !!window.__LET_GO__));
+    const asked = await billReads(late);
+    await late.evaluate(() => { window.__FIXTURE_TABLES__.payment_requests = []; window.__FIXTURE_TABLES__.po_headers = []; });
+    await late.click('[data-build-run]'); R.ok('when the next one is asked', await until(late, (n) => window.__QUERIES__.filter((q) => q.table === 'payment_requests').length > n, asked));
+    await late.waitForTimeout(400); await late.evaluate(() => { if (document.activeElement) document.activeElement.blur(); window.__LET_GO__(); }); await late.waitForTimeout(400);
+    R.eq((await about(late)).join(''), '', 'an older answer does not bring back what has gone');
 
     R.test('7. off, and on a phone', () => {});
     const off = await open(tables({ ask_about: 'on' })); await off.waitForTimeout(600);
