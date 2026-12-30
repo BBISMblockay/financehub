@@ -16,6 +16,10 @@
 //   BILLING_PAINT_MUTATION=unknown-is-stripe    a failed read draws the Stripe page
 //   BILLING_PAINT_MUTATION=cached-is-trusted    the tab's cached company decides the rail
 //   BILLING_PAINT_MUTATION=return-before-rail   a Stripe return address speaks before the read
+//   BILLING_PAINT_MUTATION=return-lost-on-recovery  a Stripe return is never synced
+//   BILLING_PAINT_MUTATION=forced-failure-hidden    a failed forced read says "Up to date"
+//   BILLING_PAINT_MUTATION=refused-sync-skips-load  a refused sync leaves the unread page up
+//   BILLING_PAINT_MUTATION=refresh-overlaps         two Refreshes run at once
 //   BILLING_PAINT_MUTATION=refresh-trusts-old-rail    Refresh asks whoever billed it last
 //   BILLING_PAINT_MUTATION=switch-keeps-stripe-cards  moving to Shopify leaves them until the plan loads
 //   BILLING_PAINT_MUTATION=unread-keeps-stripe-cards  an unread Refresh leaves them up
@@ -31,9 +35,13 @@ const MUTATIONS = {
   'credit-in-markup': ['/billing.html', 'aria-labelledby="creditTitle" hidden>', 'aria-labelledby="creditTitle">'],
   'unknown-is-stripe': ['/billing.html', 'readBillingRail?.(sb) || null', "readBillingRail?.(sb) || 'stripe'"],
   'cached-is-trusted': ['/nav-config.js', "await ask('active_company_id')", 'global.__SILO_CONFIG__.getActiveCompany()?.id'],
-  'return-before-rail': ['/billing.html', "back ? await readRail() : null", "'stripe'"],
+  'return-before-rail': ['/billing.html', "    if (rail === 'stripe') {\n      if (back", "    if (true) {\n      if (back"],
+  'return-lost-on-recovery': ['/billing.html', '    await finishStripeReturn(rail);\n', ''],
+  'forced-failure-hidden': ['/billing.html', '!asked || ', ''],
+  'refused-sync-skips-load': ['/billing.html', 'catch (e) { refused = e; }', 'catch (e) { throw e; }'],
+  'refresh-overlaps': ['/billing.html', "el('btnSync').disabled = true;", ''],
   'refresh-trusts-old-rail': ['/billing.html', '        _rail = await readRail();\n        if', '        if'],
-  'switch-keeps-stripe-cards': ['/billing.html', "      el('subSynced').textContent = '';\n    }\n    hideStripeCards();", '    }'],
+  'switch-keeps-stripe-cards': ['/billing.html', "      el('invUsageCard').hidden = true;\n    }\n    hideStripeCards();", '    }'],
   'unread-keeps-stripe-cards': ['/billing.html', '    _rail = null;\n    hideStripeCards();', '    _rail = null;'],
   'failed-plan-is-no-plan': ['/billing.html', "_shopify = { ok: false, error: 'read_failed' };", '_shopify = null;'],
   'stripe-loses-invoices': ['/billing.html', "el('invoiceCard').hidden = false;", ''],
@@ -182,6 +190,26 @@ const slow = { ...shopify, billing_source_for_company: () => ({ __delay: 1200, r
       assert.equal(await page.evaluate(() => location.search), '');
     });
 
+    await check('a Stripe return whose first read failed is synced once, before the page is drawn, or kept', async () => {
+      const first = await open({ billing_source_for_company: () => ({ __error: 'network' }), billing_entitlement: () => {
+        window.__ASKED__ = (window.__ASKED__ || 0) + 1;
+        return window.__ASKED__ > 1 ? { source: 'stripe', state: 'subscribed' } : {};
+      } }, () => window.__EDGE_CALLS__.length || /could not be read/.test(document.getElementById('current').innerText),
+      { path: '/v2/billing.html?checkout=done', edge: both });
+      await settle(first);
+      // Either nobody answered (Try again, address kept) or it was finished:
+      // never a drawn Stripe page with the return still outstanding.
+      const state = await first.evaluate(() => ({ unread: /could not be read/.test(document.getElementById('current').innerText),
+        search: location.search, calls: window.__EDGE_CALLS__.length }));
+      assert.deepEqual(state, { unread: true, search: '?checkout=done', calls: 0 });
+      assert.equal(await first.locator('#btnRailRetry').isVisible(), true);
+      const again = await open({ billing_source_for_company: () => ({ __error: 'network' }),
+        billing_entitlement: () => ({ source: 'stripe', state: 'subscribed' }) }, settledStripe,
+      { path: '/v2/billing.html?checkout=done', edge: both });
+      assert.deepEqual(await calls(again), ['stripe-billing']);
+      assert.match(await again.locator('#status').innerText(), /Subscription active/);
+    });
+
     // The rail answer changes under an open page.
     const CREDIT = () => ({ state: 'active', account_exists: true, available_micros: 5000000, included_micros: 5000000,
       purchased_micros: 0, pending_micros: 0, is_admin: true, can_top_up: true, packs_configured: false,
@@ -223,6 +251,29 @@ const slow = { ...shopify, billing_source_for_company: () => ({ __delay: 1200, r
       assert.doesNotMatch(await page.locator('.silo-main').innerText(), STRIPE_ONLY);
       assert.doesNotMatch(await names(page), /stripe/i);
       assert.match(await page.locator('#status').innerText(), /could not be read/);
+    });
+
+    await check('Refresh runs once at a time and reports what was refused, on the page it redrew', async () => {
+      const page = await openStripe({ ...both, 'stripe-billing': { status: 403, body: { error: 'Owner or admin only' }, delay: 400 } });
+      await refresh(page, 'down');
+      await page.waitForFunction(unknown);
+      await page.waitForFunction(() => !document.getElementById('btnSync').disabled);
+      await refresh(page, 'stripe');
+      await page.waitForFunction(() => /Asking/.test(document.getElementById('status').textContent));
+      await page.evaluate(() => document.getElementById('btnSync').click());
+      await page.waitForFunction(settledStripe);
+      await page.waitForFunction(() => /Owner or admin only/.test(document.getElementById('status').textContent));
+      assert.deepEqual(await calls(page), ['stripe-billing']);
+
+      const cached = await open(shopify, settledShopify, { edge: both });
+      await cached.evaluate(() => {
+        const real = window.fetch;
+        window.fetch = (url, init) => (/"force":true/.test(String(init?.body || ''))
+          ? Promise.resolve(new Response('{"error":"upstream"}', { status: 500 })) : real(url, init));
+        document.getElementById('btnSync').click();
+      });
+      await cached.waitForFunction(() => !document.getElementById('btnSync').disabled);
+      assert.match(await cached.locator('#status').innerText(), /could not be read/);
     });
 
     await check('Refresh on a Stripe workspace, and after a move to Stripe, gives the whole page', async () => {

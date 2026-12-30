@@ -528,6 +528,7 @@
     if (!el('invoiceCard').hidden) {
       el('current').innerHTML = '<div class="bil-empty">Loading…</div>';
       el('subSynced').textContent = '';
+      el('invUsageCard').hidden = true;
     }
     hideStripeCards();
     const sync = el('btnSync');
@@ -1072,6 +1073,35 @@
     decorate();
   }
 
+  /** Stripe sends people back here with ?checkout= or ?topup=, and only Stripe:
+   *  on any other rail there was no payment to thank anyone for and nothing to
+   *  sync. load() calls this with the rail it is about to draw, so one answer
+   *  decides both; an unread rail never gets here and keeps the address, so Try
+   *  again still finishes the return. */
+  async function finishStripeReturn(rail) {
+    const params = new URLSearchParams(location.search);
+    const back = ['checkout', 'topup'].map((k) => (params.has(k) ? `${k}=${params.get(k)}` : '')).find(Boolean);
+    if (!back) return;
+    if (rail === 'stripe') {
+      if (back.endsWith('=done')) {
+        // Stripe's success_url is reached as soon as Checkout completes, which
+        // can be BEFORE the webhook lands. Sync once so the page does not
+        // greet a paying customer with "no subscription". The redirect proves
+        // nothing by itself: credit is added only when Stripe's paid session
+        // reaches SILO (webhook, or this sync asking Stripe).
+        try { await callFn({ action: 'sync' }); } catch (_) { /* the page still renders */ }
+      }
+      const say = {
+        'checkout=done': ['Subscription active — thank you.', 'pos', 8000],
+        'checkout=cancelled': ['Checkout was cancelled. Nothing was charged.', 'info', 8000],
+        'topup=done': ['Payment received by Stripe. Credit appears here once Stripe confirms it — usually within a minute.', 'pos', 10000],
+        'topup=cancelled': ['Top-up was cancelled. Nothing was charged.', 'info', 8000],
+      }[back];
+      if (say) setStatus(...say);
+    }
+    history.replaceState({}, '', location.pathname);
+  }
+
   async function load() {
     const rail = await readRail();
     if (rail === null) {
@@ -1079,6 +1109,7 @@
       return;
     }
     _rail = rail;
+    await finishStripeReturn(rail);
     if (_rail === 'stripe') applyStripeRail();
 
     if (_rail === 'shopify') {
@@ -1163,31 +1194,6 @@
       });
     }
 
-    const params = new URLSearchParams(location.search);
-    const back = ['checkout', 'topup'].map((k) => (params.has(k) ? `${k}=${params.get(k)}` : '')).find(Boolean);
-    // Stripe sends people back here with these, and only Stripe: on any other
-    // rail there was no payment to thank anyone for and nothing to sync. An
-    // unread rail keeps the address, so Try again still finishes the return.
-    const backRail = back ? await readRail() : null;
-    if (backRail === 'stripe') {
-      if (back.endsWith('=done')) {
-        // Stripe's success_url is reached as soon as Checkout completes, which
-        // can be BEFORE the webhook lands. Sync once so the page does not
-        // greet a paying customer with "no subscription". The redirect proves
-        // nothing by itself: credit is added only when Stripe's paid session
-        // reaches SILO (webhook, or this sync asking Stripe).
-        try { await callFn({ action: 'sync' }); } catch (_) { /* the page still renders */ }
-      }
-      const say = {
-        'checkout=done': ['Subscription active — thank you.', 'pos', 8000],
-        'checkout=cancelled': ['Checkout was cancelled. Nothing was charged.', 'info', 8000],
-        'topup=done': ['Payment received by Stripe. Credit appears here once Stripe confirms it — usually within a minute.', 'pos', 10000],
-        'topup=cancelled': ['Top-up was cancelled. Nothing was charged.', 'info', 8000],
-      }[back];
-      if (say) setStatus(...say);
-    }
-    if (backRail) history.replaceState({}, '', location.pathname);
-
     await load();
 
     el('plans').addEventListener('click', async (e) => {
@@ -1217,6 +1223,8 @@
     });
 
     el('btnSync').addEventListener('click', async () => {
+      // One at a time: an older, slower one would finish by redrawing its rail.
+      el('btnSync').disabled = true;
       try {
         // Asked again first: the workspace may have moved since the page was
         // drawn. Unread, there is nothing to ask and no one to name.
@@ -1232,21 +1240,26 @@
           // force: the five-minute cache exists to protect the Partner API's
           // four-a-second budget, but a person pressing refresh means now.
           applyShopifyRail();
-          // A failure here is not the end of it: load() reads the plan again and
-          // the card says what it could not read.
-          try { await callEdge('shopify-app-billing', { action: 'status', force: true }); } catch (_) { /* above */ }
+          // The page is drawn whatever this says, and a failure is still
+          // reported: load() may answer from the five-minute cache.
+          let asked = true;
+          try { await callEdge('shopify-app-billing', { action: 'status', force: true }); } catch (_) { asked = false; }
           await load();
           if (_rail === null) unread();
-          else if (_shopify?.ok === false) setStatus('Shopify billing could not be read just now.', 'info', 8000);
+          else if (!asked || _shopify?.ok === false) setStatus('Shopify billing could not be read just now.', 'info', 8000);
           else setStatus('Up to date.', 'pos', 5000);
           return;
         }
-        const r = await callFn({ action: 'sync' });
+        let r = null;
+        let refused = null;
+        try { r = await callFn({ action: 'sync' }); } catch (e) { refused = e; }
         await load();
         if (_rail === null) unread();
+        else if (refused) throw refused;
         else if (r?.topups?.complete === false) setStatus('Plan and invoices are up to date, but not every older top-up payment could be checked. If a top-up is missing from your balance, contact SILO support.', 'info', 15000);
         else setStatus('Up to date.', 'pos', 5000);
       } catch (e) { setStatus(e.message, 'neg', 12000); }
+      finally { el('btnSync').disabled = false; }
     });
   })().catch((e) => {
     console.error(e);

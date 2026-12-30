@@ -18,5 +18,5 @@ Review findings on the same page, older than this change:
   nobody answered, and no longer says "Up to date" over an unread rail.
 - A failed Shopify plan read said "no plan"; it says the plan was not read.
 
-New `v2/tests/browser/billing-rail-paint.test.js` records every frame, with eleven
+New `v2/tests/browser/billing-rail-paint.test.js` records every frame, with fifteen
 mutations in CI. Static files only.
