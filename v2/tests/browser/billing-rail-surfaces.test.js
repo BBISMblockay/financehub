@@ -16,8 +16,11 @@
 //   RAIL_SURFACE_MUTATION=shared-memory        one workspace's answer serves another
 //   RAIL_SURFACE_MUTATION=quiet-switch         a switch does not redraw until the read answers
 //   RAIL_SURFACE_MUTATION=old-stripe-kept      a Shopify answer leaves an old Stripe one behind
+//   RAIL_SURFACE_MUTATION=late-answer-wins     an older read overwrites a newer one
+//   RAIL_SURFACE_MUTATION=stale-chrome-silent  a known-wrong company keeps its remembered tab
+//   RAIL_SURFACE_MUTATION=drops-focus          redrawing the strip loses the keyboard's place
 //   RAIL_SURFACE_MUTATION=unknown-keeps-tab    a remembered Stripe outlives a failed read
-//   RAIL_SURFACE_MUTATION=cached-shows-card    the tab's cached company decides the card
+//   RAIL_SURFACE_MUTATION=cached-is-trusted    the tab's cached company decides
 //   RAIL_SURFACE_MUTATION=card-in-markup       the Stripe card paints before the read
 //   RAIL_SURFACE_MUTATION=unknown-shows-card   an unread rail shows the Stripe card
 const assert = require('node:assert/strict');
@@ -27,12 +30,15 @@ const { tables } = require('../lib/payments-fixtures');
 const MUTATIONS = {
   'unknown-shows-tab': ['/nav-config.js', "billingRail() !== 'stripe'", "billingRail() === 'shopify'"],
   'no-redraw': ['/accounting-suite.js', "addEventListener?.('silo:billing-rail'", "addEventListener?.('silo:nothing'"],
-  forgets: ['/nav-config.js', 'global.localStorage.setItem(railKey(company.id), keep);', ''],
+  forgets: ['/nav-config.js', 'global.localStorage.setItem(railKey(about), rail);', ''],
   'shared-memory': ['/nav-config.js', '`silo:billing-rail:${companyId}`', "'silo:billing-rail'"],
   'quiet-switch': ['/nav-config.js', 'railState = null;\n    announce();', 'railState = null;'],
-  'old-stripe-kept': ['/nav-config.js', "own || (rail === 'shopify' ? rail : null)", 'own'],
+  'old-stripe-kept': ['/nav-config.js', "id || (rail === 'shopify' ? company.id : null)", 'id'],
+  'late-answer-wins': ['/nav-config.js', 'if (load !== railLoad) return;', ''],
+  'stale-chrome-silent': ['/silo-chrome.js', 'Nav.refreshBillingRail?.(opts.supabaseClient, company);', ''],
+  'drops-focus': ['/accounting-suite.js', 'same?.focus(', 'same?.matches('],
   'unknown-keeps-tab': ['/nav-config.js', 'if (!rail && railState) return;', 'if (!rail) return;'],
-  'cached-shows-card': ['/nav-config.js', "await db.rpc('active_company_id')", '{ data: global.__SILO_CONFIG__.getActiveCompany()?.id }'],
+  'cached-is-trusted': ['/nav-config.js', "await ask('active_company_id')", 'global.__SILO_CONFIG__.getActiveCompany()?.id'],
   'card-in-markup': ['/integrations.html', 'id="stripeCard" hidden', 'id="stripeCard"'],
   'unknown-shows-card': ['/integrations.html', "(db) !== 'stripe'", "(db) === 'shopify'"],
 };
@@ -141,7 +147,8 @@ const cardShown = () => !!document.getElementById('stripeCard')?.offsetParent;
         window.__FIXTURE_CACHED_COMPANY__ = { id: company };
         const rows = { select: () => ({ eq: async () => ({ data: [], error: null }) }) };
         window.SiloNav.loadModuleVisibility({ from: () => rows,
-          rpc: async () => {
+          rpc: async (fn) => {
+            if (fn === 'active_company_id') return { data: company };
             if (answer) return { data: answer };
             await new Promise((ok) => setTimeout(ok, 500));
             return { error: { message: 'offline' } };
@@ -169,7 +176,7 @@ const cardShown = () => !!document.getElementById('stripeCard')?.offsetParent;
 
     await check('Stripe to Shopify with only the entitlement answering: gone, and gone next load', async () => {
       await (await open(BOOKS, 'moved', { billing_source_for_company: () => 'stripe' }, tabShown)).close();
-      let page = await open(BOOKS, 'moved', { billing_source_for_company: failed,
+      let page = await open(BOOKS, 'moved', { billing_source_for_company: failed, active_company_id: failed,
         billing_entitlement: () => ({ source: 'shopify', state: 'subscribed' }) },
       () => window.SiloNav?.billingRail() === 'shopify');
       await settle(page);
@@ -185,6 +192,48 @@ const cardShown = () => !!document.getElementById('stripeCard')?.offsetParent;
       await page.waitForFunction(() => window.SiloNav.billingRail() === null);
       await settle(page);
       assert.equal(await page.evaluate(tabShown), false);
+    });
+
+    // Another tab moved the account to a Shopify workspace. This one still holds
+    // the Stripe one: unmarked when its profile read failed, marked when only
+    // the workspace's own row could not be read.
+    for (const [how, marked] of [['unmarked', {}], ['marked stale', { _staleReconcile: true }]]) {
+      await check(`a cached Stripe company, ${how}, does not keep Invoices once the server says Shopify`, async () => {
+        const old = 'cached-' + how.replace(' ', '-');
+        await (await open(BOOKS, old, { billing_source_for_company: () => 'stripe' }, tabShown)).close();
+        const page = await open(BOOKS, old, { active_company_id: () => 'shop',
+          billing_source_for_company: (args) => (args.p_company === 'shop' ? 'shopify' : 'stripe') }, stripDrawn,
+        { serverCompany: { id: old, ...marked } });
+        await page.waitForFunction(() => window.SiloNav.billingRail() === 'shopify', null, { timeout: 5000 }).catch(() => {});
+        await settle(page);
+        assert.equal(await page.evaluate(tabShown), false);
+      });
+    }
+
+    await check('an older read that lands last does not bring Invoices back', async () => {
+      const page = await open(BOOKS, 'race', { billing_source_for_company: () => 'shopify' },
+        () => window.SiloNav?.billingRail() === 'shopify');
+      await settle(page);
+      await page.evaluate(async () => {
+        const db = (rail, ms) => ({ rpc: async (fn) => {
+          await new Promise((ok) => setTimeout(ok, ms));
+          return { data: fn === 'active_company_id' ? 'race' : rail };
+        } });
+        await Promise.all([window.SiloNav.refreshBillingRail(db('stripe', 300), { id: 'race' }),
+          window.SiloNav.refreshBillingRail(db('shopify', 10), { id: 'race' })]);
+      });
+      assert.equal(await page.evaluate(tabShown), false);
+      assert.equal(await page.evaluate(() => localStorage.getItem('silo:billing-rail:race')), 'shopify');
+    });
+
+    await check('redrawing the strip keeps the keyboard where it was', async () => {
+      const page = await open(BOOKS, 'focus', { billing_source_for_company: () => ({ __delay: 800, rows: 'stripe' }) }, stripDrawn);
+      const at = () => document.activeElement.getAttribute('href');
+      await page.locator('.accounting-suite-links a').first().focus();
+      const before = await page.evaluate(at);
+      await page.waitForFunction(tabShown);
+      assert.ok(before);
+      assert.equal(await page.evaluate(at), before);
     });
 
     // ── The Stripe card
@@ -212,7 +261,8 @@ const cardShown = () => !!document.getElementById('stripeCard')?.offsetParent;
       { billing_source_for_company: failed, billing_entitlement: () => ({ source: 'shopify' }) }, false);
     await card('nobody answers: no Stripe card', 'int-unknown', down, false);
     await card('company not resolved, Shopify on the server: no Stripe card', 'int-none',
-      { billing_source_for_company: () => 'stripe', billing_entitlement: () => ({ source: 'shopify' }) }, false,
+      { billing_source_for_company: () => 'stripe', active_company_id: failed,
+        billing_entitlement: () => ({ source: 'shopify' }) }, false,
       { cachedCompany: null, noCompany: true });
     await card('another tab switched to Shopify and the profile read failed: no Stripe card', 'int-old',
       { billing_source_for_company: (args) => (args.p_company === 'int-old' ? 'stripe' : 'shopify'),

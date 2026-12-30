@@ -1272,7 +1272,12 @@
           // known to be wrong as though it were freshly confirmed. Leave
           // everything exactly as first paint showed it; the next
           // reconciliation attempt tries again.
-          if (company._staleReconcile) return;
+          // The billing rail is the exception: it is asked of the server, not
+          // of this value, so a menu never stands on the old workspace's.
+          if (company._staleReconcile) {
+            Nav.refreshBillingRail?.(opts.supabaseClient, company);
+            return;
+          }
 
           // The page was built for a different company than the server now
           // has active. Nothing on it can be trusted or safely used, so it is

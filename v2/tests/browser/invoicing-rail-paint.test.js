@@ -27,10 +27,10 @@ const { tables } = require('../lib/payments-fixtures');
 const MUTATIONS = {
   'shell-in-markup': [['<template data-invoicing>', '<div data-invoicing>'], ['</template>', '</div>']],
   'unknown-is-stripe': [['readBillingRail?.(sb);', "readBillingRail?.(sb) || 'stripe';"]],
-  'no-second-source': [["await db.rpc('billing_entitlement')", '{ data: null, error: true }']],
-  'null-is-stripe': [["error || typeof data !== 'string' ? null : ", '']],
-  'cached-is-trusted': [["await db.rpc('active_company_id')", '{ data: global.__SILO_CONFIG__.getActiveCompany()?.id }']],
-  'no-company-is-stripe': [["ent.source === 'stripe' && ent.state === 'unknown' ? null : ", '']],
+  'no-second-source': [["await ask('billing_entitlement')", 'null']],
+  'null-is-stripe': [['if (id) {', '{']],
+  'cached-is-trusted': [["await ask('active_company_id')", 'global.__SILO_CONFIG__.getActiveCompany()?.id']],
+  'no-company-is-stripe': [[' && !nobody', '']],
   'shopify-gets-shell': [["    if (rail === 'shopify') {", "    showInvoicing();\n    if (rail === 'shopify') {"]],
 };
 const mutation = process.env.INVOICING_RAIL_MUTATION || '';
@@ -115,7 +115,7 @@ const loaded = () => document.querySelector('#invoiceCount')?.textContent === '4
 
     await check('a company that could not be resolved is not taken as Stripe', async () => {
       const none = { cachedCompany: null, noCompany: true };
-      let page = await open({ billing_source_for_company: byId,
+      let page = await open({ billing_source_for_company: byId, active_company_id: failed,
         billing_entitlement: () => ({ source: 'shopify', state: 'active' }) }, blocked, page1, none);
       assert.deepEqual(await offered(page), []);
       page = await open({ billing_source_for_company: byId, billing_entitlement: failed, active_company_id: failed }, retry, page1, none);
@@ -129,7 +129,7 @@ const loaded = () => document.querySelector('#invoiceCount')?.textContent === '4
       // Another tab switched to 'shop'; the profile read failed, so this tab
       // still holds 'old', and nothing about it says so.
       const stale = { cachedCompany: { id: 'old' } };
-      let page = await open({ billing_source_for_company: byId,
+      let page = await open({ billing_source_for_company: byId, active_company_id: failed,
         billing_entitlement: () => ({ source: 'shopify', state: 'active' }) }, blocked, page1, stale);
       assert.deepEqual(await offered(page), []);
       page = await open({ billing_source_for_company: byId, billing_entitlement: failed,
