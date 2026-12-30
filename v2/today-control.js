@@ -142,6 +142,11 @@
       if (o.note) words.append(el('small', o.bad ? 'tc-control-bad' : null, o.note));
       if (o.error) { var e = el('small', 'tc-control-bad', o.error); e.setAttribute('role', 'alert'); words.append(e); }
       var acts = el('div', 'tc-control-acts');
+      if (o.pill) acts.append(el('span', 'bcn-pill' + (o.bad ? ' bcn-pill--neg' : ''), o.pill));
+      if (o.why) {
+        var why = el('small', null, o.why), ask = button('Why', 'bcn-btn--ghost', function () { why.hidden = !why.hidden; ask.setAttribute('aria-expanded', String(!why.hidden)); });
+        why.hidden = true; ask.setAttribute('aria-expanded', 'false'); words.append(why); acts.append(ask);
+      }
       (o.acts || []).forEach(function (a) { acts.append(a); });
       li.append(words, acts);
       return li;
@@ -185,7 +190,7 @@
         if (r.pause) acts.push(button(r.paused ? 'Resume' : 'Pause', 'bcn-btn--ghost', press(r.pause)));
         if (r.open) acts.push(button('Edit', 'bcn-btn--ghost', function () { map.dialog.close(); r.open(); }));
         if (r.href) { var a = el('a', 'bcn-btn bcn-btn--ghost', 'Open'); a.href = r.href; a.target = '_blank'; a.rel = 'noopener'; acts.push(a); }
-        return line({ title: r.title, note: r.note, bad: r.bad, acts: acts });
+        return line({ title: r.title, note: r.note, bad: r.bad, pill: r.pill, why: r.why, acts: acts });
       }), got.failed.length ? '' : 'Nothing runs on a schedule for you yet.'));
       if (got.failed.length) out[out.length - 1].append(el('p', 'tc-control-bad', 'Could not be read: ' + got.failed.join(', ')));
       out = out.concat(away);

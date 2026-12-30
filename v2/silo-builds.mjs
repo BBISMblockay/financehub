@@ -1709,6 +1709,9 @@ export function mount(host, build, o) {
   function wireGrid() {
     const g = grid(), node = root.querySelector('[data-build-grid]');
     if (o.onGrid && g) o.onGrid({ id: 'grid', title: g.title || st.build.title, byPlace: pairedByPlace(st.build) }, st.build.rows || [], g.columns, node);
+    // The rows the notice this was opened from is about.
+    const fresh = o.freshRows && st.build.id ? o.freshRows(st.build.id) : null;
+    if (fresh && node) node.querySelectorAll('tr[data-row]').forEach((tr) => { if (fresh.has(tr.dataset.row) && tr.firstElementChild) tr.firstElementChild.appendChild(el('span', 'bcn-pill bcn-pill--accent ci-new', 'New')); });
     if (g && g.source && node) void onRows({ id: 'grid', title: g.title || '' }, gridRows(g), node, null);
   }
 
@@ -1730,6 +1733,8 @@ export function mount(host, build, o) {
     if (st.panel === 'schedule') root.appendChild(schedulePanel());
     if (st.panel === 'lines') root.appendChild(linesPanel());
     if (st.panel === 'versions') root.appendChild(versionsPanel());
+    const told = mine() && o.noticeLine && o.noticeLine(st.build);
+    if (told) root.appendChild(told);
     root.appendChild(body);
     // What SILO says about these rows stays put while they are drawn again.
     for (const n of [...body.children]) if (!n.matches('[data-board-needs], .tc-tried')) n.remove();
@@ -1845,6 +1850,8 @@ export function mount(host, build, o) {
       }
       return { build: now, asSaved: byPlace || fromApp(now), data: out.data, gridError: out.gridError };
     },
+    /** Drawn again where nobody is typing. */
+    redraw() { if (!root.contains(document.activeElement)) draw(); },
     schedule() { st.panel = 'schedule'; draw(); } };
 }
 

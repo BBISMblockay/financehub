@@ -71,6 +71,8 @@ const MUTATIONS = {
   liveresets: ["await person(admin, args.company, script.who", "await roleUser(admin, args.company, script.who", 'live.mjs'],
   livelate: ["  const second = await person(", "  await startClean(admin, args.company, [me.id], args.reset, script.makes || OWNED);\n  const second = await person(", 'live.mjs'],
   livekeptonly: ['right && there[i][1]', 'right', 'live/ask-about.mjs'],
+  livegives: ['users.includes(body?.p_to) && ', '', 'live/findings.mjs'],
+  liveanybill: [' && ours.includes(body.p_key)', '', 'live/findings.mjs'],
   livefailedread: ['!theirs.error && Array.isArray(theirs.data) && theirs.data.length === 0', '!(theirs.data || []).length', 'live/tracker-views.mjs'],
   livewide: ['OWNED.filter((x) => tables.includes(x))', 'OWNED'],
   livetwice: ['holds.length === ids.length && ', '', 'live.mjs'],
@@ -80,7 +82,7 @@ assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
 const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
 mkdirSync(join(dir, 'live'), { recursive: true });
-for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs']) copyFileSync(join(BANK, f), join(dir, f));
 writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
   .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 writeFileSync(join(dir, 'live/tracker-views.mjs'), readFileSync(join(dir, 'live/tracker-views.mjs'), 'utf8').replaceAll("'../../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
@@ -435,6 +437,17 @@ test('the page of a live play may save its own state and no business record', ()
   for (const [m, p, b] of [['POST', 'payment_requests', { workflow_status: 'new' }], ['POST', 'rpc/beacon_create_record', { p_capability: 'x' }], ['POST', 'rpc/beacon_save_record', { p_mode: 'create' }], ['PATCH', `payment_requests?id=eq.${id}`, {}], ['DELETE', `silo_builds?id=eq.${id}`], ['POST', 'entities', {}]])
     assert.equal(T(m, p, b), false, `${m} ${p}`);
   assert.match(readFileSync(join(dir, 'live.mjs'), 'utf8'), /const targets = writeTargetsLive\(/);
+});
+
+test('a play\'s own calls stay between the two test users and on the test\'s own bills', async () => {
+  const F = await import(pathToFileURL(join(dir, 'live/findings.mjs')).href), db = { from: () => { const q = { select: () => q, eq: () => q, limit: async () => ({ data: [{ id: 'b1' }], error: null }) }; return q; } };
+  const at = (script, m, rpc, body) => V.mayAlso(script, db, 'co', ['u1', 'u2'], m, `https://x.supabase.co/rest/v1/rpc/${rpc}`, JSON.stringify(body)), send = { p_to: 'u2', p_type: 'bill', p_key: 'b1' };
+  assert.equal(await at(F, 'POST', 'silo_handoff_send', send), true);
+  assert.equal(await at(F, 'POST', 'silo_my_items', {}), true);
+  for (const b of [{ ...send, p_to: 'someone' }, { ...send, p_key: 'b2' }, { ...send, p_type: 'po' }]) assert.equal(await at(F, 'POST', 'silo_handoff_send', b), false, JSON.stringify(b));
+  for (const r of ['silo_handoff_change', 'beacon_assign_bill', 'beacon_approve_payment_request']) assert.equal(await at(F, 'POST', r, send), false, r);
+  assert.equal(await at({}, 'POST', 'silo_handoff_send', send), false, 'a play that names no calls has none');
+  await assert.rejects(V.mayAlso(F, db, 'co', ['u1', 'u2'], 'POST', 'https://x.supabase.co/rest/v1/rpc/silo_handoff_send', '{'));
 });
 
 test('a live play finds its users and changes nobody', async () => {

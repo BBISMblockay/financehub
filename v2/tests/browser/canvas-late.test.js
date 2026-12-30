@@ -45,7 +45,7 @@ const MUTATIONS = {
   // Pressed twice, a past chat never opens.
   pressedtwice: ['/today-canvas.js', 'if (S.chatPress === press) {', 'if (S.chatOpening === id) {'],
   // The chat a reload comes back to opens over what was asked for meanwhile.
-  boottakes: ['/today-canvas.js', '!boardAsked && S.moves === bootMove && ', '!boardAsked && '],
+  boottakes: ['/today-canvas.js', '!itemAsked && S.moves === bootMove && ', '!itemAsked && '],
   // An answer already read is announced again when its picture lands.
   saidtwice: ['/today-canvas.js', ' && !stillViewing(a) && !a.shown) {', ' && !stillViewing(a)) {'],
   // Only the first list that could not be read is named.

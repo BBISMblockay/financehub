@@ -516,7 +516,8 @@
          href="${escHtml(r.url || '#')}" data-silo-bell-item="${escHtml(r.id)}">
         <span class="silo-bell-dot"></span>
         <span class="silo-bell-body">
-          <span class="silo-bell-title">${escHtml(r.title || '')}</span>
+          <span class="silo-bell-title">${escHtml(r.title || '')}</span>${r.detail ? `
+          <span class="silo-bell-detail">${escHtml(r.detail)}</span>` : ''}
           <span class="silo-bell-meta">
             <span class="silo-bell-tag${r.severity === 'alert' ? ' silo-bell-tag--alert'
               : r.severity === 'warn' ? ' silo-bell-tag--warn' : ''}">${escHtml(bellTag(r.kind))}</span>
@@ -563,7 +564,7 @@
     panel.innerHTML = renderBellPanel('<div class="silo-bell-empty">Loading&hellip;</div>');
     try {
       let q = db.from('silo_notifications_v')
-                .select('id,kind,title,url,severity,created_at,is_read,is_mine')
+                .select('*')
                 .order('created_at', { ascending: false })
                 .limit(BELL_PAGE_SIZE);
       q = bellState.scope === 'mine' ? q.eq('is_mine', true) : q.eq('is_mine', false);
@@ -647,6 +648,8 @@
       if (e.key === 'Escape' && bellState.open) setBellOpen(false, opts);
     });
 
+    // A notice read on the page itself is read here too.
+    window.addEventListener('silo-notices-changed', () => refreshBellCounts(opts));
     refreshBellCounts(opts);
   }
 
