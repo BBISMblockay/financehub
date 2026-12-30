@@ -25,4 +25,8 @@ await db.exec(sql); await db.exec(sql);
 assert.deepEqual([await code(1), await code(2), await code(3), await code(4)], ['PT409 This changed since you opened it.', 'PT409 Gone', '42501 Not yours', 'ok']);
 assert.deepEqual(await say(), before.map((f) => ({ ...f, prosrc: f.prosrc.replace(/40001'/g, "PT409'") })), 'nothing else about them changed');
 assert.equal((await rows(check))[0].result, 'ok');
+for (const [n, how] of [['named', "raise exception 'x' using errcode = 'serialization_failure';"], ['state', "raise sqlstate '40P01';"]]) {
+  await db.exec(`create function public.${n}() returns void language plpgsql as $f$ begin ${how} end $f$;`);
+  assert.match((await rows(check))[0].result, new RegExp('^BROKEN.*' + n)); await db.exec(`drop function public.${n}();`);
+}
 console.log('stale-change-refused-once: ok');
