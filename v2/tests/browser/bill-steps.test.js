@@ -42,7 +42,11 @@ const MUTATIONS = {
   // The receipt is drawn from what the row said a while ago.
   oldreceipt: [S, 'if (!receiptFor(bill)) {', 'if (false) {'],
   // The bill above the receipt keeps what the row said a while ago.
-  oldline: [S, 'host.replaceChildren(card); seen(bill);', 'host.replaceChildren(card);'],
+  oldline: [S, 'seen(bill, () => { if (host._turn === mine) host.replaceChildren(card); });', 'host.replaceChildren(card);'],
+  // The receipt shows before the bill above it says the same.
+  earlycard: [S, 'seen(bill, () => {', 'host.replaceChildren(card); seen(bill, () => {'],
+  // One closed while it waited opens by itself.
+  reopens: [S, 'if (host._turn === mine) host.replaceChildren(card);', 'host.replaceChildren(card);'],
   // It is still said to agree on an amount that has changed.
   oldwhy: [L, 's.why.textContent = reason(x);', ';'],
   // One that agrees on nothing any more stays the email's bill.
@@ -58,7 +62,7 @@ const MUTATIONS = {
   // A receipt goes ahead of a read still on its way.
   aheadseen: [L, 'if (s.reading) s.held', 'if (false) s.held'],
   // Where that read fails, what the receipt says is lost.
-  heldlost: [L, 'if (held) take(p, x, s, held); ', ''],
+  heldlost: [L, 'if (held) held(); ', ''],
   // Every email offers to add a bill.
   everyemail: [L, '!o.steps.fits(saidBy(row, p.columns()))', 'false'],
   // Two it could be do not stop it.
@@ -246,7 +250,7 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
       let rec = { id: b, invoice_number: '55', vendor_name: 'Quiet Dye House', amount_due: 50, due_date: '2027-01-05', workflow_status: 'approved', completed: false, melio_forwarded_at: null }, holds = null, changed, seen;
       const q = () => { const d = JSON.stringify([rec]); const p = holds ? new Promise((go, no) => holds.push((bad) => (bad ? no(Error('no')) : go({ data: JSON.parse(d) })))) : Promise.resolve({ data: JSON.parse(d) }); const t = new Proxy({}, { get: (_, k) => (k === 'then' ? p.then.bind(p) : () => t) }); return t; };
       const nodes = [], box = document.createElement('div'); document.body.append(box);
-      const rl = L.create({ db: { from: q }, companyId: C, close() {}, record: async (h, r, c) => { changed = c; return true; }, steps: { withSent: async (x) => x, fits: () => false, line: (r, c, s) => { seen = s; const n = document.createElement('i'); nodes.push(n); return n; } } });
+      const rl = L.create({ db: { from: q }, companyId: C, close() {}, record: async (h, r, c) => { changed = c; return true; }, steps: { withSent: async (x) => x, fits: () => false, line: (r, c, s) => { seen = (b) => s(b, () => {}); const n = document.createElement('i'); nodes.push(n); return n; } } });
       const words = document.createElement('p'); words.textContent = 'Invoice 55 for $50.00.';
       box.append(words, rl.panel('z', 'w', { row: () => row, columns: () => [{ name: 'Subject', field: 'subject' }, { name: 'From', field: 'from' }], text: words, edit: true, pick() {} }));
       const tick = () => new Promise((d) => setTimeout(d, 30)), says = () => [box.querySelector('[data-link-why]')?.textContent, box.querySelector('.rl-facts')?.textContent, [...box.querySelectorAll('mark')].map((m) => m.textContent).join()].join(' | ');
@@ -267,6 +271,27 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
     R.eq([crossed.changed, crossed.late].join(), [own + '80.00' + due + '55', own + '80.00' + due + '55'].join(), 'a receipt drawn over since changes nothing');
     R.eq(crossed.last, own + '82.00' + due + '55', 'the last read counts, whichever lands last');
     R.eq([crossed.waits, crossed.decides, crossed.fails].join(), ['82', '83', '84'].map((n) => own + n + '.00' + due + '55').join(), 'and a receipt does not go ahead of one on its way');
+
+    // The same with the real receipt under it, while the bill's own read is held.
+    const pair = await page.evaluate(async ([U, C, b]) => {
+      const L = await import('/v2/record-links.mjs?v=5'), B = await import('/v2/bill-steps.mjs?v=3'), tick = () => new Promise((d) => setTimeout(d, 40));
+      let rec = { id: b, invoice_number: '55', vendor_name: 'Quiet Dye House', amount_due: 50, due_date: '2027-01-05', workflow_status: 'approved', completed: false, melio_forwarded_at: null, created_by: U }, holds = null, changed;
+      const from = (t) => { let cols = '', one = false; const q = new Proxy({}, { get: (_, k) => {
+        if (k !== 'then') return (a) => { if (k === 'select') cols = a; if (k === 'maybeSingle') one = true; return q; };
+        const d = t === 'payment_requests' ? { ...rec } : t === 'silo_action_capabilities' ? { inputs: { 'x-facts': 'select 1' } } : null, data = one ? d : d ? [d] : [];
+        const p = holds && cols.includes('internal_po_number') ? new Promise((go, no) => holds.push((bad) => (bad ? no(Error('no')) : go({ data })))) : Promise.resolve({ data }); return p.then.bind(p); } }); return q; };
+      const db = { from, rpc: async (n) => ({ data: n === 'is_admin_user' ? true : [{ label: 'To', value: 'x' }] }) }, o = { db, companyId: C, userId: U }, box = document.createElement('div'); document.body.append(box);
+      const rl = L.create({ ...o, steps: B.create(o), close() {}, record: async (h, r, c) => { changed = c; return true; } });
+      box.append(rl.panel('z', 'w', { row: () => ({ _key: 'z', Subject: 'Invoice 55', From: 'Quiet Dye House <ap@quiet.example>' }), columns: () => [{ name: 'Subject', field: 'subject' }, { name: 'From', field: 'from' }], edit: true, pick() {} }));
+      const says = () => [box.querySelector('.rl-facts')?.textContent.split(' ')[0], box.querySelectorAll('[data-bill-receipt] dd')[3]?.textContent || 'none'].join('/'), press = () => box.querySelector('[data-bill-receipt-open]').click(), out = [];
+      const round = async (amount, then) => { holds = []; rec = { ...rec, amount_due: amount }; changed(); press(); await tick(); out.push(says()); await then(); await tick(); out.push(says()); holds = null; };
+      await tick(); box.querySelector('[data-link-open]').click(); await tick();
+      await round(75, () => holds[0]());
+      await round(80, () => holds[0](true));
+      press(); await tick(); await round(85, () => { press(); holds[0](true); });
+      rl.left(); box.remove(); return out.join();
+    }, [USER, CO.id, id(5)]);
+    R.eq(pair, '$50.00/none,$75.00/none,$75.00/none,$80.00/$80.00,$80.00/none,$85.00/none', 'the receipt and the bill above never differ: both wait, and one closed stays closed');
 
     R.test('5b. when it does not go through', () => {});
     const broke = await open(tables()); await openRow(broke, 'a'); await broke.click('[data-bill-add-open]');

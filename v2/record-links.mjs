@@ -182,7 +182,7 @@ export function create(o) {
     if (s.reading !== mine) return;
     const held = s.held; s.reading = 0; s.held = null;
     if (at !== p || !s.line.isConnected) return;
-    if (!rec) { if (held) take(p, x, s, held); return; }
+    if (!rec) { if (held) held(); return; }
     if (take(p, x, s, rec)) { const next = steps(p, x, s); s.steps.replaceWith(next); s.steps = next; }
   }
   /** What was just read of a bill, in its line and in what it was matched by,
@@ -196,12 +196,14 @@ export function create(o) {
     const next = line(x, s.act); s.line.replaceWith(next); s.line = next;
     marked(p); tell(p); return true;
   }
-  /** What its receipt read is the bill's too: not from one that has been drawn
-   *  over since, and not ahead of a read that is still on its way. */
+  /** What its receipt read is the bill's too, and both are shown at once: not
+   *  from one that has been drawn over since, and not ahead of a read that is
+   *  still on its way. That read takes the receipt with it, unless it fails. */
   function steps(p, x, s) {
-    const node = o.steps.line(x.rec, () => again(p, x, s), (rec) => {
+    const node = o.steps.line(x.rec, () => again(p, x, s), (rec, show) => {
       if (at !== p || s.steps !== node || !s.line.isConnected) return;
-      if (s.reading) s.held = { ...x.rec, ...rec }; else take(p, x, s, { ...x.rec, ...rec });
+      const both = () => { if (take(p, x, s, { ...x.rec, ...rec })) show(); };
+      if (s.reading) s.held = both; else both();
     });
     return node;
   }

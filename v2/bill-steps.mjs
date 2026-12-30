@@ -90,7 +90,9 @@ export function create(o) {
       head.append(el('b', null, 'Bill pay receipt'), pill);
       const rows = [...to.map((f) => [text(f.label), text(f.value)]), ['Vendor', text(bill.vendor_name)], ['Invoice', text(bill.invoice_number)], ['Amount', money(bill.amount_due)], ['Due', day(bill.due_date)]];
       for (const [k, v] of rows) dl.append(el('dt', null, k), el('dd', null, v || 'Not set'));
-      card.append(head, dl); host.replaceChildren(card); seen(bill);
+      card.append(head, dl);
+      // Shown when the bill above it says the same.
+      seen(bill, () => { if (host._turn === mine) host.replaceChildren(card); });
     } catch (e) {
       if (host._turn !== mine) return;
       const p = el('p', 'sb-error', e.message); p.setAttribute('role', 'status');
@@ -100,7 +102,7 @@ export function create(o) {
   return {
     fits: aboutInvoice, withSent,
     /** Under a bill: where it stands. `changed` reads it again, `seen`
-     *  takes it as the receipt just read it. */
+     *  takes it as the receipt just read it, and then shows that receipt. */
     line(bill, changed, seen) {
       const box = el('div', 'rl-stand'), ol = el('ol', 'rl-steps'), host = el('div'); box.setAttribute('data-bill-steps', bill.id);
       for (const s of standing(bill)) { const li = el('li', s.done ? 'is-done' : '', s.words); li.setAttribute('data-step', s.key); ol.append(li); }
