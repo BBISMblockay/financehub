@@ -161,12 +161,9 @@ t('the read_all_orders fix depends on whose app the connection uses', () => {
   assert.match(own.text, /Install app again/);
   // SILO's public app: the store cannot add the scope, so no Dev Dashboard steps.
   const pub = G.allOrdersRemedy('oauth');
-  assert.equal(pub.guide, 'shopify_dev_app');
-  assert.doesNotMatch(pub.text, /New version|Install app again/);
-  // An OAuth store cannot switch itself: shopify-connect-dev-app refuses a row
-  // connected another way, and Remove fails once orders exist. Support, not self-serve.
-  assert.doesNotMatch(pub.text, /connect this store|reconnect/i);
-  assert.match(pub.text, /SILO support/);
+  // Nor can it switch itself: shopify-connect-dev-app refuses a row connected
+  // another way. No remedy, so the pages state the 60 days and ask for nothing.
+  assert.deepEqual({ ...pub }, { guide: null, text: '' });
   // Legacy admin custom app: only an explicit manual_token.
   const legacy = G.allOrdersRemedy('manual_token');
   assert.equal(legacy.guide, 'shopify_token');
@@ -183,7 +180,7 @@ t('the read_all_orders fix depends on whose app the connection uses', () => {
   }
   for (const k of ['shopify_dev_app', 'shopify_token']) assert.ok(G.GUIDES[k], k);
   // Every guide a remedy opens actually tells the reader to add read_all_orders.
-  for (const m of ['client_credentials', 'oauth', 'manual_token', null]) {
+  for (const m of ['client_credentials', 'manual_token', null]) {
     const g = G.resolve(G.allOrdersRemedy(m).guide, {});
     assert.match(JSON.stringify({ steps: g.steps, troubleshooting: g.troubleshooting }), /read_all_orders/, String(m));
   }
@@ -196,6 +193,7 @@ t('the read_all_orders fix depends on whose app the connection uses', () => {
   const page = read('v2/integrations.html');
   assert.match(page, /allOrdersRemedy\?\.\(row\?\.auth_method\)/, 'store-row banner');
   assert.match(page, /allOrdersRemedy\?\.\(conn\?\.auth_method\)/, 'history-import confirm');
+  assert.match(page, /!remedy\.text\s*\? '<div[^']*>Order history covers the last 60 days\.</, 'no remedy, no instruction');
   assert.match(page, /data-guide="\$\{escHtml\(remedy\.guide\)\}"/, 'banner opens the matching guide');
 });
 

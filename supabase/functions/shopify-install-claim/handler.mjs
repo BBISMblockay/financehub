@@ -21,6 +21,16 @@ export function createClaimHandler({ admin, checkMfa, checkIntegration }) {
     status, headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
 
+  /** The import this connect queued, so the page can start it now. Best effort:
+   *  a missing id only means the worker's own schedule picks the job up. */
+  async function queuedImport(company, connectionId) {
+    if (!connectionId) return null;
+    const { data } = await admin.from('integration_bootstrap_jobs').select('id')
+      .eq('company_entity_id', company).eq('integration', 'shopify')
+      .eq('connection_id', connectionId).eq('status', 'pending').maybeSingle();
+    return data?.id ?? null;
+  }
+
   return async function handle(req) {
     if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
     if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
@@ -132,6 +142,7 @@ export function createClaimHandler({ admin, checkMfa, checkIntegration }) {
         company_entity_id: newCompany,
         company: founded?.company ?? name,
         shop_domain: row?.shop_domain ?? pending.shop_domain,
+        import_job_id: await queuedImport(newCompany, row?.connection_id),
       });
     }
 
@@ -150,7 +161,12 @@ export function createClaimHandler({ admin, checkMfa, checkIntegration }) {
     const row = Array.isArray(rows) ? rows[0] : rows;
     const outcome = row?.outcome ?? 'expired';
     const status = outcome === 'expired' ? 410 : outcome === 'connected_other_way' ? 409 : 200;
-    return json({ outcome, connection_id: row?.connection_id ?? null, shop_domain: row?.shop_domain ?? pending.shop_domain }, status);
+    return json({
+      outcome,
+      connection_id: row?.connection_id ?? null,
+      shop_domain: row?.shop_domain ?? pending.shop_domain,
+      import_job_id: status === 200 ? await queuedImport(company, row?.connection_id) : null,
+    }, status);
   };
 }
 

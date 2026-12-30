@@ -188,7 +188,7 @@ jobs:
           area shared '^(shared:|v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|pages/(config|mfa)\.js|pages/(login|set-password)\.html|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml|scripts/(lib/(ci-|each-guard)|tests/ci-scope-gate\.test\.mjs))' /tmp/shared.txt
           area payments     '^(v2/payment-request|v2/tests/draft-storage/|supabase/functions/payment-request-extract/)'
           area affiliates   '^(v2/affiliates/|v2/settings-company\.html|v2/tests/browser/affiliate-)'
-          area billing      '^(v2/billing|v2/shopify-install\.html|v2/integrations\.html|v2/tasks\.html|v2/tests/browser/(pay-gate-ui|shopify-install-continue|shopify-plan-return|integrations-new-install-usable)\.)'
+          area billing      '^(v2/billing|v2/shopify-install\.(html|js)|v2/integrations\.html|v2/tasks\.html|v2/bi-sales-overview\.html|v2/products\.html|v2/tests/browser/(pay-gate-ui|first-data-visible|shopify-install-continue|shopify-plan-return|integrations-new-install-usable)\.)'
           area integrations '^(v2/integrations\.html|v2/tests/browser/integrations-)'
           area marketing    '^(v2/(marketing-|ad-studio|launch-calendar)|v2/tests/browser/(marketing-email-sms-vendors|performance-context|drill-launch-links)\.)'
           area bell         '^(v2/(tasks|comp-requests|request_manager)\.html|v2/tests/browser/notification-bell\.)'
@@ -1212,8 +1212,28 @@ jobs:
       - name: Those guards, removed, must break it
         run: |
           set -u
-          for m in always-integrations always-billing no-redirect no-link; do
+          for m in always-integrations always-billing no-redirect no-link no-wake; do
             out="$(SHOPIFY_CONTINUE_MUTATION="$m" node v2/tests/browser/shopify-install-continue.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # Data that imported and shows nowhere reads as a sync that failed:
+      # orders placed today on Sales Overview, and products on an empty tab.
+      - name: A newly connected store sees its data
+        run: node v2/tests/browser/first-data-visible.test.js
+      - name: Those guards, removed, must break it
+        run: |
+          set -u
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/first-data-visible.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  '([a-z-]+)':/gm)].map(m=>m[1]).join(' '))")"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(FIRST_DATA_MUTATION="$m" node v2/tests/browser/first-data-visible.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi

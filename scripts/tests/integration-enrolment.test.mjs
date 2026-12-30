@@ -31,7 +31,7 @@ vm.runInContext(
 );
 const {
   enrolmentState, describeState, withPauseStamp, withoutPauseStamp, needsEvidence,
-  jobCountsAsQueued, NON_IMPORT_JOB_TYPES,
+  jobCountsAsQueued, IMPORT_EVIDENCE, everImported,
   pauseConnection, resumeConnection, enrolConnection, stampPause, patchMeta,
 } = sandbox.window.SiloEnrolment;
 
@@ -135,20 +135,46 @@ test('only an open queue row means an import is coming', () => {
 // it, a legacy store whose only row is a successful test reads as "has
 // synced" and never gets offered its first import.
 test('a connection test is not evidence of an import', () => {
-  assert.ok(NON_IMPORT_JOB_TYPES.includes('test_connection'));
+  const { job_type: type, status } = IMPORT_EVIDENCE;
+  assert.deepEqual([type, status], ['history_import', 'success']);
   // Pinned to the runner, which asks the same question of the same table.
   const runner = fs.readFileSync(
     new URL('../lib/integration-bootstrap-runner.mjs', import.meta.url), 'utf8',
   );
-  for (const jobType of NON_IMPORT_JOB_TYPES) {
-    assert.match(runner, new RegExp(`neq\\('job_type', '${jobType}'\\)`),
-      `the runner excludes ${jobType} from its own prior-sync check; the page must exclude the same`);
-  }
+  assert.ok(runner.includes(`.eq('job_type', '${type}').eq('status', '${status}')`),
+    'the runner must count the same evidence as the page');
   // And the page's probe must carry the exclusion, or the evidence it feeds
   // enrolmentState() is wrong before the rule above ever runs.
   const page = fs.readFileSync(new URL('../../v2/integrations.html', import.meta.url), 'utf8');
   const probe = page.slice(page.indexOf('async function loadEnrolmentEvidence'));
-  assert.match(probe.slice(0, 1200), /neq\('job_type', 'test_connection'\)/);
+  assert.match(probe.slice(0, 1200), /SiloEnrolment\.everImported\(db, \{ connectionId: row\.id/);
+  // The database asks it too, when a store is connected.
+  const sql = fs.readFileSync(new URL('../../supabase/migrations/20261229230000_shopify_connect_starts_import.sql', import.meta.url), 'utf8');
+  assert.ok(sql.includes(`s.job_type = '${type}' and s.status = '${status}'`),
+    'shopify_start_first_import() must count the same evidence');
+});
+
+test('everImported: only a history import that succeeded counts, and a failed read is not a no', async () => {
+  const ask = async (rows, error = null, conn = { data: { reopened_at: null }, error: null }) => {
+    const want = [];
+    let since = '';
+    const c = { select: () => c, eq: () => c, maybeSingle: async () => conn };
+    const q = {
+      select: () => q, eq: (c, v) => { if (c === 'job_type' || c === 'status') want.push([c, v]); return q; },
+      gt: (_c, v) => { since = v; return q; },
+      limit: async () => ({ data: error ? null : rows.filter((r) => want.every(([k, v]) => r[k] === v) && (!since || r.created_at > since)), error }),
+    };
+    return everImported({ from: (t) => (t === 'shopify_connections' ? c : q) }, { connectionId: 'c', companyId: 'co' });
+  };
+  assert.equal(await ask([{ job_type: 'inventory_snapshot', status: 'success' }, { job_type: 'history_import', status: 'error' }]), false);
+  assert.equal(await ask([{ job_type: 'history_import', status: 'error' }, { job_type: 'history_import', status: 'success' }]), true);
+  assert.equal(await ask([], { message: 'timeout' }), null);
+  // Closed and connected again: the import from before does not cover the gap.
+  const done = [{ job_type: 'history_import', status: 'success', created_at: '2026-12-01' }];
+  assert.equal(await ask(done, null, { data: { reopened_at: '2026-12-20' }, error: null }), false);
+  assert.equal(await ask(done, null, { data: { reopened_at: '2026-11-20' }, error: null }), true);
+  assert.equal(await ask(done, null, { data: null, error: { code: '57014' } }), null);
+  assert.equal(await ask(done, null, { data: null, error: { code: '42703' } }), true, 'before the migration');
 });
 
 // ── Cycle-2 review findings: run the interleavings, don't assert the shape ──

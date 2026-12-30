@@ -99,7 +99,7 @@
   async function latest(db, { companyId, integration, connectionId = null }) {
     if (!db || !companyId || !integration) return null;
     let q = db.from('integration_bootstrap_jobs')
-      .select('id, integration, connection_id, status, stages, progress, attempts, last_error, created_at, finished_at')
+      .select('id, integration, connection_id, status, stages, progress, attempts, deferrals, last_error, created_at, finished_at')
       .eq('company_entity_id', companyId)
       .eq('integration', integration)
       .order('created_at', { ascending: false })
@@ -128,7 +128,7 @@
     if (!db || !companyId) return [];
     const { data, error } = await db
       .from('integration_bootstrap_jobs')
-      .select('id, integration, connection_id, status, stages, progress, attempts, last_error, created_at, finished_at')
+      .select('id, integration, connection_id, status, stages, progress, attempts, deferrals, last_error, created_at, finished_at')
       .eq('company_entity_id', companyId)
       .order('created_at', { ascending: false })
       .limit(50);

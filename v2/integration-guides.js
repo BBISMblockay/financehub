@@ -675,7 +675,8 @@
   //                         shopify-connect-dev-app refuses a store already
   //                         connected another way, and Remove fails once orders
   //                         have synced (shopify_orders' FK has no ON DELETE).
-  //                         So the text names SILO support, not a self-serve step.
+  //                         There is nothing for the reader to do, so there is
+  //                         no remedy: the pages state the 60 days and stop.
   //   manual_token       -- a legacy admin custom app: its Admin API scopes are
   //                         edited in the store admin, not the Dev Dashboard.
   //   null / anything else -- UNKNOWN, not "legacy token": 20260928120000 added
@@ -690,10 +691,7 @@
       };
     }
     if (authMethod === 'oauth') {
-      return {
-        guide: 'shopify_dev_app',
-        text: 'SILO\'s Shopify app cannot request it yet, so this store is limited to the last 60 days. Moving it to the store\'s own app is done by SILO support; contact support to arrange it.',
-      };
+      return { guide: null, text: '' };
     }
     if (authMethod === 'manual_token') {
       return {

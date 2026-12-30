@@ -127,14 +127,29 @@
     return job ? job.status === 'pending' || job.status === 'running' : false;
   }
 
-  /** Job types in sync_jobs that are not evidence of an IMPORT.
-   *
-   * A connection test writes a sync_jobs row and imports nothing;
-   * scripts/lib/integration-bootstrap-runner.mjs excludes it from the same
-   * question for the same reason. A legacy store whose only row is a
-   * successful test is stranded, not synced.
+  /** The sync_jobs row that proves a store was IMPORTED: a history import that
+   * succeeded. A test, a stock snapshot, a catalog sync or an import that
+   * failed is not one, and neither is one from before the store was last
+   * reconnected, because the gap since was never synced (all 26 stores imported before 2026-12-29 have it).
+   * scripts/lib/integration-bootstrap-runner.mjs and
+   * shopify_start_first_import() ask the same question the same way.
    */
-  const NON_IMPORT_JOB_TYPES = ['test_connection'];
+  const IMPORT_EVIDENCE = { job_type: 'history_import', status: 'success' };
+
+  /** Has this store been imported since it was last connected? true, false,
+   * or null when a read failed -- and null must never be treated as "no". */
+  async function everImported(db, { connectionId, companyId = null }) {
+    const { data: conn, error: connErr } = await db.from('shopify_connections')
+      .select('reopened_at').eq('id', connectionId).maybeSingle();
+    // 42703: the page went live before 20261229230000 added the column.
+    if (connErr && connErr.code !== '42703') return null;
+    let q = db.from('sync_jobs').select('id').eq('connection_id', connectionId)
+      .eq('job_type', IMPORT_EVIDENCE.job_type).eq('status', IMPORT_EVIDENCE.status);
+    if (companyId) q = q.eq('company_entity_id', companyId);
+    if (conn?.reopened_at) q = q.gt('created_at', conn.reopened_at);
+    const { data, error } = await q.limit(1);
+    return error ? null : (data || []).length > 0;
+  }
 
   /** Pin the UPDATE to the import state we just read.
    *
@@ -284,7 +299,7 @@
 
   window.SiloEnrolment = {
     pinImportState, patchMeta, stampPause, pauseConnection, resumeConnection, enrolConnection, PAUSE_STAMP_ATTEMPTS,
-    jobCountsAsQueued, NON_IMPORT_JOB_TYPES,
+    jobCountsAsQueued, IMPORT_EVIDENCE, everImported,
     enrolmentState, describeState, withPauseStamp, withoutPauseStamp, needsEvidence,
   };
 })();
