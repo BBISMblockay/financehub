@@ -931,10 +931,17 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     R.test('switching audience recomposes the loop instead of reloading it', async () => {});
     const apBefore = (await where()).find((n) => n.travel === 'ap');
     await loops.click('.tb-segbtn[data-audience="executive"]');
-    await loops.waitForFunction(() => {
+    // The node is read in the same look that finds the new loop: its travel is
+    // over in a moment, and a second look can come after it.
+    const landed = await loops.waitForFunction(() => {
       const h = document.querySelector('.tb-decision-head');
-      return !!h && h.textContent.indexOf('is owed against') >= 0
-        && document.querySelectorAll('.tc-node[data-node^="m."]').length >= 4;
+      if (!h || h.textContent.indexOf('is owed against') < 0
+        || document.querySelectorAll('.tc-node[data-node^="m."]').length < 4) return null;
+      const n = document.querySelector('.tc-node[data-travel="ap"]');
+      const a = (n.getAnimations && n.getAnimations()) || [];
+      const k = a.length ? a[0].effect.getKeyframes() : [];
+      return { key: n.getAttribute('data-node'), at: n.getAttribute('transform'),
+        running: a.length, first: k.length ? String(k[0].transform) : '' };
     });
     R.eq(await loops.$$eval('.tb-segbtn', (ns) => ns.map((n) => n.getAttribute('aria-pressed')).join(',')),
       'false,true', 'the pill moves with the press');
@@ -943,13 +950,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     // The node that watches money owed is on BOTH loops. It is a different
     // check here -- m.owed, not l.owed -- and it has to TRAVEL from where it
     // was rather than simply appear in its new slot.
-    const moved = await loops.evaluate(() => {
-      const n = document.querySelector('.tc-node[data-travel="ap"]');
-      const a = (n.getAnimations && n.getAnimations()) || [];
-      const k = a.length ? a[0].effect.getKeyframes() : [];
-      return { key: n.getAttribute('data-node'), at: n.getAttribute('transform'),
-        running: a.length, first: k.length ? String(k[0].transform) : '' };
-    });
+    const moved = await landed.jsonValue();
     R.eq(moved.key, 'm.owed', 'the node on the new loop is the new loop\'s own check');
     R.ok('it was moved to a new slot', moved.at !== apBefore.at);
     R.ok('and it travels there, rather than reappearing', moved.running > 0);

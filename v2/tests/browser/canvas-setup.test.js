@@ -153,7 +153,23 @@ const row = (page) => page.evaluate(() => { const r = document.querySelector('[d
 const sessionOps = (page) => page.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'onboarding_sessions').map((q) => q._op));
 const asks = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.name === 'silo-chat').length);
 const type = async (page, q) => { await page.fill('.tc-cmd input', q); await page.press('.tc-cmd input', 'Enter'); };
-const settled = (page) => page.waitForTimeout(900);
+/** The page has read the workspace, and nothing more is being read. A busy machine
+ *  can take longer than any fixed wait to start, let alone to finish. */
+const settled = async (page) => {
+  await page.waitForTimeout(900);
+  const reads = () => page.evaluate(() => {
+    const q = window.__QUERIES__ || [];
+    if (location.pathname === '/v2/today.html' && !q.some((x) => x.table === 'entities')) return null;
+    return location.pathname + q.length + ':' + (window.__EDGE_CALLS__ || []).length;
+  }).catch(() => null);
+  for (let was = await reads(), same = 0, left = 60; same < 4 && left > 0; left -= 1) {
+    await page.waitForTimeout(150);
+    const now = await reads();
+    same = now !== null && now === was ? same + 1 : 0;
+    was = now;
+  }
+};
+const rowSays = (page, t) => until(page, (x) => { const r = document.querySelector('[data-head] [data-continue-setup]'); return !!r && !r.hidden && r.textContent.includes(x); }, t);
 /** Saves land in the fixture, as they do in a database. */
 const remember = (page) => page.evaluate(() => {
   window.__FIXTURE_UPDATE_RETURNS__ = (table, patch) => {
@@ -280,9 +296,13 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
       await page.evaluate(() => { window.__SILO_CONFIG__.ensureActiveCompany = async () => ({ id: 'other', title: 'Other Co' }); });
       const saves = async () => (await sessionOps(page)).filter((o) => o === 'update').length;
       const before = await saves();
-      await press(page, '#chips', 'These look right'); await settled(page);
-      await press(page, '#chips', 'These look right'); await settled(page);
-      yes((await status(page)).includes('changed in another tab'));
+      // The message leaves by itself after a few seconds, so it is read as each press lands.
+      for (let n = 0; n < 2; n += 1) {
+        await page.evaluate(() => { document.querySelector('#status').hidden = true; });
+        await press(page, '#chips', 'These look right');
+        await until(page, () => { const n = document.querySelector('#status'); return !n.hidden && n.textContent.includes('changed in another tab'); });
+      }
+      await settled(page);
       same(await saves(), before);
     });
     await page.close();
@@ -318,7 +338,7 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     await settled(page);
     await check('one who put it off is not pulled in, and can pick it up', async () => {
       same(await inSetup(page), false);
-      yes((await row(page)).includes('Continue setup'));
+      await rowSays(page, 'Continue setup');
       await page.$eval('[data-continue-setup]', (n) => n.click());
       await talking(page);
       yes((await thread(page)).includes('I will finish this later.'));
@@ -369,7 +389,7 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     await settled(page);
     await check('a second owner is not sent back through a setup with a store in it', async () => {
       same(await inSetup(page), false);
-      yes((await row(page)).includes('Set up your workspace'));
+      await rowSays(page, 'Set up your workspace');
       yes(!(await sessionOps(page)).includes('insert'));
     });
     await page.close();
@@ -388,7 +408,7 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
       await page.evaluate(() => window.__RELEASE_SETUP__());
       await settled(page);
       same(await inSetup(page), false);
-      yes((await row(page)).includes('Continue setup'));
+      await rowSays(page, 'Continue setup');
     });
     await page.close();
     });
