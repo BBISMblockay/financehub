@@ -18,6 +18,7 @@ export const MUTS = {
   samewords: ["coalesce(nullif(x.r -> '_look' ->> 'id', ''), btrim(coalesce(x.r ->> v_col, '')))", "btrim(coalesce(x.r ->> v_col, ''))"],
   cameback: ["from held h where h.msg is not null", 'from held h where false'],
   rowalone: ["(not v_reply or t.answer = f.answer)", 't.answer = f.answer'],
+  heldwords: ["then has.msg end\n", "then coalesce(has.msg, has.says) end\n"],
   heldlast: ["case when had.k is null or (had.says", "case when true or (had.says"],
   partlost: ["p_outcome not in ('ok', 'partial')", "p_outcome <> 'ok'"],
   replyunsaid: ["\n   where c.v ->> 'name' = p_notify ->> 'column' or coalesce(c.v ->> 'fill', '') <> '' or c.v ->> 'name' = v_grid -> 'replies' ->> 'words'", "\n   where c.v ->> 'name' = p_notify ->> 'column' or coalesce(c.v ->> 'fill', '') <> ''"],
@@ -232,15 +233,22 @@ assert.deepEqual(await rule(null, {}), { when: 'any' });
   await owner("update public.silo_build_told set answer = '' where build_id = $1 and row_key = '8'", [PO]);
   await go([...rest, from('9', 'newest', 'm5b'), from('8', 'held on', 'k2')]); assert.equal((await said()).length, n8 + 1, 'the next one');
   await go([...rest, from('9', 'newest', 'm5b')]); await go([...rest, from('9', 'newest', 'm5b'), from('8', 'held', 'k1')]); assert.equal((await said()).length, n8 + 1, 'the one it held');
+  // Told before messages had ids, then a run that could not search its mailbox: the id is taken when it is read.
+  await owner("update public.silo_builds set rows = rows || $2::jsonb where id = $1", [PO, JSON.stringify([at('7', 'Ships Jan 8')])]);
+  await owner('insert into public.silo_build_told (build_id, row_key, company_entity_id) values ($1, $2, $3)', [PO, '7', A]);
+  const kept9 = [...rest, from('9', 'newest', 'm5b')], n7 = (await said()).length;
+  await go([...kept9, at('7', 'Ships Jan 8')]); await go([...kept9, from('7', 'Ships Jan 8', 'j1')]); await go(kept9); await go([...kept9, from('7', 'Ships Jan 8', 'j1')]);
+  assert.equal((await said()).length, n7, 'the same email, whatever the first run could read');
+  await go([...kept9, from('7', 'Ships Jan 8', 'j2')]); assert.equal((await said()).length, n7 + 1, 'another that says the same is told'); await go(kept9);
   // A rule about rows goes by the row, whatever was told of it.
   await owner("update public.silo_builds set notify = '{\"when\":\"any\"}' where id = $1", [PO]);
-  await go([from('9', 'newest', 'm5b')]); await go([...rest, from('9', 'newest', 'm5b')]); assert.equal((await said()).length, n8 + 1, 'told already, by their answers');
+  await go([from('9', 'newest', 'm5b')]); await go([...rest, from('9', 'newest', 'm5b')]); assert.equal((await said()).length, n7 + 1, 'told already, by their answers');
   await owner('update public.silo_builds set notify = null where id = $1', [PO]);
   // The mailbox could not be searched for every row: what was read is kept.
   const v = (await owner('select version from public.silo_builds where id = $1', [PO]))[0].version; await as(null);
   await rows('select public.silo_build_store_run_v2($1, $2, $3, $4, $5, 0)', [PO, v, JSON.stringify([...rest, from('9', 'newer', 'm6')]), 'partial', 'n']);
   const kept = (await owner('select rows, last_run_outcome from public.silo_builds where id = $1', [PO]))[0];
-  assert.deepEqual([kept.rows.length, kept.rows[2].Reply, kept.last_run_outcome, (await said()).length], [3, 'newer', 'partial', n8 + 2]);
+  assert.deepEqual([kept.rows.length, kept.rows[2].Reply, kept.last_run_outcome, (await said()).length], [3, 'newer', 'partial', n7 + 2]);
 }
 
 // A run that stops working is told once, and that is over when it works.

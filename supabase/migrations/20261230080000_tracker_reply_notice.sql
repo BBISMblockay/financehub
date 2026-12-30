@@ -87,7 +87,8 @@ begin
   v_reply := v_col is not null and exists (select 1 from jsonb_array_elements(case when jsonb_typeof(v_was.spec -> 'blocks') = 'array' then v_was.spec -> 'blocks' else '[]'::jsonb end) b(v)
     where b.v ->> 'type' = 'grid' and b.v -> 'replies' ->> 'words' = v_col);
   -- A row told without a message on record: the one it held, or came back with,
-  -- is taken as told. Where that one is only read again, under this run's id.
+  -- is taken as told. Where that one is only read again, under this run's id; one
+  -- whose id is not known yet waits for the run that reads it, never its words.
   if v_reply then
     with had as (
       select o.r ->> '_key' as k, max(nullif(o.r -> '_look' ->> 'id', '')) as msg, max(case when o.r -> '_ai' ->> v_col = o.r ->> v_col then nullif(btrim(o.r ->> v_col), '') end) as says
@@ -97,8 +98,8 @@ begin
         from jsonb_array_elements(p_rows) x(r) group by 1
     ), held as (
       select t.row_key as k, case when had.k is null or (had.says is not null and has.says is not null and case when had.msg is null or has.msg is null then had.says = has.says else had.msg = has.msg end)
-                                  then case when has.says is not null then coalesce(has.msg, has.says) end
-                                  when had.says is not null then coalesce(had.msg, had.says) end as msg
+                                  then case when has.says is not null then has.msg end
+                                  when had.says is not null then had.msg end as msg
         from public.silo_build_told t left join had on had.k = t.row_key left join has on has.k = t.row_key
        where t.build_id = p_build and t.answer = '' and not exists (select 1 from public.silo_build_told c where c.build_id = p_build and c.row_key = t.row_key and c.answer <> '')
     )
