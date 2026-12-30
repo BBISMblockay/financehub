@@ -19,6 +19,7 @@ on:
       - 'v3/**'
       - 'pages/**'
       - 'supabase/functions/**'
+      - 'supabase/migrations/**'
       - 'scripts/**'
       - '.github/workflows/postgrest-embeds.yml'
   pull_request:
@@ -40,3 +41,5 @@ jobs:
           node-version: '22'
       - name: No PostgREST embed may be ambiguous
         run: node --test scripts/tests/postgrest-ambiguous-embeds.test.mjs
+      - name: No refusal PostgREST would retry forever
+        run: node --test scripts/tests/no-retried-refusals.test.mjs
