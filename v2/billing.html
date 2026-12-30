@@ -475,7 +475,7 @@
         </div>
       </div>
       <div class="ws-actions" style="margin-top:14px">
-        ${sh.plan_url ? `<a class="bcn-btn bcn-btn--primary" href="${esc(sh.plan_url)}" target="_blank" rel="noopener">${status === 'ACTIVE' ? 'Manage plan in Shopify' : 'Choose a plan in Shopify'} <span data-pay-icon="arrow"></span></a>` : '<span class="bil-fact-note">The Shopify plan page is not configured yet. Contact SILO support.</span>'}
+        ${sh.plan_url ? `<a class="bcn-btn bcn-btn--primary" href="${esc(sh.plan_url)}" target="_blank" rel="noopener">${status === 'ACTIVE' ? 'Manage plan in Shopify' : 'Choose a plan in Shopify'} <span data-pay-icon="arrow"></span></a>` : unreadable ? '' : '<span class="bil-fact-note">The Shopify plan page is not configured yet. Contact SILO support.</span>'}
       </div>`;
     decorate();
     el('subSynced').textContent = sh.synced_at
@@ -489,6 +489,9 @@
   function applyStripeRail() {
     el('creditCard').hidden = false;
     el('invoiceCard').hidden = false;
+    const usage = el('invUsageCard');
+    usage.querySelector('.bil-title').textContent = 'Usage on your invoice';
+    usage.querySelector('.bil-sub').textContent = 'AI usage, added daily and charged with your monthly subscription';
     const sync = el('btnSync');
     if (sync) {
       sync.setAttribute('aria-label', 'Refresh from Stripe');
@@ -513,11 +516,20 @@
     decorate();
   }
 
+  function hideStripeCards() {
+    for (const id of ['planCard', 'btnPortal', 'invoiceCard', 'creditCard', 'usageCard']) el(id).hidden = true;
+  }
+
   /** Hide every Stripe surface on this page, and say Shopify where it said
    *  Stripe. Wording matters here: the reviewer quoted ours back at us. */
   function applyShopifyRail() {
-    el('planCard').hidden = true;             // Stripe Checkout plans
-    el('btnPortal').hidden = true;            // the Stripe Billing Portal
+    // Refresh can find the workspace moved here from Stripe with that page still
+    // drawn, and the Shopify plan is a slow read away.
+    if (!el('invoiceCard').hidden) {
+      el('current').innerHTML = '<div class="bil-empty">Loading…</div>';
+      el('subSynced').textContent = '';
+    }
+    hideStripeCards();
     const sync = el('btnSync');
     if (sync) {
       sync.setAttribute('aria-label', 'Refresh from Shopify');
@@ -1041,16 +1053,18 @@
   /** No plans, no top-ups, no portal, no invoices -- and no claim about who
    *  bills this workspace, because we do not know. */
   function renderRailUnknown() {
-    el('planCard').hidden = true;
-    el('btnPortal').hidden = true;
-    el('invoiceCard').hidden = true;
+    _rail = null;
+    hideStripeCards();
+    el('invUsageCard').hidden = true;         // its words name who bills it
+    el('subSynced').textContent = '';
+    el('btnSync').setAttribute('aria-label', 'Refresh billing');
+    el('btnSync').setAttribute('title', 'Refresh billing');
     el('current').innerHTML = `
       <p class="bil-hero-message bil-hero-message--warn">Billing could not be read just now, so this page is not showing plans or payment options. Nothing has changed about your subscription or your access.</p>
       <div class="ws-actions" style="margin-top:14px">
         <button class="bcn-btn bcn-btn--primary" id="btnRailRetry">Try again</button>
       </div>`;
     el('btnRailRetry')?.addEventListener('click', () => window.location.reload());
-    el('creditCard').hidden = true;
     const foot = el('payFootnote');
     if (foot) { foot.textContent = ''; foot.hidden = true; }
     const disc = el('payDisclosure');
@@ -1069,7 +1083,6 @@
 
     if (_rail === 'shopify') {
       applyShopifyRail();
-      el('invoiceCard').hidden = true;        // Stripe invoices; Shopify bills
       try {
         // Shopify appends plan_handle to its redirect after a merchant
         // approves a plan, so its presence means "they just paid". The status
@@ -1087,7 +1100,7 @@
           setStatus('Your plan is set. Shopify bills it with your Shopify invoice.', 'pos', 8000);
         }
       } catch (e) {
-        _shopify = null;
+        _shopify = { ok: false, error: 'read_failed' };
         setStatus(`Shopify billing could not be read: ${e.message}`, 'info', 10000);
       }
       renderShopify();
@@ -1151,26 +1164,29 @@
     }
 
     const params = new URLSearchParams(location.search);
-    if (params.get('checkout') === 'done') {
-      // Stripe's success_url is reached as soon as Checkout completes, which
-      // can be BEFORE the webhook lands. Sync once so the page does not
-      // greet a paying customer with "no subscription".
-      try { await callFn({ action: 'sync' }); } catch (_) { /* the page still renders */ }
-      setStatus('Subscription active — thank you.', 'pos', 8000);
-      history.replaceState({}, '', location.pathname);
-    } else if (params.get('topup') === 'done') {
-      // The redirect proves nothing: credit is added only when Stripe's paid
-      // session reaches SILO (webhook, or the sync below asking Stripe).
-      try { await callFn({ action: 'sync' }); } catch (_) { /* the page still renders */ }
-      setStatus('Payment received by Stripe. Credit appears here once Stripe confirms it — usually within a minute.', 'pos', 10000);
-      history.replaceState({}, '', location.pathname);
-    } else if (params.get('topup') === 'cancelled') {
-      setStatus('Top-up was cancelled. Nothing was charged.', 'info', 8000);
-      history.replaceState({}, '', location.pathname);
-    } else if (params.get('checkout') === 'cancelled') {
-      setStatus('Checkout was cancelled. Nothing was charged.', 'info', 8000);
-      history.replaceState({}, '', location.pathname);
+    const back = ['checkout', 'topup'].map((k) => (params.has(k) ? `${k}=${params.get(k)}` : '')).find(Boolean);
+    // Stripe sends people back here with these, and only Stripe: on any other
+    // rail there was no payment to thank anyone for and nothing to sync. An
+    // unread rail keeps the address, so Try again still finishes the return.
+    const backRail = back ? await readRail() : null;
+    if (backRail === 'stripe') {
+      if (back.endsWith('=done')) {
+        // Stripe's success_url is reached as soon as Checkout completes, which
+        // can be BEFORE the webhook lands. Sync once so the page does not
+        // greet a paying customer with "no subscription". The redirect proves
+        // nothing by itself: credit is added only when Stripe's paid session
+        // reaches SILO (webhook, or this sync asking Stripe).
+        try { await callFn({ action: 'sync' }); } catch (_) { /* the page still renders */ }
+      }
+      const say = {
+        'checkout=done': ['Subscription active — thank you.', 'pos', 8000],
+        'checkout=cancelled': ['Checkout was cancelled. Nothing was charged.', 'info', 8000],
+        'topup=done': ['Payment received by Stripe. Credit appears here once Stripe confirms it — usually within a minute.', 'pos', 10000],
+        'topup=cancelled': ['Top-up was cancelled. Nothing was charged.', 'info', 8000],
+      }[back];
+      if (say) setStatus(...say);
     }
+    if (backRail) history.replaceState({}, '', location.pathname);
 
     await load();
 
@@ -1202,13 +1218,11 @@
 
     el('btnSync').addEventListener('click', async () => {
       try {
-        // Nobody knows who bills this workspace, so there is nothing to ask
-        // and no one to name. Reloading is the way out, and it is the same
-        // button renderRailUnknown() offers.
-        if (_rail === null) {
-          setStatus('Billing could not be read. Reload the page to try again.', 'info', 8000);
-          return;
-        }
+        // Asked again first: the workspace may have moved since the page was
+        // drawn. Unread, there is nothing to ask and no one to name.
+        const unread = () => setStatus('Billing could not be read. Reload the page to try again.', 'info', 8000);
+        _rail = await readRail();
+        if (_rail === null) { renderRailUnknown(); unread(); return; }
         // The rail decides the WORD, not just the call. A Shopify App Store
         // reviewer must never see Stripe named anywhere in SILO -- that is
         // what the app was paused over -- and this line used to say it to
@@ -1217,14 +1231,20 @@
         if (_rail === 'shopify') {
           // force: the five-minute cache exists to protect the Partner API's
           // four-a-second budget, but a person pressing refresh means now.
-          await callEdge('shopify-app-billing', { action: 'status', force: true });
+          applyShopifyRail();
+          // A failure here is not the end of it: load() reads the plan again and
+          // the card says what it could not read.
+          try { await callEdge('shopify-app-billing', { action: 'status', force: true }); } catch (_) { /* above */ }
           await load();
-          setStatus('Up to date.', 'pos', 5000);
+          if (_rail === null) unread();
+          else if (_shopify?.ok === false) setStatus('Shopify billing could not be read just now.', 'info', 8000);
+          else setStatus('Up to date.', 'pos', 5000);
           return;
         }
         const r = await callFn({ action: 'sync' });
         await load();
-        if (r?.topups?.complete === false) setStatus('Plan and invoices are up to date, but not every older top-up payment could be checked. If a top-up is missing from your balance, contact SILO support.', 'info', 15000);
+        if (_rail === null) unread();
+        else if (r?.topups?.complete === false) setStatus('Plan and invoices are up to date, but not every older top-up payment could be checked. If a top-up is missing from your balance, contact SILO support.', 'info', 15000);
         else setStatus('Up to date.', 'pos', 5000);
       } catch (e) { setStatus(e.message, 'neg', 12000); }
     });

@@ -60,7 +60,7 @@ const MUTATIONS = {
   // An unknown rail is not a Stripe one. The page drew no Stripe surfaces for
   // it, but Refresh still said "Asking Stripe…" and called the Stripe
   // function -- at a merchant whose rail we had simply failed to read.
-  'unknown-rail-asks-stripe': ['  let _rail = null;', "  let _rail = 'stripe';"],
+  'unknown-rail-asks-stripe': ['        _rail = await readRail();', "        _rail = await readRail() || 'stripe';"],
   'shopify-rail-keeps-stripe-words': [
     "      foot.innerHTML = '<span data-pay-icon=\"lock\"></span> Payment is handled by Shopify, on your Shopify bill.';",
     "      foot.innerHTML = '<span data-pay-icon=\"lock\"></span> Card details stay with Stripe.';"],

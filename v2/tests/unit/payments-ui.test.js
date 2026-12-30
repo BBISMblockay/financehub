@@ -47,6 +47,7 @@ async function page(name, scenario = 'active', extra = {}) {
       hasAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name); },
       showModal() { this.open = true; }, close() { this.open = false; },
       querySelectorAll() { return []; },
+      querySelector() { return element(); },
     };
   }
   scan(source);

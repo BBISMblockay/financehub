@@ -1218,7 +1218,7 @@ jobs:
       - name: Billing page paint guards (mutations)
         run: |
           set -u
-          for m in invoices-in-markup credit-in-markup unknown-is-stripe cached-is-trusted stripe-loses-invoices stripe-loses-credit; do
+          for m in invoices-in-markup credit-in-markup unknown-is-stripe cached-is-trusted return-before-rail refresh-trusts-old-rail switch-keeps-stripe-cards unread-keeps-stripe-cards failed-plan-is-no-plan stripe-loses-invoices stripe-loses-credit; do
             out="$(BILLING_PAINT_MUTATION="$m" node v2/tests/browser/billing-rail-paint.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

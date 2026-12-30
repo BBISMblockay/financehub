@@ -15,6 +15,11 @@
 //   BILLING_PAINT_MUTATION=credit-in-markup     the credit balance paints before the read
 //   BILLING_PAINT_MUTATION=unknown-is-stripe    a failed read draws the Stripe page
 //   BILLING_PAINT_MUTATION=cached-is-trusted    the tab's cached company decides the rail
+//   BILLING_PAINT_MUTATION=return-before-rail   a Stripe return address speaks before the read
+//   BILLING_PAINT_MUTATION=refresh-trusts-old-rail    Refresh asks whoever billed it last
+//   BILLING_PAINT_MUTATION=switch-keeps-stripe-cards  moving to Shopify leaves them until the plan loads
+//   BILLING_PAINT_MUTATION=unread-keeps-stripe-cards  an unread Refresh leaves them up
+//   BILLING_PAINT_MUTATION=failed-plan-is-no-plan     a failed Shopify read says "no plan"
 //   BILLING_PAINT_MUTATION=stripe-loses-invoices  Stripe workspaces never get the card
 //   BILLING_PAINT_MUTATION=stripe-loses-credit    Stripe workspaces never get the balance
 const assert = require('node:assert/strict');
@@ -26,6 +31,11 @@ const MUTATIONS = {
   'credit-in-markup': ['/billing.html', 'aria-labelledby="creditTitle" hidden>', 'aria-labelledby="creditTitle">'],
   'unknown-is-stripe': ['/billing.html', 'readBillingRail?.(sb) || null', "readBillingRail?.(sb) || 'stripe'"],
   'cached-is-trusted': ['/nav-config.js', "await ask('active_company_id')", 'global.__SILO_CONFIG__.getActiveCompany()?.id'],
+  'return-before-rail': ['/billing.html', "back ? await readRail() : null", "'stripe'"],
+  'refresh-trusts-old-rail': ['/billing.html', '        _rail = await readRail();\n        if', '        if'],
+  'switch-keeps-stripe-cards': ['/billing.html', "      el('subSynced').textContent = '';\n    }\n    hideStripeCards();", '    }'],
+  'unread-keeps-stripe-cards': ['/billing.html', '    _rail = null;\n    hideStripeCards();', '    _rail = null;'],
+  'failed-plan-is-no-plan': ['/billing.html', "_shopify = { ok: false, error: 'read_failed' };", '_shopify = null;'],
   'stripe-loses-invoices': ['/billing.html', "el('invoiceCard').hidden = false;", ''],
   'stripe-loses-credit': ['/billing.html', "el('creditCard').hidden = false;", ''],
 };
@@ -131,6 +141,8 @@ const slow = { ...shopify, billing_source_for_company: () => ({ __delay: 1200, r
         const page = await open(shopify, settledShopify, { edge });
         await settle(page);
         assert.deepEqual(await offered(page), []);
+        assert.doesNotMatch(await page.locator('#current').innerText(), /no plan|not configured/i,
+          'a read that failed was reported as a merchant without a plan');
       }
     });
 
@@ -142,6 +154,90 @@ const slow = { ...shopify, billing_source_for_company: () => ({ __delay: 1200, r
         await settle(page);
         assert.deepEqual(await offered(page), []);
       }
+    });
+
+    // Everything said or labelled, not only the page's text.
+    const names = (page) => page.evaluate(() => [...document.querySelectorAll('.silo-main [title], .silo-main [aria-label]')]
+      .filter((n) => n.offsetParent).map((n) => n.title + ' ' + n.getAttribute('aria-label')).join(' | '));
+    const calls = (page) => page.evaluate(() => window.__EDGE_CALLS__.map((c) => c.name));
+    const both = { ...answers(200, PLAN, 900), 'stripe-billing': { status: 200, body: {} } };
+
+    await check('a Stripe return address says and syncs nothing on a Shopify workspace', async () => {
+      for (const q of ['checkout=done', 'checkout=cancelled', 'topup=done', 'topup=cancelled']) {
+        const page = await open(slow, settledShopify, { path: '/v2/billing.html?' + q, edge: both });
+        await settle(page);
+        const seen = await page.evaluate(() => window.__SEEN__.join(' '));
+        assert.doesNotMatch(seen, /stripe|cancelled|Subscription active|Payment received/i, q);
+        assert.ok(!(await calls(page)).includes('stripe-billing'), q);
+        assert.equal(await page.evaluate(() => location.search), '', q);
+        await page.close();
+      }
+    });
+
+    await check('the same address still thanks and syncs a Stripe workspace', async () => {
+      const page = await open({ billing_source_for_company: () => 'stripe' }, settledStripe,
+        { path: '/v2/billing.html?topup=done', edge: both });
+      assert.match(await page.locator('#status').innerText(), /Payment received by Stripe/);
+      assert.deepEqual(await calls(page), ['stripe-billing']);
+      assert.equal(await page.evaluate(() => location.search), '');
+    });
+
+    // The rail answer changes under an open page.
+    const CREDIT = () => ({ state: 'active', account_exists: true, available_micros: 5000000, included_micros: 5000000,
+      purchased_micros: 0, pending_micros: 0, is_admin: true, can_top_up: true, packs_configured: false,
+      used_this_period_micros: 1000000, usage_by_feature: [{ feature: 'ask_silo', charged_micros: 1000000, succeeded: 3 }] });
+    const moving = { ai_credit_summary: CREDIT, billing_source_for_company: () => window.__RAIL__ || 'stripe',
+      billing_entitlement: () => (window.__RAIL__ === 'down' ? {} : { source: window.__RAIL__ || 'stripe', state: 'subscribed' }) };
+    const openStripe = async (edge) => {
+      const page = await open(moving, settledStripe, { edge });
+      assert.equal(await page.locator('#usageCard').isVisible(), true);
+      return page;
+    };
+    const refresh = (page, rail) => page.evaluate((to) => {
+      window.__RAIL__ = to; window.__SEEN__.length = 0; document.getElementById('btnSync').click();
+    }, rail);
+
+    await check('Refresh after a move to Shopify drops every Stripe card at once and asks only Shopify', async () => {
+      const page = await openStripe(both);
+      await refresh(page, 'shopify');
+      await page.waitForFunction(() => /Asking Shopify/.test(document.getElementById('status').textContent));
+      await page.waitForTimeout(100);
+      assert.doesNotMatch(await page.locator('.silo-main').innerText(), STRIPE_ONLY, 'while the plan is still loading');
+      assert.doesNotMatch(await names(page), /stripe/i);
+      await page.waitForFunction(settledShopify);
+      await settle(page);
+      assert.doesNotMatch(await page.locator('.silo-main').innerText(), STRIPE_ONLY);
+      assert.ok(!(await calls(page)).includes('stripe-billing'));
+      const broken = await openStripe({ ...answers(500, { error: 'upstream' }), 'stripe-billing': { status: 200, body: {} } });
+      await refresh(broken, 'shopify');
+      await broken.waitForFunction(settledShopify);
+      await broken.waitForFunction(() => /could not be read/.test(document.getElementById('status').textContent));
+      assert.doesNotMatch(await broken.locator('.silo-main').innerText(), STRIPE_ONLY);
+    });
+
+    await check('Refresh when nobody answers takes the Stripe page down and does not say it worked', async () => {
+      const page = await openStripe(both);
+      await refresh(page, 'down');
+      await page.waitForFunction(unknown);
+      await settle(page);
+      assert.doesNotMatch(await page.locator('.silo-main').innerText(), STRIPE_ONLY);
+      assert.doesNotMatch(await names(page), /stripe/i);
+      assert.match(await page.locator('#status').innerText(), /could not be read/);
+    });
+
+    await check('Refresh on a Stripe workspace, and after a move to Stripe, gives the whole page', async () => {
+      const page = await openStripe(both);
+      await refresh(page, 'stripe');
+      await page.waitForFunction(() => /Up to date/.test(document.getElementById('status').textContent));
+      assert.equal(await page.evaluate(settledStripe), true);
+      await refresh(page, 'shopify');
+      await page.waitForFunction(() => /Up to date/.test(document.getElementById('status').textContent));
+      await refresh(page, 'stripe');
+      await page.waitForFunction(settledStripe);
+      await page.waitForFunction(() => /Up to date/.test(document.getElementById('status').textContent));
+      const text = await page.locator('.silo-main').textContent();
+      assert.doesNotMatch(text.replace(/Shopify journal/g, ''), /your Shopify bill|handled by Shopify/);
+      assert.equal(await page.locator('#creditCard').isVisible(), true);
     });
 
     await check('Stripe: balance, plan and invoices load as before, on a slow read and a reload', async () => {
