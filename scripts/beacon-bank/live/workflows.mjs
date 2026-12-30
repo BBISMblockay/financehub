@@ -69,8 +69,9 @@ export async function play({ page, visit, admin, company, userId, view, check, s
 
     // The real schedule, due now.
     await must(admin.from('silo_builds').update({ next_run_at: new Date().toISOString() }).eq('id', orders.id).eq('created_by', userId), 'make it due');
+    // Claimed first (last_run_at), told how it went once it is done.
     let ran = null;
-    await until(async () => { ran = (await mine()).find((b) => b.id === orders.id); return !!ran.last_run_at; }, 360_000);
+    await until(async () => { ran = (await mine()).find((b) => b.id === orders.id); return !!ran.last_run_outcome; }, 360_000);
     const real = await must(other.rpc('chat_run_readonly_query', { query: orders.spec.sources[1].sql }), 'read the orders');
     const list = (Array.isArray(real) ? real : real?.rows || []).map((r) => r.po_name).sort();
     check('SILO\'s runner read the orders that are late or due', list.length > 0 && JSON.stringify((ran.rows || []).map((r) => r._key).sort()) === JSON.stringify(list), { rows: (ran.rows || []).map((r) => r._key), list });

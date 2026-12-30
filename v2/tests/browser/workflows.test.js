@@ -56,6 +56,8 @@ const MUTATIONS = {
   falseoff: [W, "if (r.error || !(r.data || []).length) throw new Error('That was not stopped.'", "if (false) throw new Error('That was not stopped.'"],
   // Offered while it runs.
   stilloffered: [W, '!running(w) && ', ''],
+  // Turned down, the database refuses the key it is kept under.
+  badkey: [W, ".replace(/-/g, '_')", ''],
   // Turned down, it comes back.
   comesback: [W, ' && !declined(noKey(w))', ''],
   // Which one was turned down is not said.
@@ -84,6 +86,8 @@ const transform = (rel, source) => {
 };
 
 const USER = 'test-user';
+// silo_today_watch_mutes_key, as migration 20261224060000 leaves it.
+const KEY = /^[a-z][a-z0-9_.]{2,60}$/;
 const CO = { id: '11111111-1111-1111-1111-111111111111', title: 'Acme', entity_key: 'acme' };
 const OTHER = '44444444-4444-4444-8444-444444444441';
 const AREAS = [['purchasing', 'Purchasing and orders'], ['ap', 'Bills'], ['marketing', 'Marketing and ads']];
@@ -267,7 +271,8 @@ const CANVAS = '/v2/today.html?canvas=beacon', MINE = '.tc-control-mine';
     same(await group(no, 'Suggested'), ['Vendor invoices', 'Late orders and vendor replies'], 'an area they put first is theirs too');
     await press(no, 'Vendor invoices', 'Not for me');
     same(await group(no, 'Suggested'), ['Late orders and vendor replies']);
-    same((await writes(no, 'silo_today_watch_mutes')).map((x) => [x.row.check_key, x.row.until]), [['suggest.workflow.vendor-invoices', 'infinity']]);
+    same((await writes(no, 'silo_today_watch_mutes')).map((x) => [x.row.check_key, x.row.until]), [['suggest.workflow.vendor_invoices', 'infinity']]);
+    R.ok('under a key the database takes', (await writes(no, 'silo_today_watch_mutes')).every((x) => KEY.test(x.row.check_key)));
     R.ok('kept under its name', (await group(no, 'What you told SILO')).includes('Vendor invoices'));
     await press(no, 'Late orders', 'See steps');
     await no.locator(flow).getByRole('button', { name: 'Turn on' }).click(); await no.waitForTimeout(400);

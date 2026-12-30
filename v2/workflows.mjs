@@ -61,8 +61,9 @@ order by h.effective_arrival_date` }],
             { name: 'What they said', type: 'text' }, { name: 'New arrival date', type: 'date' }, { name: 'Reply email', type: 'link' }],
           replies: { ...MAIL, to: 'Vendor email', name: 'PO', since: 'Last emailed', words: 'What they said', date: 'New arrival date', link: 'Reply email' } }] }) },
 ];
-/** The key a "not for me" is kept under, with the person's other ones. */
-export const noKey = (w) => 'suggest.workflow.' + w.key;
+/** The key a "not for me" is kept under, with the person's other ones: the
+ *  database takes letters, digits, dots and underscores there, and no hyphen. */
+export const noKey = (w) => 'suggest.workflow.' + w.key.replace(/-/g, '_');
 
 /** One id for one person's one workflow in one company, so two presses, two
  *  tabs or two devices can only ever make one. */
