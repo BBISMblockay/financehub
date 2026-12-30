@@ -150,6 +150,8 @@ const thread = (page) => page.$eval('#thread', (n) => n.textContent);
 const status = (page) => page.$eval('#status', (n) => (n.hidden ? '' : n.textContent));
 const inSetup = (page) => page.evaluate(() => !!document.querySelector('[data-head] [data-canvas-setup]'));
 const row = (page) => page.evaluate(() => { const r = document.querySelector('[data-head] [data-continue-setup]'); return r && !r.hidden ? r.textContent : ''; });
+/** Drawn when the session has been read, however long that takes here. */
+const offers = (page, words) => until(page, (w) => { const r = document.querySelector('[data-head] [data-continue-setup]'); return !!r && !r.hidden && r.textContent.includes(w); }, words);
 const sessionOps = (page) => page.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'onboarding_sessions').map((q) => q._op));
 const asks = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.name === 'silo-chat').length);
 const type = async (page, q) => { await page.fill('.tc-cmd input', q); await page.press('.tc-cmd input', 'Enter'); };
@@ -318,7 +320,7 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     await settled(page);
     await check('one who put it off is not pulled in, and can pick it up', async () => {
       same(await inSetup(page), false);
-      yes((await row(page)).includes('Continue setup'));
+      await offers(page, 'Continue setup');
       await page.$eval('[data-continue-setup]', (n) => n.click());
       await talking(page);
       yes((await thread(page)).includes('I will finish this later.'));
@@ -369,7 +371,7 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     await settled(page);
     await check('a second owner is not sent back through a setup with a store in it', async () => {
       same(await inSetup(page), false);
-      yes((await row(page)).includes('Set up your workspace'));
+      await offers(page, 'Set up your workspace');
       yes(!(await sessionOps(page)).includes('insert'));
     });
     await page.close();
@@ -388,7 +390,7 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
       await page.evaluate(() => window.__RELEASE_SETUP__());
       await settled(page);
       same(await inSetup(page), false);
-      yes((await row(page)).includes('Continue setup'));
+      await offers(page, 'Continue setup');
     });
     await page.close();
     });

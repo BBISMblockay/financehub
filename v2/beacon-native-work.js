@@ -463,7 +463,7 @@
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Opening private payment request draft…';
       host.appendChild(root);
-      const ready = import('./beacon-payment-workspace.js?v=typed-bill')
+      const ready = import('./beacon-payment-workspace.js?v=steps')
         .then(mod => mod.openPaymentWorkspace(root, { ...(options || {}), fields: draft.values }))
         .catch(() => { root.textContent = 'Could not open the invoice draft. Return to the canvas and retry.'; });
       root.beaconAddFiles = async files => { const controller = await ready; return controller?.addFiles(files); };

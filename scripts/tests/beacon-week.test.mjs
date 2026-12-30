@@ -76,13 +76,22 @@ const MUTATIONS = {
   livefailedread: ['!theirs.error && Array.isArray(theirs.data) && theirs.data.length === 0', '!(theirs.data || []).length', 'live/tracker-views.mjs'],
   livewide: ['OWNED.filter((x) => tables.includes(x))', 'OWNED'],
   livetwice: ['holds.length === ids.length && ', '', 'live.mjs'],
+  raiseany: ["  if (!script.raises || method !== 'POST') return false;", "  if (method !== 'POST') return false;", 'live.mjs'],
+  raiseother: [' || row.created_by !== user', '', 'live.mjs'],
+  raiseelsewhere: ['row.company_entity_id !== company || ', '', 'live.mjs'],
+  raiseapproved: ["row.workflow_status === 'new' && ", '', 'live.mjs'],
+  raisereal: [" && /^WEEK-\\d+$/.test(row.invoice_number || '')", '', 'live.mjs'],
+  raiseover: ["headers['x-upsert'] !== 'true' && ", '', 'live.mjs'],
+  raisefolder: ["return headers['x-upsert'] !== 'true' && (await bills(admin, company, user)).includes(folder);", "return headers['x-upsert'] !== 'true';", 'live.mjs'],
+  raisefile: ['return (await bills(admin, company, user)).includes(row.payment_request_id);', 'return true;', 'live.mjs'],
+  raisekept: ['    if (gone.error) left', '    if (false) left', 'live.mjs'],
   noguard: ['  await guard(admin, args.company);\n', ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
 const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
 mkdirSync(join(dir, 'live'), { recursive: true });
-for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs', 'live/email-links.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs', 'live/email-links.mjs', 'live/invoice-steps.mjs', 'live/reply-bell.mjs']) copyFileSync(join(BANK, f), join(dir, f));
 writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
   .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 writeFileSync(join(dir, 'live/tracker-views.mjs'), readFileSync(join(dir, 'live/tracker-views.mjs'), 'utf8').replaceAll("'../../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
@@ -449,6 +458,33 @@ test('a play\'s own calls stay between the two test users and on the test\'s own
   assert.equal(await at({}, 'POST', 'silo_handoff_send', send), false, 'a play that names no calls has none');
   assert.match(F.build().schedule.at, /^([01][0-9]|2[0-3]):[0-5][0-9]$/, 'the table takes no schedule without a time');
   await assert.rejects(V.mayAlso(F, db, 'co', ['u1', 'u2'], 'POST', 'https://x.supabase.co/rest/v1/rpc/silo_handoff_send', '{'));
+});
+
+test('a play that raises bills raises only new test bills of its own, and their files', async () => {
+  const I = await import(pathToFileURL(join(dir, 'live/invoice-steps.mjs')).href), b1 = '11111111-1111-4111-8111-111111111111', other = b1.replaceAll('1', '2');
+  const db = { from: () => { const f = {}, q = { select: () => q, eq: (k, v) => { f[k] = v; return q; }, limit: async () => ({ data: f.company_entity_id === 'co' && f.created_by === 'u1' ? [{ id: b1 }] : [], error: null }) }; return q; } };
+  const at = (path, body, { script = I, method = 'POST', headers } = {}) => V.mayRaise(script, db, 'co', 'u1', method, `https://x.supabase.co/${path}`, body && JSON.stringify(body), headers);
+  const row = { company_entity_id: 'co', created_by: 'u1', workflow_status: 'new', completed: false, invoice_number: 'WEEK-831' }, file = { company_entity_id: 'co', created_by: 'u1', payment_request_id: b1 };
+  const bill = 'rest/v1/payment_requests', files = 'rest/v1/payment_request_files', up = `storage/v1/object/payment-request-files/${b1}/a.pdf`;
+  assert.deepEqual([await at(bill, row), await at(files, file), await at(up, null, { headers: { 'x-upsert': 'false' } })], [true, true, true]);
+  for (const x of [{ created_by: 'u2' }, { created_by: null }, { company_entity_id: 'co2' }, { workflow_status: 'approved' }, { completed: true }, { melio_forwarded_at: 'x' }, { invoice_number: 'INV-1' }]) assert.equal(await at(bill, { ...row, ...x }), false, JSON.stringify(x));
+  for (const x of [{ payment_request_id: other }, { created_by: 'u2' }, { company_entity_id: 'co2' }]) assert.equal(await at(files, { ...file, ...x }), false, JSON.stringify(x));
+  for (const [p, b, o] of [[bill, [row]], [bill, row, { method: 'PATCH' }], [bill, row, { headers: { prefer: 'resolution=merge-duplicates' } }], [`${bill}?on_conflict=id`, row], ['rest/v1/payment_request_activity', row], ['rest/v1/rpc/payment_requests', row], [bill, row, { script: {} }],
+    [up, null, { headers: { 'x-upsert': 'true' } }], [up, null, { method: 'DELETE' }], [up, null, { method: 'PUT' }], [up.replace(b1, other)], [up.replace('payment-request-files', 'design-files')], [up, null, { script: {} }]]) assert.equal(await at(p, b, o), false, `${o?.method || 'POST'} ${p}`);
+  assert.equal(await at(bill, null), false);
+  assert.equal(V.mayCallLive(fn('payment-request-submitted-notify'), { payment_request_id: b1 }), false, 'the confirmation is not sent');
+  const gone = []; const store = (error) => ({ storage: { from: (b) => ({ list: async (id) => ({ data: [{ name: 'a.pdf' }], error: null, id }), remove: async (paths) => { gone.push(...paths.map((p) => `${b}/${p}`)); return { error }; } }) } });
+  assert.deepEqual(await V.dropFiles(store(null), [b1]), []); assert.deepEqual(gone, [`payment-request-files/${b1}/a.pdf`]);
+  assert.equal((await V.dropFiles(store({ message: 'no' }), [b1])).length, 1, 'a file left behind is said');
+  assert.match(readFileSync(join(dir, 'live.mjs'), 'utf8'), /dropFiles\([^\n]*\n    const left = await clear\(/, 'before the bills that name them');
+});
+
+test('the reply play hands its answers to a run as the runner writes them', async () => {
+  const R = await import(pathToFileURL(join(dir, 'live/reply-bell.mjs')).href), grid = R.build('desktop').spec.blocks[0];
+  const row = R.row('WEEK-PO-2', 'Yes.', 'm'), words = grid.replies.words;
+  assert.equal(row._ai[words], row[words], 'as SILO wrote it, or it is a person\'s and never told');
+  assert.equal(row._look.id, 'm'); assert.ok(grid.columns.some((c) => c.name === words));
+  assert.equal(R.row('x')._look, undefined); assert.equal(R.may('silo_handoff_send'), false);
 });
 
 test('a live play finds its users and changes nobody', async () => {

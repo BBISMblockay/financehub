@@ -196,7 +196,7 @@ jobs:
           area margin       '^(v2/product-margin\.html|v2/tests/browser/product-margin)'
           area underwriting '^v2/underwriting/'
           area demand       '^(v2/(inventory|demand-plan|buy-plan)\.(html|js|css)|v2/tests/(browser/inventory-(demand|buy)-plan|unit/(demand|buy)-plan)\.)'
-          area board        '^(v2/today(-board|-circuit|-canvas|-findings|-control|-loop|-ring|-stages|-ask|-read|-tiles)?\.(html|js|css)|v2/silo-build-views\.css|v2/tasks\.html|v2/(silo-(boards|builds|build-core|build-views|reply-match)|ask-about|canvas-items|record-links|board-work|board-replies|beacon-review-card|beacon-work-review)\.mjs|v2/(beacon-chart-theme|je-composer)\.js|v3/(dashboard\.(html|css)|js/[^/]+\.js)|v2/tests/(browser|unit)/today-(findings|board|circuit|canvas|stages|pulse|drill|ask|sources|watch|read|prep|dashboard|chats)\.|v2/(canvas-(home|pickup|setup)|onboarding(-(status|conversation))?|company-(onboarding|picker)|integrations)\.(html|js)|pages/login\.html|v2/tests/browser/(silo-(boards|builds|build-views)|ask-about|record-links|board-(rows|follow)|canvas-(items|design|finish|pickup|late|sign-in|setup))\.|v2/tests/unit/board-replies\.)'
+          area board        '^(v2/today(-board|-circuit|-canvas|-findings|-control|-loop|-ring|-stages|-ask|-read|-tiles)?\.(html|js|css)|v2/silo-build-views\.css|v2/tasks\.html|v2/(silo-(boards|builds|build-core|build-views|reply-match)|ask-about|canvas-items|record-links|bill-steps|board-work|board-replies|beacon-review-card|beacon-work-review)\.mjs|v2/(beacon-chart-theme|je-composer|payment-request2|beacon-payment-workspace)\.js|v3/(dashboard\.(html|css)|js/[^/]+\.js)|v2/tests/(browser|unit)/today-(findings|board|circuit|canvas|stages|pulse|drill|ask|sources|watch|read|prep|dashboard|chats)\.|v2/(canvas-(home|pickup|setup)|onboarding(-(status|conversation))?|company-(onboarding|picker)|integrations)\.(html|js)|pages/login\.html|v2/tests/browser/(silo-(boards|builds|build-views)|ask-about|record-links|bill-steps|board-(rows|follow)|canvas-(items|design|finish|pickup|late|sign-in|setup))\.|v2/tests/unit/board-replies\.)'
           # je-composer.js is in scope: the catch-up queue depends on the
           # composer removing its own scrim when it closes, which is how the
           # page knows someone walked away mid-queue.
@@ -763,6 +763,17 @@ jobs:
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the record-links suite"; exit 1; fi
           bash scripts/lib/each-guard.sh RECORD_LINKS_MUTATION 4 300 'node v2/tests/browser/record-links.test.js' -- $names
+      - name: A vendor invoice, from its email to its receipt
+        if: matrix.part == 'findings'
+        run: node v2/tests/browser/bill-steps.test.js
+      - name: The bill-steps guards, removed, must break it
+        if: matrix.part == 'findings'
+        run: |
+          set -u
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/bill-steps.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join('\n'))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the bill-steps suite"; exit 1; fi
+          bash scripts/lib/each-guard.sh BILL_STEPS_MUTATION 4 300 'node v2/tests/browser/bill-steps.test.js' -- $names
       - name: Chats a person can come back to
         if: matrix.part == 'findings'
         run: node v2/tests/browser/today-chats.test.js

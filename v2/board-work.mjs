@@ -499,6 +499,7 @@ export function createWork(o) {
   async function finished(at, receipt) {
     if (closed || open !== at || at.solo) return;
     await show(at, receipt);
+    if (at.told) at.told();
     at.focus = true;
     o.board().refresh();
   }

@@ -14,7 +14,7 @@
 import { splitMessage, rowSender } from './silo-build-core.mjs?v=9';
 
 const NUMBERS_MOST = 24, FOUND_MOST = 60, SHOWN = 6;
-const BILL = 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,internal_po_number';
+const BILL = 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,internal_po_number,melio_forwarded_at';
 const PO = 'id,po_name,status,expected_arrival_date,factories(factory_name,contact_email,cc_emails)';
 
 const text = (v) => (v === null || v === undefined || typeof v === 'object' ? '' : String(v));
@@ -141,7 +141,8 @@ const btn = (label, cls, on) => { const b = el('button', 'bcn-btn ' + cls, label
 const money = (v) => (cents(v) === null || v === null ? '' : Number(v).toLocaleString('en-US', { style: 'currency', currency: 'USD' }));
 const day = (v) => (/^\d{4}-\d{2}-\d{2}/.test(text(v)) ? new Date(text(v).slice(0, 10) + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '');
 
-/** o = { db, companyId, record(host, rec) -> bool, close() }. One per open build. */
+/** o = { db, companyId, record(host, rec, changed) -> bool, close(), steps? }. One per open build.
+ *  `steps` is what comes after the email (bill-steps.mjs), where that is on. */
 export function create(o) {
   // The open row's panel keeps its node while the build is drawn around it.
   let at = null, turn = 0;
@@ -171,18 +172,48 @@ export function create(o) {
     return n;
   }
 
+  /** One bill read again, where it stands: what is open under it stays open. */
+  async function again(p, x, old) {
+    try {
+      const [rec] = await read(table('payment_requests', BILL).eq('id', x.rec.id));
+      if (at !== p || !rec || !old.line.isConnected) return;
+      x.rec = rec; const next = stand(p, x, old.act); old.line.replaceWith(next.line); old.steps.replaceWith(next.steps);
+    } catch { /* it stays as it was read */ }
+  }
+  const stand = (p, x, act) => { const s = { act, line: line(x, act) }; s.steps = o.steps.line(x.rec, () => again(p, x, s)); s.changed = () => again(p, x, s); return s; };
+  /** Not in SILO yet: added from the invoice a person chooses. With others it
+   *  could be, only once they say it is none of them. */
+  function adder(p, box, possible) {
+    if (p.adding) { box.append(p.adding.node); return; }
+    const row = p.row();
+    if (!row || !o.steps.fits(saidBy(row, p.columns()))) return;
+    if (possible.length && !p.none) { const none = btn('None of these', 'bcn-btn--ghost', () => { p.none = true; paint(p); }); none.setAttribute('data-bill-none', ''); box.append(none); return; }
+    const add = btn('Add this bill', 'bcn-btn--primary', () => {
+      p.adding = o.steps.add(({ id, filesComplete }) => {
+        if (at !== p) return;
+        // Its file is not with it yet: the form stays, and says so.
+        if (filesComplete) { p.adding.close(); p.adding = null; }
+        pick(p, { id }, true);
+      });
+      paint(p); p.adding.node.scrollIntoView({ block: 'nearest' });
+    });
+    add.setAttribute('data-bill-add-open', ''); box.append(add);
+  }
+  function dropAdding() { if (at && at.adding) { at.adding.close(); at.adding = null; } }
+
   function paint(p) {
     if (at !== p) return;
     const box = p.box; box.replaceChildren(); marked(p);
-    if (p.busy) { box.append(el('p', 'sb-muted', 'Looking for its bill or PO…')); return; }
-    if (p.error) { const e = el('p', 'sb-error', 'Its bill or PO could not be read'); box.append(e, btn('Try again', 'bcn-btn--ghost', () => void load(p))); return; }
+    if (p.busy) { box.append(el('p', 'sb-muted', 'Looking for its bill or PO…')); if (p.adding) box.append(p.adding.node); return; }
+    if (p.error) { const e = el('p', 'sb-error', 'Its bill or PO could not be read'); box.append(e, btn('Try again', 'bcn-btn--ghost', () => void load(p))); if (p.adding) box.append(p.adding.node); return; }
     const { done, possible } = chose(p.found, p.chosen);
     for (const x of done) {
       const holder = el('div', 'rl-open'), name = typeOf(x.rec) === 'po' ? 'PO' : 'bill';
+      let s = null;
       const open = btn('Open ' + name, 'bcn-btn--primary', async () => {
         for (const h of box.querySelectorAll('.rl-open')) h.replaceChildren();
         open.disabled = true;
-        const ok = await Promise.resolve(o.record(holder, { type: typeOf(x.rec), key: keyOf(x.rec), label: x.rec.po_name || x.rec.vendor_name })).catch(() => false);
+        const ok = await Promise.resolve(o.record(holder, { type: typeOf(x.rec), key: keyOf(x.rec), label: x.rec.po_name || x.rec.vendor_name }, () => { if (s) void s.changed(); })).catch(() => false);
         open.disabled = false;
         if (!ok && !holder.childNodes.length) holder.append(el('p', 'sb-error', 'This ' + name + ' could not be opened'));
       });
@@ -190,7 +221,7 @@ export function create(o) {
       const act = el('span', 'rl-act'); act.append(open);
       if (x.own && p.edit) { const un = btn('Not this one', 'bcn-btn--ghost', () => pick(p, x.rec, false)); un.setAttribute('data-link-unpick', ''); act.append(un); }
       const why = el('p', 'rl-why', x.own ? 'Chosen by you' : reason(x)); why.setAttribute('data-link-why', '');
-      box.append(why, line(x, act), holder);
+      if (o.steps && name === 'bill') { s = stand(p, x, act); box.append(why, s.line, s.steps, holder); } else box.append(why, line(x, act), holder);
     }
     for (const [t, one, many] of [['bill', 'possible bill', 'possible bills'], ['po', 'possible PO', 'possible POs']]) {
       const list = possible.filter((x) => typeOf(x.rec) === t);
@@ -199,8 +230,9 @@ export function create(o) {
       choices(p, box, list.slice(0, p.all ? undefined : SHOWN));
       if (list.length > SHOWN && !p.all) box.append(btn((list.length - SHOWN) + ' more', 'bcn-btn--ghost', () => { p.all = true; paint(p); }));
     }
-    if (!box.childNodes.length) { const no = el('p', 'rl-why', 'No bill or PO matches'); no.setAttribute('data-link-none', ''); box.append(no); }
+    if (!box.childNodes.length && !p.adding) { const no = el('p', 'rl-why', 'No bill or PO matches'); no.setAttribute('data-link-none', ''); box.append(no); }
     if (p.edit) finder(p, box);
+    if (o.steps && p.edit && (p.adding || !done.some((x) => typeOf(x.rec) === 'bill'))) adder(p, box, possible.filter((x) => typeOf(x.rec) === 'bill'));
   }
   /** The numbers and amounts these records were matched by, in the message. */
   function marked(p) {
@@ -243,7 +275,7 @@ export function create(o) {
   }
   /** Kept on the row, by id: one bill and one PO, never what it said. */
   function pick(p, rec, on) {
-    o.close(); p.pick(typeOf(rec), on ? rec.id : null);
+    o.close(); p.pick('po_name' in rec ? 'po' : 'bill', on ? rec.id : null);
     void load(p);
   }
   async function load(p) {
@@ -260,13 +292,13 @@ export function create(o) {
   return {
     /** The open row's records. The same node for as long as the row is open. */
     panel(key, words, args) {
-      if (!at || at.key !== key) { o.close(); at = { key, box: el('div', 'rl'), found: { linked: [], possible: [] }, chosen: [] }; at.box.setAttribute('data-row-links', ''); }
+      if (!at || at.key !== key) { o.close(); dropAdding(); at = { key, box: el('div', 'rl'), found: { linked: [], possible: [] }, chosen: [] }; at.box.setAttribute('data-row-links', ''); }
       Object.assign(at, args);
       // Read once per opening, and again when the message itself has come.
       if (at.words !== words) { at.words = words; void load(at); } else marked(at);
       return at.box;
     },
-    left() { if (at) { o.close(); at = null; } },
+    left() { if (at) { o.close(); dropAdding(); at = null; } },
     /** What each row is about, for the table: Map(key -> { words } | { possible }).
      *  Rows are read together, and settled one by one. */
     async all(rows, columns) {
