@@ -23,20 +23,21 @@ export const aboutInvoice = (said) => /\b(?:invoices?|bills?|statements?)\b/i.te
 
 const SENDS = ['forwarded_to_bill_pay', 'forwarded_to_melio'];
 /** Whether a bill went to bill pay, whoever that is: its log, the older mark on
- *  the bill, or the claim its send took. A claim left at sending is neither. */
-export function sentBy(bill, log, claim) {
+ *  the bill, or the claim its send took. A claim left at sending is neither, and
+ *  finding nothing is only "no" for one who may read its log (`sees`). */
+export function sentBy(bill, log, claim, sees) {
   const mine = (log || []).filter((a) => a.payment_request_id === bill.id && SENDS.includes(a.activity_type)).map((a) => text(a.created_at)).sort();
   const c = (claim || []).find((x) => x.payment_request_id === bill.id);
   if (mine.length || text(bill.melio_forwarded_at) || (c && c.state === 'sent')) return { state: 'sent', at: mine[mine.length - 1] || text(bill.melio_forwarded_at) || text(c && c.sent_at) };
-  return c ? { state: 'unconfirmed', at: text(c.claimed_at) } : { state: 'no', at: '' };
+  return c ? { state: 'unconfirmed', at: text(c.claimed_at) } : { state: sees === true ? 'no' : 'unseen', at: '' };
 }
 /** Where a bill stands, each a fact of its own: approved is not sent, and sent
  *  is not paid. `bill.sent` is what sentBy said. */
 export function standing(bill) {
   const w = text(bill.workflow_status).trim().toLowerCase() || 'new', { state, at } = bill.sent, on = day(at) && ' ' + day(at);
-  const pay = { key: 'bill_pay', words: state === 'sent' ? 'Sent to bill pay' + on : state === 'unconfirmed' ? 'Bill pay not confirmed' + on : 'Not sent to bill pay', done: state === 'sent' };
+  const pay = { key: 'bill_pay', words: state === 'sent' ? 'Sent to bill pay' + on : state === 'unconfirmed' ? 'Bill pay not confirmed' + on : state === 'unseen' ? 'Bill pay not visible to you' : 'Not sent to bill pay', done: state === 'sent' };
   const steps = [{ key: 'submitted', words: 'Submitted', done: true }];
-  if (w === 'rejected' || w === 'cancelled') return [...steps, { key: w, words: w[0].toUpperCase() + w.slice(1), done: true }, ...(state === 'no' ? [] : [pay])];
+  if (w === 'rejected' || w === 'cancelled') return [...steps, { key: w, words: w[0].toUpperCase() + w.slice(1), done: true }, ...(state === 'sent' || state === 'unconfirmed' ? [pay] : [])];
   const approved = w === 'approved' || w === 'paid';
   steps.push({ key: 'approval', words: approved ? 'Approved' : w === 'needs_info' ? 'Needs information' : 'Waiting for approval', done: approved });
   steps.push(pay);
@@ -54,9 +55,13 @@ export function create(o) {
     const ids = bills.map((b) => b.id);
     if (!ids.length) return bills;
     const from = (t, cols) => o.db.from(t).select(cols).eq('company_entity_id', o.companyId).in('payment_request_id', ids);
-    const [log, claim] = await Promise.all([from('payment_request_activity', 'payment_request_id,activity_type,created_at').in('activity_type', SENDS), from('payment_request_forward_claims', 'payment_request_id,state,claimed_at,sent_at')]);
-    if (log.error || claim.error) throw Error('Bill pay could not be read');
-    return bills.map((b) => ({ ...b, sent: sentBy(b, log.data, claim.data) }));
+    // The log answers with nothing, not an error, for one who may not read it:
+    // that is an admin, or who raised the bill or has it.
+    const [admin, whose, log, claim] = await Promise.all([o.db.rpc('is_admin_user'), o.db.from('payment_requests').select('id,created_by,assigned_to').eq('company_entity_id', o.companyId).in('id', ids),
+      from('payment_request_activity', 'payment_request_id,activity_type,created_at').in('activity_type', SENDS), from('payment_request_forward_claims', 'payment_request_id,state,claimed_at,sent_at')]);
+    if (admin.error || whose.error || log.error || claim.error) throw Error('Bill pay could not be read');
+    const own = new Set((whose.data || []).filter((b) => b.created_by === o.userId || b.assigned_to === o.userId).map((b) => b.id));
+    return bills.map((b) => ({ ...b, sent: sentBy(b, log.data, claim.data, admin.data === true || own.has(b.id)) }));
   }
   const one = async (id) => {
     const r = await o.db.from('payment_requests').select('id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,melio_forwarded_at').eq('company_entity_id', o.companyId).eq('id', id).maybeSingle();

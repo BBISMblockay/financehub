@@ -30,7 +30,11 @@ const MUTATIONS = {
   // A send nobody heard back from is taken for none.
   sendingisno: [S, "return c ? { state: 'unconfirmed', at: text(c.claimed_at) } : ", 'return '],
   // Whether it went could not be read, and it says it did not.
-  unreadisno: [S, "if (log.error || claim.error) throw Error('Bill pay could not be read');", ''],
+  unreadisno: [S, "if (admin.error || whose.error || log.error || claim.error) throw Error('Bill pay could not be read');", ''],
+  // Nothing found is "not sent" also for one who may not see the log.
+  blindisno: [S, "sees === true ? 'no' : 'unseen'", "'no'"],
+  // Who raised a bill, or has it, sees nothing of it either.
+  ownunseen: [S, "admin.data === true || own.has(b.id)", 'admin.data === true'],
   // The row is closed while its bill is on its way, and never has it.
   latelost: [L, "if (row && !(row._pick || {}).bill) p.pick('bill', id);", ''],
   // It says it was sent.
@@ -84,7 +88,7 @@ const RPC = { chat_run_readonly_query: (a) => { const q = String((a && a.query) 
     if (q.includes('FACTS')) return [{ label: 'To', value: 'bills@acme.example', expected: {}, place: 1 }, { label: 'File', value: 'invoice-55.pdf', expected: {}, place: 2 }];
     if (!q.includes('CARD_bill')) return [];
     return window.__FIXTURE_TABLES__.payment_requests.filter((b) => q.includes(b.id)).map((b) => ({ key: b.id, name: b.invoice_number || key, facts: [{ text: 'the bill itself' }] })); },
-  silo_business_timezone: () => 'America/Los_Angeles', silo_operation_on_for_me: () => true, silo_operation_catalog: () => [], silo_findings_state: () => ({ on: false, live: false, covers: [], unread: [] }), silo_today_desk: () => ({ areas: [], suggest: [], used: 0, per_day: 3 }) };
+  silo_business_timezone: () => 'America/Los_Angeles', is_admin_user: () => window.__ADMIN__ !== false, silo_operation_on_for_me: () => true, silo_operation_catalog: () => [], silo_findings_state: () => ({ on: false, live: false, covers: [], unread: [] }), silo_today_desk: () => ({ areas: [], suggest: [], used: 0, per_day: 3 }) };
 const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms || 8000 }).then(() => true, () => false);
 const settled = (page) => until(page, () => { const e = document.querySelector('[data-row-links]'); return !!e && e.childNodes.length > 0 && !/Looking/.test(e.innerText); });
 const openRow = async (page, k) => { await page.click(`tr[data-row="${k}"] [data-row-open]`); await settled(page); };
@@ -97,7 +101,7 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
   R.test('1. where a bill stands', () => {});
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'bill-steps-'));
   for (const f of [S, L, 'silo-build-core.mjs']) fs.writeFileSync(path.join(dir, f), transform('/' + f, fs.readFileSync(path.join(V2, f), 'utf8')));
-  const M = await import(pathToFileURL(path.join(dir, S)).href), gone = (b, log, claim) => M.sentBy({ id: 1, ...b }, (log || []).map((a) => ({ payment_request_id: 1, ...a })), (claim || []).map((c) => ({ payment_request_id: 1, ...c }))), stands = (b, log, claim) => M.standing({ ...b, sent: gone(b, log, claim) }).map((s) => s.words + (s.done ? '+' : '-')).join('|');
+  const M = await import(pathToFileURL(path.join(dir, S)).href), gone = (b, log, claim) => M.sentBy({ id: 1, ...b }, (log || []).map((a) => ({ payment_request_id: 1, ...a })), (claim || []).map((c) => ({ payment_request_id: 1, ...c })), true), stands = (b, log, claim) => M.standing({ ...b, sent: gone(b, log, claim) }).map((s) => s.words + (s.done ? '+' : '-')).join('|');
   R.eq(stands({ workflow_status: 'new' }), 'Submitted+|Waiting for approval-|Not sent to bill pay-');
   R.eq(stands({ workflow_status: 'needs_info' }), 'Submitted+|Needs information-|Not sent to bill pay-');
   R.eq(stands({ workflow_status: 'approved' }), 'Submitted+|Approved+|Not sent to bill pay-', 'approved is not sent');
@@ -191,6 +195,11 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
     R.eq([await steps(page), await page.locator('[data-bill-receipt-open]').count()].join(), 'Submitted+|Approved+|Sent to bill pay Dec 28, 2026+,0', 'sent to another provider');
     await claimed('payment_request_forward_claims', [{ ...of5, state: 'sending', claimed_at: '2026-12-28T19:00:00Z', sent_at: null }]);
     R.eq([await steps(page), await page.locator('[data-bill-receipt-open]').count()].join(), 'Submitted+|Approved+|Bill pay not confirmed Dec 28, 2026-,0', 'one not confirmed has no receipt either');
+    // A finance member who is no admin: the log of another's bill reads as empty.
+    const seenAs = async (more) => { await page.evaluate(([b, m]) => { window.__ADMIN__ = false; const f = window.__FIXTURE_TABLES__; f.payment_requests = f.payment_requests.map((x) => (x.id === b ? { ...x, created_by: 'someone', assigned_to: null, ...m } : x)); }, [id(5), more]); await claimed('payment_request_activity', []); return [await steps(page), await page.locator('[data-bill-receipt-open]').count()].join(); };
+    R.eq(await seenAs({}), 'Submitted+|Approved+|Bill pay not visible to you-,0', 'what one may not see is not called not sent');
+    R.eq(await seenAs({ created_by: USER }), 'Submitted+|Approved+|Not sent to bill pay-,1', 'who raised it sees it');
+    R.eq(await seenAs({ assigned_to: USER }), 'Submitted+|Approved+|Not sent to bill pay-,1', 'and who has it');
     await page.evaluate(() => { window.__FIXTURE_BROKEN__ = ['payment_request_forward_claims']; });
     await page.click('[data-side-close]'); await openRow(page, 'd');
     R.ok('one that cannot be read is not called not sent', /could not be read/.test(await side(page)) && !/Not sent/.test(await side(page)), await side(page));
