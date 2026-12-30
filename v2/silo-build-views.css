@@ -19,3 +19,34 @@
 .sv-facts > .is-late { color: var(--bcn-neg); font-weight: 600; }
 .sv-more { margin: 0; padding: 0 12px 10px; }
 .sb-body > [data-build-newer] .bcn-card-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+/* A build whose blocks the person placed (Arrange): each block is a tile, and
+ * what silo-builds.mjs draws itself fills its tile and scrolls inside it. */
+.sb-voice { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.sb-slot { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.sb-body > .sb-slot { height: auto; }
+#silo-app .sb-arranged .dw--own .dw-body { padding: 0; overflow: hidden; }
+#silo-app .sb-arranged .dw--own > .dw-head { display: none; }
+.sb-arranged .dw--own .sb-slot > .bcn-card { flex: 1; display: flex; flex-direction: column; min-height: 0; border: 0; border-radius: 0; box-shadow: none; overflow: hidden; }
+.sb-arranged .dw--own .sb-slot > .bcn-card > :is(.sb-grid-scroll, .sb-grid-two, .sv-list, .sb-checklist, .sb-notes-text) { flex: 1 1 auto; min-height: 0; max-height: none; }
+.sb-arranged .dw--own .sb-slot > .bcn-card > :is(.sv-list, .sb-checklist) { overflow: auto; align-content: start; }
+.sb-arranged .dw--own .sb-whatif { overflow: auto; }
+.sb-arranged .dw--own .sb-notes-text { resize: none; }
+.sb-arranged .dw--own .sb-grid-two { grid-template-rows: minmax(0, 1fr); overflow: hidden; }
+.sb-arranged .dw--own .sb-grid-two > :is(.sb-grid-scroll, .sb-side) { max-height: none; min-height: 0; }
+.is-arranging .dw { outline: 1px dashed var(--bcn-ink-3); outline-offset: -1px; }
+#silo-app .is-arranging .dw--own > .dw-head { display: flex; }
+.is-arranging .dw--own .bcn-card-header { display: none; }
+.is-arranging .dw-head { cursor: move; touch-action: none; }
+.is-arranging .dw-head-actions { display: flex; flex: none; gap: 0; opacity: 1; }
+.is-arranging .dw-head-actions .dw-icon-btn { min-width: 24px; min-height: 24px; }
+.is-arranging .dw--own .dw-body { opacity: .6; }
+.sb-actions select[data-arrange-add] { width: auto; }
+.sb-charts.sb-phone { width: 390px; max-width: 100%; margin-inline: auto; }
+/* One column: blocks follow each other at their own height, figures keep theirs. */
+#silo-app .sb-arranged .v3-tiles.gs-1 { display: flex; flex-direction: column; height: auto !important; }
+#silo-app .sb-arranged .v3-tiles.gs-1 > .grid-stack-item { position: relative !important; top: auto !important; left: 0 !important; width: 100% !important; }
+#silo-app .sb-arranged .v3-tiles.gs-1 > .grid-stack-item[data-reader-kind="own"] { height: auto !important; padding-block: 8px; }
+#silo-app .sb-arranged .v3-tiles.gs-1 > .grid-stack-item[data-reader-kind="own"] > .grid-stack-item-content { position: static; margin-inline: 8px; overflow: visible; }
+.sb-arranged .gs-1 .dw--own .sb-slot > .bcn-card > .sb-grid-scroll { max-height: 560px; }
+@media (max-width: 760px) { .sb-arrange { display: none; } }

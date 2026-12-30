@@ -431,7 +431,7 @@
     if (tile.kind === 'kpi') {
       var vc = has(rows, tile.value) ? tile.value : (rows.length ? numericCol(rows, null) : (tile.value || null));
       if (!vc) return {};
-      var cfg = { y_field: vc, aggregate: 'first' };
+      var cfg = { y_field: vc, aggregate: tile.sum ? 'sum' : 'first' };
       var cc = has(rows, tile.compare) ? tile.compare : (!rows.length && tile.compare ? tile.compare : null);
       if (cc && period(cc, vc)) cfg.compare_field = cc;
       return cfg;

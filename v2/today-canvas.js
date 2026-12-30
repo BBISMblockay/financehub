@@ -4146,7 +4146,7 @@
     return { db: S.db, companyId: S.company && S.company.id, userId: S.userId, functionsUrl: S.functionsUrl, anonKey: S.anonKey,
       readOnly: runAny, setStatus: status, look: canvasLook(),
       revise: function (text, context, mode, base, changed) { ask(text, { build: { context: context, mode: mode, base: base, changed: changed, from: state } }); },
-      openReview: openBuildReview,
+      openReview: openBuildReview, arrange: function () { return !!S.mayArrange; },
       openBuild: function (model) { openSiloBuild(model); },
       ask: function (t) { submitCanvasQuestion(t); },
       rowWork: function (node, board) { state.work = rowWork(node, board); return pickable(function () { return placeOf(state); }, state.work.table).table; },
@@ -4162,7 +4162,7 @@
       baseDirty: !!(state.buildRevision && (state.fromChat ? state.buildRevision.from : state.buildRevision.changed)),
       onSaved: function (b) {
         state.build = b;
-        if (S.siloBuild && S.siloBuild !== state && buildOf(S.siloBuild).id === b.id && !S.siloBuild.buildCtl.dirty) S.siloBuild = null;
+        if (S.siloBuild && S.siloBuild !== state && buildOf(S.siloBuild).id === b.id && !S.siloBuild.buildCtl.dirty && !S.siloBuild.buildCtl.placing) S.siloBuild = null;
         // Saved after they went home: it is what they left off now.
         if (beaconLanding()) { render(); void loadPickups().catch(function () {}); }
       }, onDeleted: buildGone, heldBuild: function (id) { return unsavedBuilds().some(function (s) { return s !== state && buildOf(s).id === id; }); } };
@@ -4198,7 +4198,7 @@
   function unsavedBuilds() {
     var held = (S.unsavedBuilds || []).slice();
     [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl && held.indexOf(s) < 0) held.push(s); });
-    held = held.filter(function (s) { return !(s.buildCtl && s.buildCtl.saving); }).filter(function (s) { return s === S.siloBuild || !s.phase ? s.buildCtl && s.buildCtl.dirty : s.buildCtl && s.buildCtl.unsaved; });
+    held = held.filter(function (s) { return !(s.buildCtl && s.buildCtl.saving); }).filter(function (s) { return s === S.siloBuild || !s.phase ? s.buildCtl && (s.buildCtl.dirty || s.buildCtl.placing) : s.buildCtl && s.buildCtl.unsaved; });
     // Of two copies of one build, the one changed last.
     held = held.filter(function (s, i) { var id = buildOf(s).id; return !id || !held.slice(i + 1).some(function (x) { return buildOf(x).id === id; }); });
     held.forEach(function (s) { if (!s.key) s.key = 'answer:' + s.at; });
@@ -6664,7 +6664,10 @@
       var got = await S.db.from('entities').select('meta').eq('id', S.company.id).maybeSingle();
       var meta = !got.error && got.data && got.data.meta;
       var on = function (k) { return meta[k] === 'on'; };
-      if (!meta || !(on('ask_about') || on('tracker_notices') || on('handoffs') || on('email_links'))) return;
+      if (!meta) return;
+      S.mayArrange = on('build_arrange');
+      if (S.mayArrange) [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl) s.buildCtl.head(); });
+      if (!(on('ask_about') || on('tracker_notices') || on('handoffs') || on('email_links'))) return;
       if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
       if (window.SiloItems) S.on = window.SiloItems.switches(meta);
       S.on.links = on('email_links');
@@ -6702,6 +6705,7 @@
     S.board = null;
     S.about = S.side = S.items = S.itemWork = S.cameBy = null;
     S.on = { notices: false, handoffs: false };
+    S.mayArrange = false;
     S.keptBoard = null;
     S.nativeWork = null;
     S.found = S.control = S.moreUi = S.asked = S.mapUi = S.libraryUi = null;

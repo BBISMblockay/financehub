@@ -42,7 +42,7 @@ on:
         required: false
         default: ''
       live:
-        description: 'Instead of the week: the name of a play in scripts/beacon-bank/live (ask-about, tracker-views, findings, email-links)'
+        description: 'Instead of the week: the name of a play in scripts/beacon-bank/live (ask-about, tracker-views, findings, email-links, arrange)'
         required: false
         default: ''
 
