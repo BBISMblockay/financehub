@@ -18,7 +18,7 @@
 import * as C from './silo-build-core.mjs?v=10';
 import { saidBy } from './record-links.mjs?v=4';
 import * as V from './silo-build-views.mjs?v=3';
-import * as B from './silo-build-brief.mjs?v=1';
+import * as B from './silo-build-brief.mjs?v=2';
 import * as R from './silo-reply-match.mjs?v=5';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
@@ -860,23 +860,24 @@ function drawChecks(row, grid, ctl) {
   if (!B.checksOf(row, grid.pay, grid.columns)) return null;
   const f = el('fieldset'); f.appendChild(el('legend'));
   for (const [k, label] of B.CHECKS) {
-    const l = el('label'), t = el('input'); t.type = 'checkbox'; t.disabled = !ctl.mine(); t.setAttribute('data-check', k);
+    const l = el('label'), t = el('input'); t.type = 'checkbox'; t.setAttribute('data-check', k);
     t.addEventListener('change', () => ctl.tick(row._key, k, t.checked));
     l.append(t, el('span', null, label)); f.appendChild(l);
   }
-  sayChecks(f, row, grid, ctl.unread(row));
+  sayChecks(f, row, grid, ctl.unread(row), ctl.mine());
   return f;
 }
 /** The same checks as the row is now. They stay the same boxes, so a press that
  *  is what ended an edit still lands. */
-function sayChecks(f, row, grid, unread) {
+function sayChecks(f, row, grid, unread, mine) {
   const pay = B.checksOf(row, grid.pay, grid.columns);
   if (!pay) { f.remove(); return; }
   // Its message is what links a bill: until it is read, nothing was compared.
   if (unread) pay.verified = false;
   f.className = 'sb-pay' + (pay.changed ? ' is-changed' : ''); f.setAttribute('data-row-checks', pay.verified ? 'verified' : 'open');
   f.querySelector('legend').textContent = pay.verified ? 'Verified' : (pay.changed ? 'Bank details changed. ' : '') + 'Verify before paying';
-  for (const t of f.querySelectorAll('[data-check]')) t.checked = pay.done[t.getAttribute('data-check')];
+  // Nor can it be ticked: a tick made now would count once the message comes.
+  for (const t of f.querySelectorAll('[data-check]')) { t.checked = pay.done[t.getAttribute('data-check')]; t.disabled = !mine || (unread && !t.checked); }
 }
 /** One row in full, beside the grid: what its source gave, then its words with
  *  the signature and earlier replies folded. */
@@ -1266,7 +1267,7 @@ export function mount(host, build, o) {
   function recheck(row) {
     const g = grid(); if (row._checks && !B.heldChecks([row], g)[0]._checks) delete row._checks;
     const box = g.pay && root.querySelector('[data-row-side="' + CSS.escape(String(row._key)) + '"] [data-row-checks]');
-    if (box) sayChecks(box, row, g, ctl.unread(row));
+    if (box) sayChecks(box, row, g, ctl.unread(row), mine());
   }
   const refuses = (skill) => { if (!B.noMoney(st.build.spec)) return false; if (!catalog) { void learn(); return true; } return B.moneyAction(skill, catalog.get(skill)); };
 
@@ -1317,7 +1318,8 @@ export function mount(host, build, o) {
       if (row && !row._full && !row._miss) void ctl.readRow(key);
     },
     reading: (row) => st.reads[String(row._key)],
-    unread: (row) => !!records && fromApp(st.build) && !!grid().detail && !row._manual && !row._full && !row._miss,
+    // Tried and given up on is not read either.
+    unread: (row) => fromApp(st.build) && !!grid().detail && !row._manual && !row._full,
     /** The bill or PO an email is about: only for rows read from a connected app. */
     links(row, body) {
       const g = grid();
@@ -1325,7 +1327,7 @@ export function mount(host, build, o) {
       const key = String(row._key), now = () => (st.build.rows || []).find((r) => String(r._key) === key);
       return records.panel(key, saidBy(row, g.columns).words, { text: body, edit: mine(), row: now, columns: () => grid().columns,
         /** The bill as it is now: ticks made about another one, or another amount, go. */
-        whole: () => { const r = now(); return !r || !grid().detail || !!(r._full || r._miss); },
+        whole: () => { const r = now(); return !r || !grid().detail || !!r._full; },
         bill(found) {
           const about = B.briefMark([{ _key: '', found }], [{ name: 'found' }]);
           const r = now(), held = r && r._checks && Object.values(r._checks); st.bills[key] = about;
@@ -2155,7 +2157,9 @@ export function mount(host, build, o) {
   function draw() {
     clearTimeout(st.refilter);
     // Turned off here or in another tab: what is open under it closes.
-    const off = B.noMoney(st.build.spec); if (off && !st.moneyOff && o.onMoney) void learn().then(() => { if (B.noMoney(st.build.spec)) o.onMoney(); });
+    const off = B.noMoney(st.build.spec);
+    // At once. What is money among the dates being tried waits for the catalog.
+    if (off && !st.moneyOff && o.onMoney) { o.onMoney(false); void learn().then(() => { if (catalog && B.noMoney(st.build.spec)) o.onMoney(true); }); }
     if (off !== !!st.moneyOff && records) records.left();
     st.moneyOff = off;
     root.textContent = '';

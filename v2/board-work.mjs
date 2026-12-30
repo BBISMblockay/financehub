@@ -358,8 +358,10 @@ export function createWork(o) {
     assign_po: () => po && ['Give to…', () => give(ctx, po, 'beacon_assign_po')],
     create_silo_task: () => [o.handoffs && o.handoffs() ? 'Hand to a teammate…' : 'Create a task…', () => (o.handoffs && o.handoffs() ? hand(ctx) : task(ctx, bill))],
     receive_shipment: () => po && ['Receive…', () => receive(ctx, po)],
-  });
-  const offered = (list) => Object.fromEntries(Object.entries(list).map(([k, f]) => [k, () => may(k) && f()]));
+  }, ctx);
+  // `doing` is what its form was opened for, asked about again at the press.
+  const offered = (list, ctx) => Object.fromEntries(Object.entries(list).map(([k, f]) => [k, () => { const x = may(k) && f(); return x && [x[0], () => { ctx.doing = k; return x[1](); }]; }]));
+  const stillMay = (skill) => { if (!may(skill)) throw Error('This build has no money actions.'); };
 
   /** The record read again now, and what can be done to it. */
   async function show(at, receipt) {
@@ -511,7 +513,7 @@ export function createWork(o) {
   const workOf = (ctx) => ctx.at.node.querySelector('.tc-row-review') || ctx.work;
   /** One small review: fields, one press, the refusal in the database's words. */
   function review(ctx, { title, facts, fields = [], effect, go, save, undo, extra, next, quote, big }) {
-    const card = reviewCard(document, { kind: labelOf(ctx.rec.type), title });
+    const card = reviewCard(document, { kind: labelOf(ctx.rec.type), title }), doing = ctx.doing;
     if (big) card.el.classList.add('tc-review--approve');
     if (facts) card.setChips(facts);
     if (effect) card.setEffect([effect]);
@@ -530,6 +532,7 @@ export function createWork(o) {
       try {
         // The finding this came from may have moved while the form was open.
         if (ctx.at.guard) await ctx.at.guard();
+        stillMay(doing);
         const line = await save();
         if (ctx.at.solo) { await ctx.at.told(line, ctx.at.who || ''); return; }
         card.done(line, [undo && undoButton(ctx, undo), next && nextButton(ctx)]);
@@ -556,11 +559,12 @@ export function createWork(o) {
   }
   /** Puts back what was there, as its own reviewed change. */
   function undoButton(ctx, undo) {
+    const doing = ctx.doing;
     const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn'; b.textContent = 'Undo';
     b.addEventListener('click', async () => {
       b.disabled = true;
       const card = reviewCard(document, {});
-      try { card.done(await undo()); await ctx.done(card.el); }
+      try { stillMay(doing); card.done(await undo()); await ctx.done(card.el); }
       catch (e) { card.problem(String((e && e.message) || e)); workOf(ctx).replaceChildren(card.el); }
     });
     return b;
@@ -1057,8 +1061,8 @@ export function createWork(o) {
 
   return {
     table, close, command, openIn, team,
-    /** What is no longer allowed here is put away: a review left open, a date being tried. */
-    shut() { close(false); shutTried(); if (bar.isConnected) retry(); },
+    /** A date being tried that is no longer allowed here is put away. */
+    untry() { shutTried(); if (bar.isConnected) retry(); },
     /** A step or email on the open record moved on its own card. */
     repaint() {
       const was = open && open.stepsNode;

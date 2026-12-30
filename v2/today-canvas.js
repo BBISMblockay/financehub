@@ -4153,7 +4153,7 @@
       ask: function (t) { submitCanvasQuestion(t); },
       rowWork: function (node, board) { state.work = rowWork(node, board, refusedIn(state)); return pickable(function () { return placeOf(state); }, state.work.table).table; },
       // A record left open may hold what is no longer allowed here.
-      onMoney: function () { if (state.work) state.work.shut(); },
+      onMoney: function (known) { if (state.work) { if (known) state.work.untry(); else state.work.close(false); } },
       onPoint: pick.point, onGrid: pick.grid,
       records: function () { return buildRecords(state); },
       noticeLine: function (b) { return S.items && S.items.noticeLine(b); }, freshRows: function (id) { return S.items && S.items.freshRows(id); },
@@ -4305,7 +4305,7 @@
       },
       native: function (host, skill, record) {
         var nw = window.SiloBeaconNativeWork, draft = nw.fromServerSkill(skill);
-        return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: here, record: record || null, onBack: function () { host.replaceChildren(); } });
+        return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: function () { return here() && !(refuses && skill.values && skill.values.capability && refuses(skill.values.capability)); }, record: record || null, onBack: function () { host.replaceChildren(); } });
       } });
   }
   function blankBuild() {

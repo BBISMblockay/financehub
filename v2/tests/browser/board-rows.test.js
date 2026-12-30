@@ -42,6 +42,10 @@ const PAPER = '/bill-paper.mjs';
 const MUTATIONS = {
   // A tile read again says nothing.
   silenttile: ['/dashboard-page.js', "else if (came === 'loaded') setStatus(", "else if (came === 'never') setStatus("],
+  // An approval left open waits for the catalog before it closes.
+  moneywaits: ['/silo-builds.mjs', 'o.onMoney(false); void learn()', 'void learn()'],
+  // A press on it is not asked about again.
+  moneypress: [W, '        stillMay(doing);\n', ''],
   // A paid bill still counts the days past its date.
   paidlate: [PAPER, 'const near = settled || ', 'const near = '],
   // An order due on a day still ahead is drawn as late.
@@ -639,6 +643,17 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await kept2.waitForTimeout(500); if (await kept2.locator('.tc-tried button:has-text("Save 1 date")').count()) await kept2.click('.tc-tried button:has-text("Save 1 date")');
     await kept2.waitForSelector('.tc-tried button:has-text("Undo")'); await kept2.click('[data-build-more]'); await kept2.click('[data-build-money]'); await kept2.waitForTimeout(600);
     R.eq(await kept2.locator('.tc-tried').count(), 0, 'nothing of it stays to press'); await kept2.close();
+    // An approval left open, and what is money not known yet.
+    const slow = await suite.open(CANVAS, M, opts());
+    await slow.getByRole('button', { name: 'Workflows', exact: true }).click(); await slow.getByRole('button', { name: 'Boards', exact: true }).click(); await slow.getByRole('button', { name: 'Bills build', exact: true }).click();
+    await until(slow, () => document.querySelectorAll('[data-build-figures] .tc-row-open').length === 2);
+    await slow.click('[data-build-figures] .tc-row-open'); await act(slow, 'Approve…'); await slow.waitForSelector('.tc-review .bcn-btn--primary');
+    await slow.evaluate(() => { window.__PRESS__ = document.querySelector('.tc-review .bcn-btn--primary'); window.__HOLD_READ__ = (q) => (q.table === 'silo_action_capabilities' ? new Promise((ok) => { window.__LET_GO__ = ok; }) : null); });
+    await slow.click('[data-build-more]'); await slow.click('[data-build-money]'); await slow.waitForTimeout(500);
+    R.eq(await slow.evaluate(() => [!!window.__LET_GO__, document.querySelectorAll('.tc-review').length].join()), 'true,0', 'it closes at once');
+    await slow.evaluate(() => window.__PRESS__.click()); await slow.waitForTimeout(300);
+    R.eq((await calls(slow, 'rpc:beacon_approve_payment_request')).length, 0, 'and a press that was on its way approves nothing');
+    await slow.evaluate(() => window.__LET_GO__()); await slow.close();
 
     R.test('16. so do the rows of a list SILO made, with no tiles beside it', async () => {});
     const G = TABLES();

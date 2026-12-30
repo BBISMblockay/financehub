@@ -32,6 +32,8 @@ const MUTS = {
   nobody: ['t.by && t.at)', 'true)'],
   // Ticks from before the bank details changed still count.
   staleticks: ['isTick(held[k]) && held[k].of === of', 'isTick(held[k])'],
+  // A message that came after a brief was written changes nothing.
+  textunsaid: ["...(r._full ? [[r._full.length, r._full.slice(0, 2000)]] : [])", ''],
   // Only what a source gave is a detail.
   typedloose: ["(!['date', 'checkbox'].includes(c.type) && !NOTES.test(c.name) && !STATUS_NAME.test(plain(c.name)))", "c.type === 'money'"],
   // Details that changed and changed back are still checked.
@@ -101,6 +103,7 @@ test('a brief is written again only where what it was written from changed', () 
   assert.equal(state([...ROWS, { ...ROWS[2], _key: 'e' }], done), 'now', 'nor a finished row it is not about');
   assert.equal(state(ROWS.map((r) => (r._key === 'b' ? { ...r, Amount: 1300 } : r)), done), 'old');
   assert.equal(state(ROWS.map((r) => (r._key === 'b' ? { ...r, Status: 'Done' } : r)), done), 'old');
+  assert.equal(state(ROWS.map((r) => (r._key === 'b' ? { ...r, _full: 'Pay the new account.' } : r)), done), 'old', 'its message came after, and no cell changed');
 });
 
 test('"no money actions" refuses what is marked, what is known, and what is not', () => {

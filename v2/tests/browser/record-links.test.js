@@ -79,6 +79,10 @@ const MUTATIONS = {
   // Which bill a check was made beside is taken for a change made here.
   stampwins: [B, 'const tick = (t) => (t ? [t.by, t.at, t.of] : null);', 'const tick = (t) => t;'],
   // A message that could not be read, and the row says Verified.
+  // A message given up on counts as read.
+  misssure: [B, '!row._manual && !row._full,', '!row._manual && !row._full && !row._miss,'],
+  // It can be ticked before it is read.
+  tickblind: [B, '|| (unread && !t.checked)', ''],
   unreadsure: [B, 'if (unread) pay.verified = false;', ''],
   // A stamp is lost where two saves meet.
   stamplost: [B, 'ticks[k] = { ...t, about: hereT[k].about };', ';'],
@@ -327,6 +331,14 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
     const deaf = await suite.open('/v2/today.html?canvas=beacon&build=' + BUILD, lite, { ...opts, edge: { ...EDGE, 'silo-action-run': { body: { ok: false, error: 'The mailbox is not connected' } } } }); await until(deaf, () => document.querySelector('[data-canvas-build] tr[data-row="a"]'));
     await deaf.click('tr[data-row="a"] [data-row-open]'); await settled(deaf); await deaf.waitForTimeout(500);
     R.eq(await deaf.evaluate(() => [document.querySelectorAll('[data-check]:checked').length, document.querySelector('[data-row-checks]').dataset.rowChecks].join()), '3,open', 'a message that could not be read keeps them, and is not verified');
+    // Tried as often as it is, and given up on.
+    const lost = JSON.parse(JSON.stringify(lite)); lost.silo_builds[0].rows[0]._miss = 'Could not be read';
+    const never = await suite.open('/v2/today.html?canvas=beacon&build=' + BUILD, lost, { ...opts, edge: { ...EDGE, 'silo-action-run': { body: { ok: false, error: 'The mailbox is not connected' } } } }); await until(never, () => document.querySelector('[data-canvas-build] tr[data-row="a"]'));
+    await never.click('tr[data-row="a"] [data-row-open]'); await settled(never); await never.waitForTimeout(500);
+    const pays = () => never.evaluate(() => [document.querySelectorAll('[data-check]:checked').length, document.querySelectorAll('[data-check]:disabled').length, document.querySelector('[data-row-checks]').dataset.rowChecks, !!document.querySelector('[data-row-again]')].join());
+    R.eq(await pays(), '3,0,open,true', 'nor is one given up on');
+    await never.click('[data-row-again]'); await settled(never); await never.waitForTimeout(300); R.eq(await pays(), '3,0,open,true', 'nor when it fails again');
+    await never.uncheck('[data-check="sender"]'); R.eq(await pays(), '2,1,open,true', 'a tick can be taken back, and not made, until it is read');
     // Taken back in another tab: opening the row here does not bring it back.
     const B2 = await rulesOfBuilds(), base = { spec: kb.spec, rows: [BR.CHECKS.reduce((r, [k]) => BR.ticking(r, kg.pay, k, true, USER, 'now', kg.columns), ROWS[0].Kind ? ROWS[0] : { ...ROWS[0], Kind: 'Bill' })] }, copy = (x) => JSON.parse(JSON.stringify(x));
     const here = copy(base), there = copy(base); for (const t of Object.values(here.rows[0]._checks)) t.about = 'x'; delete there.rows[0]._checks.sender;
