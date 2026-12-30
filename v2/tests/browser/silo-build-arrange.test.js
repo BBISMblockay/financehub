@@ -128,7 +128,9 @@ const filter = (page) => page.$eval('[data-build-filter]', (e) => e.textContent)
 const text = (page, sel) => page.$eval(sel, (e) => e.innerText).catch(() => '');
 
 
-const places = (page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-build-figures] .grid-stack-item')].map((e) => [e.getAttribute('gs-id'), ['x', 'y', 'w', 'h'].map((k) => e.gridstackNode[k])]).sort()));
+// The figures are drawn once their library has loaded, however long that takes.
+const drawn = (page) => until(page, () => { const l = [...document.querySelectorAll('[data-build-figures] .grid-stack-item')]; return l.length > 0 && l.every((e) => e.gridstackNode); }).catch(() => {});
+const places = (page) => drawn(page).then(() => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('[data-build-figures] .grid-stack-item')].map((e) => [e.getAttribute('gs-id'), ['x', 'y', 'w', 'h'].map((k) => e.gridstackNode[k])]).sort())));
 const stored = (page) => page.evaluate(() => Object.fromEntries(window.__FIXTURE_TABLES__.silo_builds[0].spec.blocks.map((b) => [b.id, b.at ? [b.at.x, b.at.y, b.at.w, b.at.h] : null]).sort()));
 const act = (id, what) => `.dw[data-widget-id="${id}"] [data-tile-do="${what}"]`;
 
