@@ -57,6 +57,10 @@ const MUTATIONS = {
   staleline: [W, '    if (at.told) at.told();\n', ''],
   // Nobody hears that AP has it.
   unheard: [P, '      options.onSubmitted?.({ id: result.requestId, filesComplete: result.filesComplete });\n', ''],
+  // A build with no money actions still files a bill.
+  moneyadds: [L, "(!o.adds || o.adds()) && ", ''],
+  // Allowed again, the open row goes on without it.
+  moneyback: ['silo-builds.mjs', 'if (off !== !!st.moneyOff && records) records.left();', 'if (off && !st.moneyOff && records) records.left();'],
   // It is there for every company.
   everyone: [T, "S.on.invoices = S.on.links && on('invoice_workflow');", 'S.on.invoices = true;'],
 };
@@ -235,6 +239,12 @@ const PDF = { name: 'invoice-7001.csv', mimeType: 'text/csv', buffer: Buffer.fro
     R.ok('and the row that is open stays as it is', /Quiet Dye House/.test(await side(late)) && !/ZX-9/.test(await side(late)), await side(late));
     await late.click('[data-side-close]'); await openRow(late, 'a');
     R.ok('it has its bill, and offers no other', /ZX-9/.test(await side(late)) && await late.locator('[data-bill-add-open]').count() === 0, await side(late));
+
+    R.test('5e. no money actions', () => {});
+    const none = await open(tables({ email_links: 'on', invoice_workflow: 'on', build_briefs: 'on' })), money = async () => { await none.click('[data-build-more]'); await none.click('[data-build-money]'); await none.waitForTimeout(500); await settled(none); };
+    await openRow(none, 'a'); await none.click('[data-bill-add-open]'); await until(none, () => !!document.querySelector('[data-bill-add]')); await money();
+    R.eq(await none.locator('[data-bill-add], [data-bill-add-open], [data-bill-none]').count(), 0, 'the open form goes, and none is offered');
+    await money(); R.eq(await none.locator('[data-bill-add-open]').count(), 1, 'allowed again, it is there again'); await none.close();
 
     R.test('6. off, and on a phone', () => {});
     const off = await open(tables({ email_links: 'on' })); await openRow(off, 'a');

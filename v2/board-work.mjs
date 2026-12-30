@@ -277,7 +277,7 @@ export function createWork(o) {
     if (list.length) {
       strip.append(...group('Needs you', 'needs', (all ? list : list.slice(0, 3)).map((n) => {
         const give = ['assign_bill', 'assign_po', 'create_silo_task'].find((a) => does(n.at.type, a));
-        return line(n, press((n.back && again(n)) || (n.hint && n.hint.date && 'Update the date…') || NEED[n.action] || 'Open', true, () => openOn(n.at, n.action, '', n.hint)),
+        return line(n, press((n.back && again(n)) || (n.hint && n.hint.date && 'Update the date…') || (may(n.action) && NEED[n.action]) || 'Open', true, () => openOn(n.at, n.action, '', n.hint)),
           ...(give && n.action && give !== n.action ? [press('Give to…', false, () => openOn(n.at, give))] : []),
           press('Not now', false, () => keep([...aside(), n.at.key + '|' + n.headline])));
       }), list.length));
@@ -347,7 +347,9 @@ export function createWork(o) {
     return { bill: at.type === 'bill' ? await one('payment_requests', 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,assigned_to,internal_po_number,file_name,file_path,file_url', 'id', at.key) : null,
       po: T.target_table === 'po_headers' ? await one('po_headers', '*', 'po_name', at.key) : null };
   };
-  const own = (ctx, bill, po) => ({
+  // A build set to "no money actions" offers none on its records either.
+  const may = (a) => !a || !(o.refuses && o.refuses(a));
+  const own = (ctx, bill, po) => offered({
     approve_payment_request: () => bill && approvable(bill) && ['Approve…', () => approve(ctx, bill)],
     set_bill_due_date: () => bill && !bill.completed && ['Due date…', () => changeDate(ctx, bill, 'set_bill_due_date')],
     set_po_arrival: () => po && ['Arrival date…', () => changeDate(ctx, po, 'set_po_arrival')],
@@ -356,7 +358,10 @@ export function createWork(o) {
     assign_po: () => po && ['Give to…', () => give(ctx, po, 'beacon_assign_po')],
     create_silo_task: () => [o.handoffs && o.handoffs() ? 'Hand to a teammate…' : 'Create a task…', () => (o.handoffs && o.handoffs() ? hand(ctx) : task(ctx, bill))],
     receive_shipment: () => po && ['Receive…', () => receive(ctx, po)],
-  });
+  }, ctx);
+  // `doing` is what its form was opened for, asked about again at the press.
+  const offered = (list, ctx) => Object.fromEntries(Object.entries(list).map(([k, f]) => [k, () => { const x = may(k) && f(); return x && [x[0], () => { ctx.doing = k; return x[1](); }]; }]));
+  const stillMay = (skill) => { if (!may(skill)) throw Error('This build has no money actions.'); };
 
   /** The record read again now, and what can be done to it. */
   async function show(at, receipt) {
@@ -383,7 +388,7 @@ export function createWork(o) {
     void openTasks(at, bill, acts);
     if (bill) lay(at, bill, acts, work);
     const OFFER = own(ctx, bill, po);
-    const mine = type.row_actions || [];
+    const mine = (type.row_actions || []).filter(may);
     // A step or an email is prepared and approved on SILO's own card, which
     // keeps its place here; its first press is in the list with the others.
     const steps = mine.filter((a) => !OFFER[a]);
@@ -468,7 +473,7 @@ export function createWork(o) {
       }).catch(() => { ops = null; });
     return ops;
   }
-  const moreFor = (type) => { const T = o.types()[type]; return known.filter((c) => !(T.row_actions || []).includes(c.capability) && takesRecord(c, T.target_table)); };
+  const moreFor = (type) => { const T = o.types()[type]; return known.filter((c) => may(c.capability) && !(T.row_actions || []).includes(c.capability) && takesRecord(c, T.target_table)); };
   const offers = (type, action) => (o.types()[type].row_actions || []).includes(action) || moreFor(type).some((c) => c.capability === action);
   async function fromCatalog(ctx, type, record, c) {
     const by = takesRecord(c, type.target_table).find_by;
@@ -508,7 +513,7 @@ export function createWork(o) {
   const workOf = (ctx) => ctx.at.node.querySelector('.tc-row-review') || ctx.work;
   /** One small review: fields, one press, the refusal in the database's words. */
   function review(ctx, { title, facts, fields = [], effect, go, save, undo, extra, next, quote, big }) {
-    const card = reviewCard(document, { kind: labelOf(ctx.rec.type), title });
+    const card = reviewCard(document, { kind: labelOf(ctx.rec.type), title }), doing = ctx.doing;
     if (big) card.el.classList.add('tc-review--approve');
     if (facts) card.setChips(facts);
     if (effect) card.setEffect([effect]);
@@ -527,6 +532,7 @@ export function createWork(o) {
       try {
         // The finding this came from may have moved while the form was open.
         if (ctx.at.guard) await ctx.at.guard();
+        stillMay(doing);
         const line = await save();
         if (ctx.at.solo) { await ctx.at.told(line, ctx.at.who || ''); return; }
         card.done(line, [undo && undoButton(ctx, undo), next && nextButton(ctx)]);
@@ -553,11 +559,12 @@ export function createWork(o) {
   }
   /** Puts back what was there, as its own reviewed change. */
   function undoButton(ctx, undo) {
+    const doing = ctx.doing;
     const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn'; b.textContent = 'Undo';
     b.addEventListener('click', async () => {
       b.disabled = true;
       const card = reviewCard(document, {});
-      try { card.done(await undo()); await ctx.done(card.el); }
+      try { stillMay(doing); card.done(await undo()); await ctx.done(card.el); }
       catch (e) { card.problem(String((e && e.message) || e)); workOf(ctx).replaceChildren(card.el); }
     });
     return b;
@@ -627,11 +634,14 @@ export function createWork(o) {
     return out;
   }
   function stage(type, key, name, from, to) {
+    if (!may(o.types()[type].date_action)) { o.say('This build has no money actions.', 'neg', 6000); retry(); return; }
     const k = type + '|' + key, first = tried.get(k);
     const start = first ? first.from : (from || null);
     if (to === start) tried.delete(k); else tried.set(k, { type, key, name, from: start, to });
     retry();
   }
+  /** A date tried before the build was set to "no money actions". */
+  const shutTried = () => { for (const [k, t] of [...tried]) if (!may(o.types()[t.type].date_action)) tried.delete(k); };
   function retry() {
     drawnFor = new WeakMap(); follows.clear();
     o.board().whatIf(tried.size ? overlay : null);
@@ -665,6 +675,7 @@ export function createWork(o) {
   // Each record is read again first. Where it still says what this board said,
   // the press saves what the bar shows; where it moved, that is shown first.
   async function saveTried() {
+    shutTried(); if (!tried.size) { retry(); return; }
     const card = reviewCard(document, { kind: 'What if', title: tried.size === 1 ? 'Save this date' : 'Save ' + tried.size + ' dates' });
     const lines = [];
     for (const t of tried.values()) lines.push({ t, D: DATES[o.types()[t.type].date_action], now: null });
@@ -682,6 +693,7 @@ export function createWork(o) {
     back.addEventListener('click', () => paintTried());
     const save = async () => {
       if (!o.isCurrent()) return;
+      if (!ready.every((l) => may(o.types()[l.t.type].date_action))) { shutTried(); retry(); return; }
       go.disabled = back.disabled = true; card.working(true);
       const bad = [], did = []; let saved = 0;
       for (const l of ready) {
@@ -704,6 +716,7 @@ export function createWork(o) {
     const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn'; b.textContent = 'Undo';
     b.addEventListener('click', async () => {
       b.disabled = true;
+      if (!lines.every((l) => may(o.types()[l.t.type].date_action))) { o.say('This build has no money actions.', 'neg', 6000); return; }
       const card = reviewCard(document, { kind: 'What if' }), bad = [];
       for (const l of lines) { try { await l.D.save({ ...l.now, [l.D.col]: l.t.to }, l.now[l.D.col]); } catch (e) { bad.push(l.t.name + ': ' + String((e && e.message) || e)); } }
       if (bad.length) card.problem('Not put back: ' + bad.join(' ')); else card.done('Put back');
@@ -1048,6 +1061,8 @@ export function createWork(o) {
 
   return {
     table, close, command, openIn, team,
+    /** A date being tried that is no longer allowed here is put away. */
+    untry() { shutTried(); if (bar.isConnected) retry(); },
     /** A step or email on the open record moved on its own card. */
     repaint() {
       const was = open && open.stepsNode;

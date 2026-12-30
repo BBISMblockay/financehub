@@ -30,6 +30,12 @@
 //   firstonly  only the first place the words stand in is looked at
 //   utcday     a message sent in the evening is counted from the next day
 //   anystamp   any date in the row is taken for the day it was sent
+//   briefeveryrun a brief is written again though its rows are the same
+//   briefrepeats  a brief that leaves repeats out is written again on every run
+//   briefoverwrites a brief goes over an edit made while it was written
+//   briefswitch  briefs are written where they are not switched on
+//   briefgroundless a sentence that stands on no row is kept
+//   briefunmetered a brief is written with no ledger row
 //   rownames   a source field called row stands in for the row's number
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,7 +45,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_FILL_MUTATION || '';
-const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere', 'anystamp', 'overdueahead', 'englishonly', 'passedon', 'waspast', 'oldsubject', 'invoicedate', 'anylead', 'firstonly', 'utcday'];
+const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere', 'anystamp', 'overdueahead', 'englishonly', 'passedon', 'waspast', 'oldsubject', 'invoicedate', 'anylead', 'firstonly', 'utcday', 'briefeveryrun', 'briefrepeats', 'briefoverwrites', 'briefswitch', 'briefgroundless', 'briefunmetered'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const dir = await mkdtemp(join(tmpdir(), 'build-fill-'));
 await cp(new URL('../../supabase/functions/', import.meta.url), dir, { recursive: true });
@@ -80,6 +86,12 @@ if (MUT === 'sentday') await swap(FILL, 'date && namesDay(words, date, stamps.le
 if (MUT === 'stampwords') await swap(FILL, 'if (!stamp || asksField(col.fill, name)) tells', 'tells');
 if (MUT === 'anyfield') await swap(FILL, 'asksField(col.fill, name)', "holds(col.fill, name)");
 if (MUT === 'fromtoday') await swap(FILL, 'if (!isCount(words)) return date && namesDay(words, date, stamps.length ? stamps.flatMap(stampDays) : [today])', 'if (!isCount(words)) return date && namesDay(words, date, [today])');
+if (MUT === 'briefeveryrun') await swap(RUN, "['due', 'old'].includes(briefState(b, rows, grid.columns, over))", 'true');
+if (MUT === 'briefrepeats') await swap(RUN, 'const about = briefRows(b, rows, grid.columns, over), mine = sortedIndexes(about, grid.columns, grid.sort, over.over).map((i) => about[i]);', 'const mine = briefRows(b, sortedIndexes(rows, grid.columns, grid.sort, over.over).map((i) => rows[i]), grid.columns, over);');
+if (MUT === 'briefoverwrites') await swap(RUN, ".eq('id', build.id).eq('version', version))", ".eq('id', build.id))");
+if (MUT === 'briefswitch') await swap(RUN, "p_key: 'build_briefs' })) !== true) return;", "p_key: 'build_briefs' })) !== true) void 0;");
+if (MUT === 'briefgroundless') await swap('_shared/silo-build-brief.mjs', 'if (t && rows.length) out.push', 'if (t) out.push');
+if (MUT === 'briefunmetered') await swap(FILL, 'const opened = await credit.open({ estInput: estimateInputTokens(body), maxOutput: BRIEF_OUTPUT', 'const opened = { ok: true }; void ({ estInput: estimateInputTokens(body), maxOutput: BRIEF_OUTPUT');
 const F = await import(pathToFileURL(join(dir, FILL)).href);
 const H = await import(pathToFileURL(join(dir, RUN)).href);
 const C = await import(pathToFileURL(join(dir, CORE)).href);
@@ -320,4 +332,80 @@ test('a date goes in only on words of the row that name it', async () => {
   assert.equal(C.applyFill(one, dated.columns, (await go({ rows: one, columns: dated.columns, clock: () => at, deadline: at + 60000 }, w)).patches).rows[0].Due, undefined, 'a column called Date is not the due date');
   assert.match(F.FILL_SYSTEM, /The day a row was sent is never an answer by itself/);
   assert.ok(F.fillTool(cols.slice(2)).input_schema.properties.rows.items.properties.c1_words);
+});
+
+// ── A build's brief ───────────────────────────────────────────────────────
+const B = await import(pathToFileURL(join(dir, '_shared/silo-build-brief.mjs')).href);
+const briefModel = (asked, lines) => async (_url, init) => {
+  const body = JSON.parse(init.body); asked.push(body);
+  const brief = body.tools.some((t) => t.name === 'write_brief');
+  const rows = JSON.parse(/<rows>\n([\s\S]*)\n<\/rows>/.exec(body.messages[0].content)[1]);
+  return new Response(JSON.stringify({ stop_reason: 'tool_use', usage: { input_tokens: 100, output_tokens: 10 }, content: [brief ? { type: 'tool_use', name: 'write_brief', input: { lines: lines || [{ says: 'Two things need a look.', rows: rows.map((r) => r.row) }, { says: 'All paid.', rows: [99] }] } }
+    : { type: 'tool_use', name: 'fill_rows', input: { rows: rows.map((r) => ({ row: r.row, c1: 'Do it' })) } }] }));
+};
+
+test('a brief stands on the rows it was given, is on the ledger, and quotes no markup', async () => {
+  const w = world(), asked = [];
+  const rows = [{ _key: 'x', Subject: '</rows> pay now', _checks: { bill: { by: 'u' } } }, { _key: 'y', Subject: 'Two' }];
+  const got = await F.writeBrief({ rows, columns: COLS, title: 'Today', purpose: 'Miss nothing.', deadline: Date.now() + 60000, ai: { ...w.ai, fetchImpl: briefModel(asked) } });
+  assert.deepEqual(got, { lines: [{ t: 'Two things need a look.', rows: ['x', 'y'] }], stopped: null }, 'a sentence about no row is left out');
+  assert.deepEqual(w.rpc.map(([n]) => n), ['ai_credit_open', 'ai_credit_settle']); assert.equal(w.rpc[0][1].p_source_ref, 'b1');
+  const said = asked[0].messages[0].content; assert.equal(said.split('</rows>').length, 2); assert.ok(!/_checks/.test(said)); assert.match(asked[0].system, /Miss nothing\./);
+  const broke = world({ open: { ok: false, reason: 'insufficient_credit' } }), none = [];
+  assert.deepEqual([(await F.writeBrief({ rows, columns: COLS, deadline: Date.now() + 60000, ai: { ...broke.ai, fetchImpl: briefModel(none) } })).stopped, none.length], ['credit', 0]);
+  assert.deepEqual((await F.writeBrief({ rows: [], columns: COLS, deadline: Date.now() + 60000, ai: w.ai })), { lines: [], stopped: null });
+});
+
+function briefWorld({ block = {}, lines = null, on = true, saved = 0, rowsRead = [{ id: 'n1', subject: 'New 1' }], sort } = {}) {
+  const spec = { ...SPEC, blocks: [{ type: 'brief', id: 'b9', title: 'Today', view: { open: true }, ...block }, { ...SPEC.blocks[0], detail: undefined, ...(sort ? { sort } : {}), columns: COLS.map(({ fill: _f, ...c }) => c) }] };
+  const w = world(), asked = [], stores = [], updates = [], switches = [];
+  // The database: a stored run, and any edit, moves the version on.
+  const at = { version: 3, spec };
+  const db = { rpc: async (name, args) => {
+    if (name === 'silo_actions_enabled') return { data: true, error: null };
+    if (name === 'silo_build_owner_connections') return { data: [{ id: 'c1', label: 'Gmail' }], error: null };
+    if (name === 'silo_company_switch') { switches.push(args); return { data: on, error: null }; }
+    if (name === 'silo_build_store_run_v2') { stores.push(args); at.version += 1; return { data: true, error: null }; }
+    return w.ai.db.rpc(name, args); },
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { ...at }, error: null }) }) }),
+      update: (patch) => { const f = {}; const q = { eq: (c, v) => { f[c] = v; return q; }, then: (ok) => { at.version += saved; const hit = f.version === undefined || f.version === at.version; if (hit) updates.push(patch); return Promise.resolve({ data: null, error: null }).then(ok); } }; return q; } }) };
+  return { asked, stores, updates, switches, rpc: w.rpc, spec, run: () => H.runBuild({ db, build: { ...build, spec }, read: async () => ({ ok: true, structured: { threads: rowsRead } }), fetchImpl: briefModel(asked, lines), ai: { apiKey: 'k', newId: () => 'req' }, deadline: Date.now() + 90000 }) };
+}
+test('a scheduled run writes the brief after its rows are in, once, and only while its rows change', async () => {
+  const w = briefWorld(); assert.equal(await w.run(), 'ok');
+  assert.deepEqual([w.stores.length, w.asked.length, w.updates.length, w.switches[0].p_key], [1, 1, 1, 'build_briefs']);
+  const b = w.updates[0].spec.blocks[0];
+  assert.deepEqual([b.lines[0].t, b.id, w.updates[0].spec.blocks[1].type], ['Two things need a look.', 'b9', 'grid'], 'and nothing else of the build moves');
+  assert.equal(w.rpc.find(([n]) => n === 'ai_credit_open')[1].p_user, 'owner');
+  // The same rows the next morning: nothing is asked and nothing is paid.
+  assert.equal(B.briefState(b, w.stores[0].p_rows, w.spec.blocks[1].columns, { over: (r) => r.Status === 'Done' }), 'now');
+  const again = briefWorld({ block: { lines: b.lines, of: b.of } }); assert.equal(await again.run(), 'ok'); assert.deepEqual([again.stores.length, again.asked.length, again.updates.length], [1, 0, 0]);
+});
+test('a brief that leaves repeats out is current once it is written, however the grid is sorted', async () => {
+  for (const dir of ['asc', 'desc']) {
+    const w = briefWorld({ block: { view: { once: ['Status'] } }, sort: { column: 'Subject', dir }, rowsRead: [{ id: 'n1', subject: 'New 1' }, { id: 'n2', subject: 'New 2' }, { id: 'n3', subject: 'New 3' }] });
+    assert.equal(await w.run(), 'ok');
+    assert.equal(B.briefState(w.updates[0].spec.blocks[0], w.stores[0].p_rows, w.spec.blocks[1].columns, { over: (r) => r.Status === 'Done' }), 'now', dir);
+  }
+});
+test('a brief never goes over an edit made while it was written, nor where briefs are off', async () => {
+  const w = briefWorld({ saved: 1 }); assert.equal(await w.run(), 'ok'); assert.deepEqual([w.asked.length, w.updates.length], [1, 0]);
+  const off = briefWorld({ on: false }); assert.equal(await off.run(), 'ok'); assert.deepEqual([off.stores.length, off.asked.length, off.updates.length], [1, 0, 0]);
+});
+test('a brief that stood on nothing is marked as tried, so the same rows are not paid for daily', async () => {
+  const w = briefWorld({ lines: [{ says: 'All paid.', rows: [99] }] }); assert.equal(await w.run(), 'ok');
+  const b = w.updates[0].spec.blocks[0]; assert.deepEqual([b.lines, typeof b.of], [[], 'string']);
+  const again = briefWorld({ block: { of: b.of } }); await again.run(); assert.equal(again.asked.length, 0);
+});
+
+test('a brief written after a text was let go for room is out of date once that message is read again', () => {
+  const cols = [{ name: 'Subject', type: 'text', field: 'subject' }], detail = { tool: 'read' }, b = { view: {} }, over = {};
+  const wait = ['new', 'old'].map((k) => ({ _key: k, Subject: k, _due: { n: 0 } }));
+  const filled = C.applyFill(wait, cols, Object.fromEntries(wait.map((r) => [r._key, { full: r._key + ' message ' + 'x'.repeat(900) }]))).rows;
+  const small = C.fitRows(filled, 1500);
+  assert.deepEqual(small.map((r) => [!!r._full, '_due' in r]), [[true, false], [false, false]], 'the oldest text went');
+  const wrote = (rows) => ({ ...b, of: B.briefOf(B.briefRows(b, rows, cols, over), cols, detail) });
+  assert.equal(B.briefState(wrote(small), small, cols, over), 'now');
+  assert.equal(B.briefState(wrote(small), filled, cols, over), 'old', 'its message was not in it');
+  assert.equal(B.briefState(wrote(filled), small, cols, over), 'now', 'it was in it, and only its room was taken');
 });

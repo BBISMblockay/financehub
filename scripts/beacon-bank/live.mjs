@@ -52,10 +52,10 @@ export function parseArgs(argv) {
   return a;
 }
 
-/** May this server call leave the browser? What the week allows, and a fill. */
+/** May this server call leave the browser? What the week allows, a fill, and a brief. */
 export function mayCallLive(url, body) {
   if (mayCall(url, body)) return true;
-  return /\/functions\/v1\/silo-action-run(\?|$)/.test(String(url)) && !!body && typeof body === 'object' && body.mode === 'fill' && !body.action_id;
+  return /\/functions\/v1\/silo-action-run(\?|$)/.test(String(url)) && !!body && typeof body === 'object' && ['fill', 'brief'].includes(body.mode) && !body.action_id;
 }
 
 /** What the page may write in a live play: its reads, and the test user's own
@@ -66,12 +66,12 @@ export function writeTargetsLive(method, url, body, self, prefer) {
   return (rpc && READS.has(rpc)) || (table && OWN_STATE.has(table)) ? writeTargets(method, url, body, self, prefer) : false;
 }
 
-/** A database call the week refuses, which this play says it makes. */
-export async function mayAlso(script, admin, company, users, method, url, body) {
-  const [, rpc] = new URL(url).pathname.match(/\/rest\/v1\/rpc\/(\w+)$/) || [];
-  if (!script.may || !rpc || method !== 'POST') return false;
+/** A database call, or a new row ('insert <table>'), the week refuses and this play says it makes. */
+export async function mayAlso(script, admin, company, users, method, url, body, prefer = '') {
+  const [, rpc, table] = new URL(url).pathname.match(/\/rest\/v1\/(?:rpc\/(\w+)|(\w+))$/) || [], what = rpc || (table && 'insert ' + table);
+  if (!script.may || !what || method !== 'POST' || new URL(url).searchParams.has('on_conflict') || /resolution=/.test(prefer)) return false;
   const ours = await must(admin.from('payment_requests').select('id').eq('company_entity_id', company).eq('created_by', users[0]).limit(1000), 'read the test\'s bills');
-  return script.may(rpc, JSON.parse(body || '{}'), { users, ours: ours.map((r) => r.id) }) === true;
+  return script.may(what, JSON.parse(body || '{}'), { users, company, ours: ours.map((r) => r.id) }) === true;
 }
 
 const BUCKET = 'payment-request-files';
@@ -158,7 +158,7 @@ async function view(browser, name, { args, admin, url, anon, person: me, second,
     if (r.method() === 'OPTIONS') return route.continue();
     const targets = writeTargetsLive(r.method(), r.url(), r.postData(), [args.company, me.id], r.headers().prefer);
     const ok = Array.isArray(targets) ? await allOurs(admin, args.company, [me.id], targets).catch(() => false)
-      : targets || await mayAlso(script, admin, args.company, [me.id, second.id], r.method(), r.url(), r.postData()).catch(() => false)
+      : targets || await mayAlso(script, admin, args.company, [me.id, second.id], r.method(), r.url(), r.postData(), r.headers().prefer).catch(() => false)
         || await mayRaise(script, admin, args.company, me.id, r.method(), r.url(), r.postData(), r.headers()).catch(() => false);
     if (ok) return route.continue();
     seen.refused.push(new URL(r.url()).pathname); return route.abort();
@@ -239,7 +239,10 @@ async function main() {
     const left = await finish(admin, args.company, me.id, makes, script.raises);
     const { error } = await admin.from('beacon_chats').delete().eq('company_entity_id', args.company).eq('created_by', me.id).gte('created_at', since);
     if (error) left.push(`beacon_chats: ${error.code || error.message}`);
+    const still = await owned(admin, args.company, [me.id], makes).catch(() => null), kept = still && Object.values(still).reduce((n, ids) => n + ids.length, 0);
+    if (kept !== 0) left.push(still ? `${kept} still there` : 'could not be read again');
     checks.push({ view: 'after', what: 'its records are gone', ok: !left.length, detail: left });
+    console.log(`after    ${left.length ? 'FAIL' : 'pass'} its records are gone`);
     writeFileSync(join(args.out, 'live.json'), JSON.stringify({ at: since, play: args.play, base: args.base, checks, views }, null, 2));
   }
   const failed = checks.filter((c) => !c.ok).length;

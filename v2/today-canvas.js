@@ -2007,8 +2007,8 @@
     var name = String(S.cards[rec.type + '|' + rec.key].name || rec.key), kind = String(S.types[rec.type].label || '').toLowerCase();
     return 'Review ' + clip(name, 40) + (name.toLowerCase().indexOf(kind) < 0 ? ' ' + kind : '');
   }
-  function recordWork() {
-    return rowWork(S.root, function () { return { refresh: function () { void refresh(); } }; });
+  function recordWork(refuses) {
+    return rowWork(S.root, function () { return { refresh: function () { void refresh(); } }; }, refuses);
   }
   function openStoryRecord(entry, rec) {
     closeStoryRecord();
@@ -4141,17 +4141,21 @@
   // One thing, a build (silo-builds.mjs): what an answer made, what the
   // person saved, and what they open from Workflows. The page keeps the
   // build's mounted root so a redraw never loses an edit in progress.
+  /** What a build set to "no money actions" keeps from every record opened in it. */
+  function refusedIn(state) { return function (a) { return state.buildCtl ? state.buildCtl.refuses(a) : (buildOf(state).spec || {}).money === 'off'; }; }
   function buildOptions(state) {
     var pick = pickable(function () { return placeOf(state); }, null);
     return { db: S.db, companyId: S.company && S.company.id, userId: S.userId, functionsUrl: S.functionsUrl, anonKey: S.anonKey,
       readOnly: runAny, setStatus: status, look: canvasLook(),
       revise: function (text, context, mode, base, changed) { ask(text, { build: { context: context, mode: mode, base: base, changed: changed, from: state } }); },
-      openReview: openBuildReview, arrange: function () { return !!S.mayArrange; },
+      openReview: openBuildReview, arrange: function () { return !!S.mayArrange; }, briefs: function () { return !!S.mayBrief; },
       openBuild: function (model) { openSiloBuild(model); },
       ask: function (t) { submitCanvasQuestion(t); },
-      rowWork: function (node, board) { state.work = rowWork(node, board); return pickable(function () { return placeOf(state); }, state.work.table).table; },
+      rowWork: function (node, board) { state.work = rowWork(node, board, refusedIn(state)); return pickable(function () { return placeOf(state); }, state.work.table).table; },
+      // A record left open may hold what is no longer allowed here.
+      onMoney: function (known) { if (state.work) { if (known) state.work.untry(); else state.work.close(false); } },
       onPoint: pick.point, onGrid: pick.grid,
-      records: function () { return buildRecords(); },
+      records: function () { return buildRecords(state); },
       noticeLine: function (b) { return S.items && S.items.noticeLine(b); }, freshRows: function (id) { return S.items && S.items.freshRows(id); },
       // A change SILO made to a saved build is not saved until the person saves it.
       changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
@@ -4168,12 +4172,14 @@
       }, onDeleted: buildGone, heldBuild: function (id) { return unsavedBuilds().some(function (s) { return s !== state && buildOf(s).id === id; }); } };
   }
   /** The bills and POs a build's emails are about, each opened as it is now. */
-  function buildRecords() {
+  function buildRecords(state) {
     if (!S.on.links || !window.SiloRecordLinks) return null;
     var work = null, close = function () { if (work) work.destroy(); work = null; };
     return window.SiloRecordLinks.create({ db: S.db, companyId: S.company.id, close: close,
-      record: function (host, rec, changed) { close(); work = recordWork(); return work.openIn(host, rec, null, { done: changed }); },
-      steps: S.on.invoices && window.SiloBillSteps ? window.SiloBillSteps.create({ db: S.db, companyId: S.company.id, userId: S.userId }) : null });
+      record: function (host, rec, changed) { close(); work = recordWork(refusedIn(state)); return work.openIn(host, rec, null, { done: changed }); },
+      steps: S.on.invoices && window.SiloBillSteps ? window.SiloBillSteps.create({ db: S.db, companyId: S.company.id, userId: S.userId }) : null,
+      // Adding a bill files a payment request: not where a build has no money actions.
+      adds: function () { return !refusedIn(state)('file_invoice_as_payment_request'); } });
   }
   function buildOf(s) { return (s && ((s.buildCtl && s.buildCtl.build) || s.build)) || {}; }
   /** A build that was deleted leaves the page too: open, held or scheduled. */
@@ -4274,10 +4280,10 @@
   }
   /** The rows of the boards and builds on screen, as records to work on. */
   function works() { return [S.board && S.board.work, S.siloBuild && S.siloBuild.work].filter(Boolean); }
-  function rowWork(root, board) {
+  function rowWork(root, board, refuses) {
     var companyId = S.company && S.company.id, userId = S.userId;
     var here = function () { return S.company?.id === companyId && S.userId === userId; };
-    return window.SiloBoardWork.createWork({ root: root, board: board, db: S.db, companyId: companyId, userId: userId, isCurrent: here, say: status,
+    return window.SiloBoardWork.createWork({ root: root, board: board, refuses: refuses || null, db: S.db, companyId: companyId, userId: userId, isCurrent: here, say: status,
       types: function () { return S.types; }, handoffs: function () { return S.on.handoffs ? S.items : null; }, run: run, fill: fill, keys: keysLiteral,
       card: function (type, key, row) { S.cards[type + '|' + key] = row; return card({ type: type, key: key }); },
       steps: function (rec, actions, done, fresh) {
@@ -4299,7 +4305,7 @@
       },
       native: function (host, skill, record) {
         var nw = window.SiloBeaconNativeWork, draft = nw.fromServerSkill(skill);
-        return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: here, record: record || null, onBack: function () { host.replaceChildren(); } });
+        return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: function () { return here() && !(refuses && skill.values && skill.values.capability && refuses(skill.values.capability)); }, record: record || null, onBack: function () { host.replaceChildren(); } });
       } });
   }
   function blankBuild() {
@@ -6666,8 +6672,8 @@
       var meta = !got.error && got.data && got.data.meta;
       var on = function (k) { return meta[k] === 'on'; };
       if (!meta) return;
-      S.mayArrange = on('build_arrange');
-      if (S.mayArrange) [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl) s.buildCtl.head(); });
+      S.mayArrange = on('build_arrange'); S.mayBrief = on('build_briefs');
+      if (S.mayArrange || S.mayBrief) [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl) s.buildCtl.head(); });
       if (!(on('ask_about') || on('tracker_notices') || on('handoffs') || on('email_links'))) return;
       if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
       if (window.SiloItems) S.on = window.SiloItems.switches(meta);
@@ -6707,7 +6713,7 @@
     S.board = null;
     S.about = S.side = S.items = S.itemWork = S.cameBy = null;
     S.on = { notices: false, handoffs: false };
-    S.mayArrange = false;
+    S.mayArrange = S.mayBrief = false;
     S.keptBoard = null;
     S.nativeWork = null;
     S.found = S.control = S.moreUi = S.asked = S.mapUi = S.libraryUi = null;

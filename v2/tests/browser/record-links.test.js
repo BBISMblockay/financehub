@@ -61,11 +61,31 @@ const MUTATIONS = {
   // A failed read says nothing matches.
   failedempty: [L, 'p.error = true;', 'p.found = { linked: [], possible: [] };'],
   // A person's choice is lost on the next refresh.
-  pickgone: [K, "'_look', '_pick']) if", "'_look']) if"],
+  pickgone: [K, "'_look', '_pick', '_checks']) if", "'_look', '_checks']) if"],
   // And on a save that met another session's.
   pickovertaken: [B, 'if (Object.keys(next).length) row._pick = next; else delete row._pick;', ''],
   // The choice goes to SILO with the rows.
-  picksent: [B, '_miss, _look, _pick, ...r }) => r)', '_miss, _look, ...r }) => r)'],
+  picksent: [B, '_miss, _look, _pick, _checks, ...r }) => r)', '_miss, _look, _checks, ...r }) => r)'],
+  // "No money actions" stops at the bill opened beside a message.
+  moneybeside: [T, 'work = recordWork(refusedIn(state));', 'work = recordWork();'],
+  // One already open when it is turned off stays open.
+  moneyopen: [B, 'if (off !== !!st.moneyOff && records) records.left();', ''],
+  // The checks ticked for one bill stand for another.
+  picktick: [B, 'delete st.bills[key]; recheck(r);', 'delete st.bills[key];'],
+  // The bill's amount changed in SILO and the row still says Verified.
+  billmoved: [B, 't.about !== undefined && t.about !== about', 'false'],
+  // A bill looked for before the message was read counts.
+  toosoon: [L, '|| !p.told) return;', ') return;'],
+  // Which bill a check was made beside is taken for a change made here.
+  stampwins: [B, 'const tick = (t) => (t ? [t.by, t.at, t.of] : null);', 'const tick = (t) => t;'],
+  // A message that could not be read, and the row says Verified.
+  // A message given up on counts as read.
+  misssure: [B, '!row._manual && !row._full,', '!row._manual && !row._full && !row._miss,'],
+  // It can be ticked before it is read.
+  tickblind: [B, '|| (unread && !t.checked)', ''],
+  unreadsure: [B, 'if (unread) pay.verified = false;', ''],
+  // A stamp is lost where two saves meet.
+  stamplost: [B, 'ticks[k] = { ...t, about: hereT[k].about };', ';'],
   // It is there for every company.
   everyone: [T, "S.on.links = on('email_links');", 'S.on.links = true;'],
 };
@@ -79,6 +99,13 @@ async function rules() {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'record-links-'));
   for (const f of [L, K]) fs.writeFileSync(path.join(dir, f), transform('/' + f, fs.readFileSync(path.join(V2, f), 'utf8')));
   return import(pathToFileURL(path.join(dir, L)).href);
+}
+
+/** The page's own merge, with this run's guard taken out. */
+async function rulesOfBuilds() {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'record-links-builds-'));
+  for (const f of fs.readdirSync(V2).filter((x) => x.endsWith('.mjs'))) fs.writeFileSync(path.join(dir, f), transform('/' + f, fs.readFileSync(path.join(V2, f), 'utf8')));
+  return import(pathToFileURL(path.join(dir, B)).href);
 }
 
 const USER = 'test-user', CO = { id: '11111111-1111-1111-1111-111111111111', title: 'Acme', entity_key: 'acme' };
@@ -261,6 +288,63 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
     const phone = await open(tables()); await phone.setViewportSize({ width: 390, height: 844 });
     await openRow(phone, 'b'); await shot(phone, 'phone');
     R.eq(await phone.evaluate(() => { const b = document.querySelector('[data-row-links]').getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth; }), true, 'it fits');
+
+    R.test('9. a payment', () => {});
+    const paying = tables({ email_links: 'on', build_briefs: 'on' }), g = paying.silo_builds[0].spec.blocks[0];
+    g.columns = [...COLS, { name: 'Kind', type: 'choice', options: ['Bill', 'Reply'] }]; g.pay = { column: 'Kind', is: ['Bill'] };
+    paying.silo_builds[0].rows = ROWS.map((r) => ({ ...r, Kind: r._key === 'c' ? 'Reply' : 'Bill' }));
+    paying.payment_requests = BILLS.map((x) => ({ ...x, workflow_status: 'new' }));
+    paying.silo_record_types[0].row_actions = ['approve_payment_request', 'create_silo_task'];
+    paying.silo_action_capabilities = [{ capability: 'approve_payment_request', money: true }, { capability: 'create_silo_task', money: false }];
+    const pay = await open(paying); pay.on('pageerror', (e) => errors.push(String(e)));
+    const offers = () => pay.$$eval('.rl-open button', (l) => l.map((x) => x.textContent.trim())), approve = async () => (await offers()).some((x) => /^Approve/.test(x)), task = async () => (await offers()).some((x) => /task/i.test(x));
+    const beside = async () => { await pay.click('[data-link-open]'); await until(pay, () => !!document.querySelector('.rl-open .tc-bill') && [...document.querySelectorAll('.rl-open button')].some((x) => /task|Approve/i.test(x.textContent))); };
+    await openRow(pay, 'a'); await beside();
+    R.eq([await approve(), await task()].join(), 'true,true', 'a bill beside a message can be approved');
+    await pay.click('[data-build-more]'); await pay.click('[data-build-money]'); await pay.waitForTimeout(600);
+    R.eq(await approve(), false, 'turned off, the open one closes'); await settled(pay); await beside(); await shot(pay, 'nomoney');
+    R.eq([await approve(), await task()].join(), 'false,true', 'and opened again it offers what is not money');
+    await openRow(pay, 'b'); await pay.click(`[data-link-pick="${id(2)}"]`); await settled(pay);
+    for (const k of ['bill', 'sender', 'number']) await pay.check(`[data-check="${k}"]`);
+    const ticks = () => pay.$$eval('[data-check]', (l) => l.filter((x) => x.checked).length); R.eq(await ticks(), 3);
+    R.eq(await pay.evaluate(() => { document.querySelector('[data-link-unpick]').click(); return [...document.querySelectorAll('[data-check]')].filter((x) => x.checked).length; }), 0, 'gone at the press'); await settled(pay); R.eq(await ticks(), 0, 'another bill is not the one that was checked');
+    await openRow(pay, 'a'); for (const k of ['bill', 'sender', 'number']) await pay.check(`[data-check="${k}"]`);
+    const again = async () => { await pay.click('[data-side-close]'); await openRow(pay, 'a'); };
+    await again(); R.eq([await ticks(), await pay.getAttribute('[data-row-checks]', 'data-row-checks')].join(), '3,verified', 'the same bill keeps them');
+    await pay.evaluate((b) => { window.__FIXTURE_TABLES__.payment_requests.find((x) => x.id === b).amount_due = 99000; }, id(1));
+    await again(); R.eq([await ticks(), await pay.getAttribute('[data-row-checks]', 'data-row-checks')].join(), '0,open', 'another amount on the bill SILO matched does not');
+    await pay.waitForTimeout(1500); R.eq(await pay.evaluate(() => { const u = window.__QUERIES__.filter((q) => q.table === 'silo_builds' && q._op === 'update'); return !!u[u.length - 1].patch.rows.find((r) => r._key === 'a')._checks; }), false, 'and that is saved');
+    // Two it could be, and one of them changes.
+    await pay.click('[data-side-close]'); await openRow(pay, 'b'); for (const k of ['bill', 'sender', 'number']) await pay.check(`[data-check="${k}"]`);
+    await pay.evaluate((b) => { window.__FIXTURE_TABLES__.payment_requests.find((x) => x.id === b).amount_due = 7; }, id(3));
+    await pay.click('[data-side-close]'); await openRow(pay, 'b'); R.eq(await ticks(), 0, 'nor another amount on one it could be');
+    // Only the message links it, and the message is not kept in the build.
+    const BR = await import(pathToFileURL(path.join(V2, 'silo-build-brief.mjs')).href), lite = JSON.parse(JSON.stringify(paying)), kb = lite.silo_builds[0], kg = kb.spec.blocks[0];
+    kb.rows = kb.rows.map((r) => (r._key === 'a' ? { ...r, From: 'Al <al@gmail.com>', _miss: undefined } : r)); const full = kb.rows[0]._full; delete kb.rows[0]._full;
+    for (const [k] of BR.CHECKS) kb.rows[0] = BR.ticking(kb.rows[0], kg.pay, k, true, USER, '2026-12-30T10:00:00Z', kg.columns);
+    const mark = (list) => BR.briefMark([{ _key: '', found: list.map((x) => [x.id, x.vendor_name, x.invoice_number, x.amount_due].join(' ')).sort().join('|') }], [{ name: 'found' }]);
+    for (const t of Object.values(kb.rows[0]._checks)) t.about = mark([BILLS[0]]);
+    lite.payment_requests.push({ ...BILLS[0], id: id(7), vendor_name: 'Someone Else', amount_due: 5, workflow_status: 'new' });
+    const lean = await suite.open('/v2/today.html?canvas=beacon&build=' + BUILD, lite, { ...opts, edge: { ...EDGE, 'silo-action-run': { body: { ok: true, structured: { text: full } } } } }); await until(lean, () => document.querySelector('[data-canvas-build] tr[data-row="a"]'));
+    await lean.click('tr[data-row="a"] [data-row-open]'); await until(lean, () => !!document.querySelector('[data-row-full]')); await settled(lean); await lean.waitForTimeout(500);
+    R.eq(await lean.$$eval('[data-check]', (l) => l.filter((x) => x.checked).length), 3, 'a bill looked for before the message is read clears nothing');
+    const deaf = await suite.open('/v2/today.html?canvas=beacon&build=' + BUILD, lite, { ...opts, edge: { ...EDGE, 'silo-action-run': { body: { ok: false, error: 'The mailbox is not connected' } } } }); await until(deaf, () => document.querySelector('[data-canvas-build] tr[data-row="a"]'));
+    await deaf.click('tr[data-row="a"] [data-row-open]'); await settled(deaf); await deaf.waitForTimeout(500);
+    R.eq(await deaf.evaluate(() => [document.querySelectorAll('[data-check]:checked').length, document.querySelector('[data-row-checks]').dataset.rowChecks].join()), '3,open', 'a message that could not be read keeps them, and is not verified');
+    // Tried as often as it is, and given up on.
+    const lost = JSON.parse(JSON.stringify(lite)); lost.silo_builds[0].rows[0]._miss = 'Could not be read';
+    const never = await suite.open('/v2/today.html?canvas=beacon&build=' + BUILD, lost, { ...opts, edge: { ...EDGE, 'silo-action-run': { body: { ok: false, error: 'The mailbox is not connected' } } } }); await until(never, () => document.querySelector('[data-canvas-build] tr[data-row="a"]'));
+    await never.click('tr[data-row="a"] [data-row-open]'); await settled(never); await never.waitForTimeout(500);
+    const pays = () => never.evaluate(() => [document.querySelectorAll('[data-check]:checked').length, document.querySelectorAll('[data-check]:disabled').length, document.querySelector('[data-row-checks]').dataset.rowChecks, !!document.querySelector('[data-row-again]')].join());
+    R.eq(await pays(), '3,0,open,true', 'nor is one given up on');
+    await never.click('[data-row-again]'); await settled(never); await never.waitForTimeout(300); R.eq(await pays(), '3,0,open,true', 'nor when it fails again');
+    await never.uncheck('[data-check="sender"]'); R.eq(await pays(), '2,1,open,true', 'a tick can be taken back, and not made, until it is read');
+    // Taken back in another tab: opening the row here does not bring it back.
+    const B2 = await rulesOfBuilds(), base = { spec: kb.spec, rows: [BR.CHECKS.reduce((r, [k]) => BR.ticking(r, kg.pay, k, true, USER, 'now', kg.columns), ROWS[0].Kind ? ROWS[0] : { ...ROWS[0], Kind: 'Bill' })] }, copy = (x) => JSON.parse(JSON.stringify(x));
+    const here = copy(base), there = copy(base); for (const t of Object.values(here.rows[0]._checks)) t.about = 'x'; delete there.rows[0]._checks.sender;
+    R.eq(Object.keys(B2.laidOver(base, here, there).rows[0]._checks).join(), 'bill,number', 'one taken back elsewhere stays back');
+    R.eq(B2.laidOver(base, here, { ...copy(base), title: 'Renamed' }).rows[0]._checks.bill.about, 'x', 'and what it was made beside is kept');
+    R.eq(errors.join('|'), '');
   } finally { await suite.close(); }
 
   R.test('8. where rows meet', () => {});

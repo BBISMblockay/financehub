@@ -42,6 +42,10 @@ const PAPER = '/bill-paper.mjs';
 const MUTATIONS = {
   // A tile read again says nothing.
   silenttile: ['/dashboard-page.js', "else if (came === 'loaded') setStatus(", "else if (came === 'never') setStatus("],
+  // An approval left open waits for the catalog before it closes.
+  moneywaits: ['/silo-builds.mjs', 'o.onMoney(false); void learn()', 'void learn()'],
+  // A press on it is not asked about again.
+  moneypress: [W, '        stillMay(doing);\n', ''],
   // A paid bill still counts the days past its date.
   paidlate: [PAPER, 'const near = settled || ', 'const near = '],
   // An order due on a day still ahead is drawn as late.
@@ -101,7 +105,7 @@ const MUTATIONS = {
   // Its button opens the record and leaves the person to find the review.
   needsopen: [W, 'if (want) go(want);', ''],
   // The record's own actions wait for the catalog to be read.
-  holdsback: [W, '    const mine = type.row_actions || [];', '    await catalog(); const mine = type.row_actions || [];'],
+  holdsback: [W, '    const mine = (type.row_actions || []).filter(may);', '    await catalog(); const mine = (type.row_actions || []).filter(may);'],
   // What Today found about a record here goes unsaid.
   nostories: [W, 'for (const s of o.stories()) {', 'for (const s of []) {'],
   // "Not now" is forgotten.
@@ -134,6 +138,10 @@ const MUTATIONS = {
   fullscreen: [W, 'seen.get(id)?.[2];', "o.root.querySelector('.dw[data-widget-id=\"' + CSS.escape(id) + '\"] [data-role=\"body\"]');"],
   // Full screen, the tile is never read again.
   fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
+  // "No money actions" stops at the build's own buttons.
+  moneyrows: [W, "const may = (a) => !a || !(o.refuses && o.refuses(a));", 'const may = () => true;'],
+  moneyundo: [W, 'if (bar.isConnected) retry(); },', '},'],
+  moneydates: [W, "if (!may(o.types()[type].date_action)) {", 'if (false) {'],
   // A build's rows are words only.
   buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look,', 'setStatus: say, onPoint: o.onPoint, look: o.look,'],
   // The rows of a list SILO made are words only.
@@ -616,6 +624,36 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await until(build, () => !!document.querySelector('[data-build-figures] tbody tr') && !document.querySelector('[data-build-figures] [data-old]'));
     R.eq(await build.evaluate(() => [/2027-04-04/.test(document.querySelector('[data-build-figures]').innerText), !!document.querySelector('[data-what-if]')].join()), 'true,true', '14. a refresh keeps the date being tried');
     await build.close();
+    // Set to "no money actions", its records offer none either.
+    const N = TABLES(); N.silo_builds[0].spec.money = 'off'; N.silo_action_capabilities = [...(N.silo_action_capabilities || []), { capability: 'create_silo_task', money: false, active: true, service_kind: 'runner', inputs: { type: 'object' } }];
+    const poor = await suite.open(CANVAS, N, opts());
+    await poor.getByRole('button', { name: 'Workflows', exact: true }).click(); await poor.getByRole('button', { name: 'Boards', exact: true }).click(); await poor.getByRole('button', { name: 'Bills build', exact: true }).click();
+    await until(poor, () => document.querySelectorAll('[data-build-figures] .tc-row-open').length === 2);
+    await poor.click('[data-build-figures] .tc-row-open'); await poor.waitForSelector('[data-build-figures] .tc-row-acts button'); await poor.waitForTimeout(400);
+    R.eq(await poor.$$eval('[data-build-figures] .tc-row-acts button, [data-build-figures] .tc-row-rest button', (l) => l.map((x) => x.textContent).filter((t) => t !== 'More')), ['Create a task…'], 'no money actions on its records');
+    await shot(poor, 'row-nomoney');
+    await poor.fill('.tc-cmd input[name="q"]', 'push INV-1 to Feb 3'); await poor.press('.tc-cmd input[name="q"]', 'Enter'); await until(poor, () => /no money actions/.test((document.querySelector('#status') || {}).innerText || ''));
+    R.eq(await poor.locator('.tc-tried, [data-what-if]').count(), 0, 'nor is a date tried on one'); await poor.close();
+    // Saved before it was set: the way to put it back goes too.
+    const M = TABLES(); M.entities = [{ id: CO.id, title: 'Acme', entity_key: 'acme', meta: { ...((M.entities || [])[0] || {}).meta, build_briefs: 'on' } }];
+    const kept2 = await suite.open(CANVAS, M, opts());
+    await kept2.getByRole('button', { name: 'Workflows', exact: true }).click(); await kept2.getByRole('button', { name: 'Boards', exact: true }).click(); await kept2.getByRole('button', { name: 'Bills build', exact: true }).click();
+    await until(kept2, () => document.querySelectorAll('[data-build-figures] .tc-row-open').length === 2);
+    await kept2.fill('.tc-cmd input[name="q"]', 'push INV-1 to Feb 3'); await kept2.press('.tc-cmd input[name="q"]', 'Enter'); await kept2.click('.tc-tried button:has-text("Save this date")');
+    await kept2.waitForTimeout(500); if (await kept2.locator('.tc-tried button:has-text("Save 1 date")').count()) await kept2.click('.tc-tried button:has-text("Save 1 date")');
+    await kept2.waitForSelector('.tc-tried button:has-text("Undo")'); await kept2.click('[data-build-more]'); await kept2.click('[data-build-money]'); await kept2.waitForTimeout(600);
+    R.eq(await kept2.locator('.tc-tried').count(), 0, 'nothing of it stays to press'); await kept2.close();
+    // An approval left open, and what is money not known yet.
+    const slow = await suite.open(CANVAS, M, opts());
+    await slow.getByRole('button', { name: 'Workflows', exact: true }).click(); await slow.getByRole('button', { name: 'Boards', exact: true }).click(); await slow.getByRole('button', { name: 'Bills build', exact: true }).click();
+    await until(slow, () => document.querySelectorAll('[data-build-figures] .tc-row-open').length === 2);
+    await slow.click('[data-build-figures] .tc-row-open'); await act(slow, 'Approve…'); await slow.waitForSelector('.tc-review .bcn-btn--primary');
+    await slow.evaluate(() => { window.__PRESS__ = document.querySelector('.tc-review .bcn-btn--primary'); window.__HOLD_READ__ = (q) => (q.table === 'silo_action_capabilities' ? new Promise((ok) => { window.__LET_GO__ = ok; }) : null); });
+    await slow.click('[data-build-more]'); await slow.click('[data-build-money]'); await slow.waitForTimeout(500);
+    R.eq(await slow.evaluate(() => [!!window.__LET_GO__, document.querySelectorAll('.tc-review').length].join()), 'true,0', 'it closes at once');
+    await slow.evaluate(() => window.__PRESS__.click()); await slow.waitForTimeout(300);
+    R.eq((await calls(slow, 'rpc:beacon_approve_payment_request')).length, 0, 'and a press that was on its way approves nothing');
+    await slow.evaluate(() => window.__LET_GO__()); await slow.close();
 
     R.test('16. so do the rows of a list SILO made, with no tiles beside it', async () => {});
     const G = TABLES();

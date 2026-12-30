@@ -52,7 +52,7 @@ const MUTATIONS = {
   // What is saved while blocks are being placed is the half-placed build.
   halfsaved: ['/silo-builds.mjs', '|| st.saving || st.arranging) return', '|| st.saving) return'],
   // Another tab's change throws the places away.
-  theirsonly: ['/silo-builds.mjs', 'else if (base) out.spec.blocks = placesOver(base, mine, out, lost);', ''],
+  theirsonly: ['/silo-builds.mjs', '    out.spec.blocks = placesOver(base, mine, out, lost);', ''],
   // A second press takes the placed blocks for how it was before.
   twopresses: ['/silo-builds.mjs', "    if (st.arranging) return;\n    if (st.reading", '    if (st.reading'],
   // A figure read again takes the cell from under somebody typing.

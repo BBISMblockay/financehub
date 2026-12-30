@@ -488,6 +488,7 @@
     <div class="bcn-field-group">
       <label class="bcn-label" for="dNotes">Notes</label>
       <textarea class="bcn-field" id="dNotes" rows="4" placeholder="Additional context…" style="resize:vertical;"></textarea>
+      <a class="bcn-btn bcn-btn--ghost" id="dBuild" hidden>Open build</a>
     </div>
   </div>
   <div class="tm-drawer-foot">
@@ -1192,6 +1193,11 @@
     document.getElementById('dType').value              = isNew ? '' : (task.task_type || '');
     document.getElementById('dDueDate').value           = isNew ? '' : (task.due_date || '');
     document.getElementById('dNotes').value             = isNew ? '' : (task.notes || '');
+    // Made from a build: the way back to it. Only its id is taken from the notes.
+    const fromBuild = !isNew && /\/v2\/today\.html\?canvas=beacon&build=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![\w-])/i.exec(task.notes || '');
+    const toBuild = document.getElementById('dBuild');
+    toBuild.hidden = !fromBuild;
+    if (fromBuild) toBuild.href = '/v2/today.html?canvas=beacon&build=' + fromBuild[1]; else toBuild.removeAttribute('href');
     document.getElementById('dPriority').value          = isNew ? 'normal' : (task.priority || 'normal');
     document.getElementById('dAssignee').value          = isNew ? (viewUserId || '') : (task.assigned_to_user_id || '');
     document.getElementById('dEstimate').value          = isNew ? '' : (task.estimated_minutes || '');

@@ -143,9 +143,9 @@ reopenold: ['/today-canvas.js', "going = going.filter(function (s) { return s.bu
   // A bill already paid still reads as late.
   paidlate: ['/silo-builds.mjs', "      if (over || !pastDue(", "      if (!pastDue("],
   // A payment date alone settles a bill whose status says it is open.
-  dateoverstatus: ['/silo-builds.mjs', "  if (said.length) return said.every(", "  if (said.some((c) => SETTLED.test(plain(row[c.name])))) return said.every("],
+  dateoverstatus: ['/silo-build-brief.mjs', "  if (said.length) return said.every(", "  if (said.some((c) => SETTLED.test(plain(row[c.name])))) return said.every("],
   // Any status that is over settles the row, whatever the others say.
-  anystatus: ['/silo-builds.mjs', 'return said.every(', 'return said.some('],
+  anystatus: ['/silo-build-brief.mjs', 'return said.every(', 'return said.some('],
   // Someone else's read of a shared build settles its owner's schedule.
   anyreader: ['/silo-builds.mjs', 'st.build.id && st.build.created_by === o.userId && reads', 'st.build.id && reads'],
   // Two builds that ask the same source for other fields count as one.

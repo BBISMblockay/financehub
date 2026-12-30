@@ -50,3 +50,21 @@
 #silo-app .sb-arranged .v3-tiles.gs-1 > .grid-stack-item[data-reader-kind="own"] > .grid-stack-item-content { position: static; margin-inline: 8px; overflow: visible; }
 .sb-arranged .gs-1 .dw--own .sb-slot > .bcn-card > .sb-grid-scroll { max-height: 560px; }
 @media (max-width: 760px) { .sb-arrange { display: none; } }
+
+/* Filters, a brief, buttons and the checks before a payment. */
+.sb-filters .bcn-filter-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; height: auto; min-height: 0; padding: 10px 12px; border: 0; background: none; overflow: visible; }
+.sb-filter { display: flex; flex-direction: column; gap: 3px; min-width: 130px; max-width: 220px; flex: 1 1 130px; font-size: 12px; color: var(--bcn-ink-2); }
+.sb-brief-lines { display: flex; flex-direction: column; padding: 4px 14px 12px; overflow: auto; }
+.sb-brief-line { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; border-top: 1px solid var(--bcn-border); }
+.sb-brief-line:first-child { border-top: 0; }
+.sb-brief-line p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--bcn-ink); overflow-wrap: anywhere; }
+.sb-brief-line .sb-row { display: flex; flex-wrap: wrap; gap: 4px; }
+#silo-app .sb-brief-row { max-width: 240px; min-height: 28px; padding: 2px 8px; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-acts > .sb-row { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px 12px; }
+.sb-pay { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; padding: 10px 12px; border: 1px solid var(--bcn-warn); border-radius: 8px; }
+.sb-pay.is-changed { border-color: var(--bcn-neg); }
+.sb-pay[data-row-checks="verified"] { border-color: var(--bcn-pos); }
+.sb-pay legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
+.sb-pay label { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 13px; }
+#silo-app .sb-new-task { flex-direction: row; justify-content: flex-start; }
+.sb-new-task [aria-label="Task"] { flex: 1 1 260px; }

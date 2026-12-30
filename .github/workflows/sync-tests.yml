@@ -410,6 +410,7 @@ on:
       - 'supabase/verify_v2_schema.d/silo_findings.sql'
       - 'scripts/tests/silo-builds-database.test.mjs'
       - 'supabase/migrations/20261222030000_silo_builds.sql'
+      - 'supabase/migrations/20261230050000_shared_build_without_brief.sql'
       - 'supabase/verify_v2_schema.d/silo_builds.sql'
       - 'supabase/migrations/20261229020000_builds_typing_keeps_versions_useful.sql'
       - 'supabase/verify_v2_schema.d/silo_builds_typing_versions.sql'
@@ -431,6 +432,9 @@ on:
       - 'scripts/tests/silo-build-views.test.mjs'
       - 'supabase/functions/_shared/silo-build-views.mjs'
       - 'v2/silo-build-views.mjs'
+      - 'scripts/tests/silo-build-brief.test.mjs'
+      - 'supabase/functions/_shared/silo-build-brief.mjs'
+      - 'v2/silo-build-brief.mjs'
       - 'scripts/tests/silo-reply-match.test.mjs'
       - 'supabase/functions/_shared/silo-reply-match.mjs'
       - 'v2/silo-reply-match.mjs'
@@ -4665,6 +4669,15 @@ jobs:
             if [ "$rc" = 0 ]; then echo "::error::mutation $m did not fail the views suite"; exit 1; fi
             if printf '%s' "$out" | grep -q 'pattern missing'; then echo "::error::mutation $m no longer matches the source"; exit 1; fi
             echo "$m failed the views suite, as it must"
+          done
+          node --test scripts/tests/silo-build-brief.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-build-brief.test.mjs','utf8');console.log([...s.split('const MUTS = {')[1].split('\n};')[0].matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the brief suite"; exit 1; fi
+          for m in $names; do
+            out="$(SILO_BUILD_BRIEF_MUTATION="$m" node --test scripts/tests/silo-build-brief.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then echo "::error::mutation $m did not fail the brief suite"; exit 1; fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then echo "::error::mutation $m no longer matches the source"; exit 1; fi
+            echo "$m failed the brief suite, as it must"
           done
           node --test scripts/tests/silo-build-runner.test.mjs
           names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-build-runner.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"

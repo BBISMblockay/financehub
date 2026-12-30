@@ -11,7 +11,7 @@
  *
  * Only this company's own switch turns it on: entities.meta.email_links = 'on'.
  */
-import { splitMessage, rowSender } from './silo-build-core.mjs?v=9';
+import { splitMessage, rowSender } from './silo-build-core.mjs?v=10';
 
 const NUMBERS_MOST = 24, FOUND_MOST = 60, SHOWN = 6;
 const BILL = 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,internal_po_number,melio_forwarded_at';
@@ -177,7 +177,7 @@ export function create(o) {
     try {
       const [rec] = await o.steps.withSent(await read(table('payment_requests', BILL).eq('id', x.rec.id)));
       if (at !== p || !rec || !old.line.isConnected) return;
-      x.rec = rec; const next = stand(p, x, old.act); old.line.replaceWith(next.line); old.steps.replaceWith(next.steps);
+      x.rec = rec; const next = stand(p, x, old.act); old.line.replaceWith(next.line); old.steps.replaceWith(next.steps); tell(p);
     } catch { /* it stays as it was read */ }
   }
   const stand = (p, x, act) => { const s = { act, line: line(x, act) }; s.steps = o.steps.line(x.rec, () => again(p, x, s)); s.changed = () => again(p, x, s); return s; };
@@ -239,7 +239,7 @@ export function create(o) {
     }
     if (!box.childNodes.length && !p.adding) { const no = el('p', 'rl-why', 'No bill or PO matches'); no.setAttribute('data-link-none', ''); box.append(no); }
     if (p.edit) finder(p, box);
-    if (o.steps && p.edit && (p.adding || !done.some((x) => typeOf(x.rec) === 'bill'))) adder(p, box, possible.filter((x) => typeOf(x.rec) === 'bill'));
+    if (o.steps && p.edit && (!o.adds || o.adds()) && (p.adding || !done.some((x) => typeOf(x.rec) === 'bill'))) adder(p, box, possible.filter((x) => typeOf(x.rec) === 'bill'));
   }
   /** The numbers and amounts these records were matched by, in the message. */
   function marked(p) {
@@ -285,9 +285,16 @@ export function create(o) {
     o.close(); p.pick('po_name' in rec ? 'po' : 'bill', on ? rec.id : null);
     void load(p);
   }
+  /** The bill it is about, as SILO has it now, or those it could be: what a
+   *  payment is checked against. Not before the message itself has been read. */
+  function tell(p) {
+    if (p.error || !p.bill || !p.told) return;
+    const { done, possible } = chose(p.found, p.chosen), bills = (l) => l.filter((x) => typeOf(x.rec) === 'bill'), own = bills(done);
+    p.bill((own.length ? own : bills(possible)).map(({ rec }) => [rec.id, rec.vendor_name || '', rec.invoice_number || '', Number(rec.amount_due) || 0].join(' ')).sort().join('|'));
+  }
   async function load(p) {
     const mine = p.turn = ++turn; p.finding = (p.finding || 0) + 1; p.busy = true; p.error = false; paint(p);
-    const row = p.row(), picks = row ? Object.entries(row._pick || {}).filter(([t, id]) => (t === 'bill' || t === 'po') && id).map(([type, id]) => ({ type, id })) : [];
+    const whole = !p.whole || p.whole(), row = p.row(), picks = row ? Object.entries(row._pick || {}).filter(([t, id]) => (t === 'bill' || t === 'po') && id).map(([type, id]) => ({ type, id })) : [];
     try {
       const [found, own] = await Promise.all([row ? find(saidBy(row, p.columns())) : { linked: [], possible: [] }, chosen(picks)]);
       if (o.steps) {
@@ -298,6 +305,7 @@ export function create(o) {
       p.found = found; p.chosen = own;
     } catch { if (p.turn !== mine) return; p.error = true; }
     p.busy = false; paint(p);
+    p.told = whole; tell(p);
   }
 
   return {

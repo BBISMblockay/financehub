@@ -371,6 +371,22 @@ test('fill reads each row through the caller\'s own connection, read tools only,
   assert.deepEqual(await ask({ rows: [] }), { ok: true, patches: {}, unread: 0, stopped: null });
 });
 
+test('a brief is written only for the owner of a saved build, where briefs are on', async () => {
+  const BUILD = '35dfb229-0000-4000-8000-000000000001', asked = [];
+  const ask = async ({ owner = 'user-1', meta = { build_briefs: 'on' }, body = {}, found = true } = {}) => {
+    const makeClient = () => ({ auth: { getUser: async () => ({ data: { user: { id: 'user-1' } }, error: null }) },
+      rpc: async (name) => ({ data: name === 'active_company_id' ? 'co-1' : name.startsWith('ai_credit') ? { ok: true, mode: 'shadow', outcome: 'succeeded' } : true, error: null }),
+      from: (t) => { const f = {}; const q = { select: () => q, eq: (c, v) => { f[c] = v; return q; }, maybeSingle: async () => ({ data: t === 'silo_builds' ? (found && f.company_entity_id === 'co-1' ? { id: f.id, created_by: owner } : null) : t === 'entities' ? { meta } : null, error: null }), then: (ok) => ok({ data: [], error: null }) }; return q; } });
+    const handle = createHandler({ makeClient, env: (n) => (n === 'ANTHROPIC_API_KEY' ? 'k' : ENV[n] || ''), now: () => new Date('2026-12-05T00:00:00Z'), checkIntegration: () => PASS, checkMfa: async () => PASS,
+      fetchImpl: async (_u, init) => { asked.push(JSON.parse(init.body)); return new Response(JSON.stringify({ stop_reason: 'tool_use', usage: { input_tokens: 5, output_tokens: 5 }, content: [{ type: 'tool_use', name: 'write_brief', input: { lines: [{ says: 'One bill is due.', rows: [1] }] } }] })); } });
+    const r = await handle(request({ mode: 'brief', build_id: BUILD, title: 'Today', columns: [{ name: 'Item', type: 'text' }], rows: [{ _key: 'm1', Item: 'Lease' }], ...body }));
+    return [r.status, await r.json()];
+  };
+  assert.deepEqual(await ask(), [200, { ok: true, lines: [{ t: 'One bill is due.', rows: ['m1'] }], stopped: null }]);
+  assert.deepEqual([(await ask({ owner: 'user-2' }))[0], (await ask({ found: false }))[0], (await ask({ meta: {} }))[0], (await ask({ body: { build_id: 'x' } }))[0]], [403, 403, 403, 400]);
+  assert.equal(asked.length, 1, 'refused, nothing is asked');
+});
+
 // ---- The pure rules, directly -------------------------------------------
 
 test('checkRecipients allows exactly the queued recipient and its cc list', () => {

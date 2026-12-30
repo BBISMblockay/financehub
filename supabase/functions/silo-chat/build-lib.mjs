@@ -16,6 +16,7 @@ import {
   BLOCK_TYPES, COLUMN_TYPES, COLUMNS_MAX, ROWS_MAX, cleanColumn, cleanSchedule, cleanSort, cleanDetail, cleanReplies, cleanWords, LINES, LINE_MAX, detailText, newRow, rowsFromSource, findRows, appResultRows, pick,
 } from '../_shared/silo-build-core.mjs';
 import { VIEW_TYPES, cleanAt, cleanView, withIds } from '../_shared/silo-build-views.mjs';
+import { FILTERS_MAX, ACTIONS_MAX, cleanFilters, cleanBrief, cleanActions, cleanPay } from '../_shared/silo-build-brief.mjs';
 import { checkCalculation, calculationSchema, ARTIFACT_KINDS } from './canvas-tracker-lib.mjs';
 import { isDiagnosticSql } from './canvas-tiles-lib.mjs';
 
@@ -24,7 +25,9 @@ const text = (v, n) => typeof v === 'string' ? Array.from(v.trim()).slice(0, n).
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const FORMATS = ['money', 'number', 'percent', 'ratio'];
 // Cards are only ever made from a tracker's rows, so they are offered with views.
-const PLAIN_TYPES = BLOCK_TYPES.filter((t) => t !== 'cards');
+const BRIEF_TYPES = ['filters', 'brief', 'actions'];
+const VIEWED_TYPES = BLOCK_TYPES.filter((t) => !BRIEF_TYPES.includes(t));
+const PLAIN_TYPES = VIEWED_TYPES.filter((t) => t !== 'cards');
 const CHART = new Set(['kpi', 'line', 'bars', 'table']);
 /** Whether an app's answer says there is more than it sent. */
 const morePages = (v, depth = 0) => !!v && typeof v === 'object' && !Array.isArray(v) && depth < 3
@@ -126,12 +129,29 @@ const VIEW_WORDS = 'A tracker is more than its table: kpi, bars, line, table and
 const VIEW_TOOL = { ...BUILD_TOOL,
   description: BUILD_TOOL.description.replace('Lead with 2 to 4 kpi blocks', VIEW_WORDS + 'Lead with 2 to 4 kpi blocks'),
   input_schema: { ...BUILD_TOOL.input_schema, properties: { ...BUILD_TOOL.input_schema.properties, blocks: { ...BUILD_TOOL.input_schema.properties.blocks,
-    items: { ...BUILD_TOOL.input_schema.properties.blocks.items, properties: { ...BUILD_TOOL.input_schema.properties.blocks.items.properties, type: { type: 'string', enum: BLOCK_TYPES }, ...VIEW_FIELDS } } } } } };
+    items: { ...BUILD_TOOL.input_schema.properties.blocks.items, properties: { ...BUILD_TOOL.input_schema.properties.blocks.items.properties, type: { type: 'string', enum: VIEWED_TYPES }, ...VIEW_FIELDS } } } } } };
 /** Whether this answer may make blocks from the tracker's rows: switched on for
  *  the workspace (entities.meta.tracker_views), or the build already has some. */
 export const viewsOn = (meta, context) => meta?.tracker_views === 'on'
   || (Array.isArray(context?.spec?.blocks) ? context.spec.blocks : []).some((b) => !!b?.view);
-export const buildToolFor = (views) => (views ? VIEW_TOOL : BUILD_TOOL);
+const BRIEF_WORDS = 'On a tracker with things to act on: `filters` is one bar that narrows every block at once, by the 1 to 4 choice, checkbox, date or short text columns in `filter_by`. '
+  + '`brief` is SILO\'s own short summary of the rows its `view` picks (`open` true unless the person said otherwise): give only the title and the view, never its words; SILO writes it from the rows after the person saves the build, and every sentence links to its rows. '
+  + '`actions` is a block of up to 4 buttons, each opening one of SILO\'s listed reviews (`actions`: skill and label), for work that is not about one row; the skill `create_silo_task` makes a task that links back to the build, here and in a grid\'s `actions`. '
+  + 'When rows can be about paying somebody (invoices, bills, payment or bank-detail requests), give the grid `pay`: the choice column and its values that mean it, and `changed`, a checkbox column with a `fill` such as "the message says bank or payment details changed". The person then ticks three checks on such a row before anything is paid; never call one verified. '
+  + '`no_money` true when the person wants no payment or money actions in the build; only they can allow them again. ';
+const BRIEF_FIELDS = {
+  filter_by: { type: 'array', maxItems: FILTERS_MAX, items: COLUMN_NAME },
+  pay: { type: 'object', additionalProperties: false, required: ['column', 'is'], properties: { column: COLUMN_NAME, is: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 120 } }, changed: COLUMN_NAME } },
+};
+const FULL_TOOL = { ...VIEW_TOOL,
+  description: VIEW_TOOL.description.replace('Lead with 2 to 4 kpi blocks', BRIEF_WORDS + 'Lead with 2 to 4 kpi blocks'),
+  input_schema: { ...VIEW_TOOL.input_schema, properties: { ...VIEW_TOOL.input_schema.properties, no_money: { type: 'boolean' }, blocks: { ...VIEW_TOOL.input_schema.properties.blocks,
+    items: { ...VIEW_TOOL.input_schema.properties.blocks.items, properties: { ...VIEW_TOOL.input_schema.properties.blocks.items.properties, type: { type: 'string', enum: BLOCK_TYPES }, ...BRIEF_FIELDS } } } } } };
+/** Whether this answer may make filters, a brief, buttons and payment checks:
+ *  switched on for the workspace (entities.meta.build_briefs), or already there. */
+export const briefsOn = (meta, context) => meta?.build_briefs === 'on' || context?.spec?.money === 'off'
+  || (Array.isArray(context?.spec?.blocks) ? context.spec.blocks : []).some((b) => BRIEF_TYPES.includes(b?.type) || !!b?.pay);
+export const buildToolFor = (views, briefs = false) => (briefs ? FULL_TOOL : views ? VIEW_TOOL : BUILD_TOOL);
 
 export const BUILD_RULE = `BUILDS ON THE CANVAS. Anything the person asks to see together, keep, track, revisit or have happen on its own (a dashboard, report, tracker, list, board, checklist, plan, what-if, "every morning…") is ONE build, made with compose_silo_build. Read first (SILO's reports or rollups, one statement per figure; a connected app with call_connected_tool), then compose from what ran. A tracker is a build with an editable grid: source columns from the read, plus the person's own columns (Status, Owner, Notes) that survive every refresh, with a starting value, or an instruction SILO fills them by, where the person wants that done for them. A connected app's rows belong in a grid whose source is that read (C1) with its id as key. \`instructions\` is the build in the person's own terms, one short plain line each, in their language: purpose (what it is for), reads, shows, writes (each column SILO fills, and with what), order, runs. Write every line that applies, so that together they say exactly what this build does and nothing it does not: never a query, a tool or a field name. On a change, a line it does not touch stays as it is. Ask for a schedule only when the person said when. Never say you cannot build, save, schedule or share something, never send them to another page or builder, and never mention the buttons: the person can see them.`;
 
@@ -155,7 +175,7 @@ export function cleanBuildContext(raw) {
   });
   // A row's full text and SILO's own marks on it are not the model's to read here.
   const rows = (Array.isArray(raw.rows) ? raw.rows : []).slice(0, 30).map((r) => r && typeof r === 'object' && !Array.isArray(r)
-    ? Object.fromEntries(Object.entries(r).filter(([k]) => !['_full', '_ai', '_due', '_miss', '_look', '_pick'].includes(k))) : r);
+    ? Object.fromEntries(Object.entries(r).filter(([k]) => !['_full', '_ai', '_due', '_miss', '_look', '_pick', '_checks'].includes(k))) : r);
   const { asks: _asks, words: _words, ...design } = spec;
   const lines = (v) => Object.fromEntries(Object.entries(cleanWords(v)).map(([k, w]) => [k, w.t]));
   const instructions = lines(raw.instructions), edited = lines(raw.edited);
@@ -181,7 +201,7 @@ export function revisionOf(context) {
 }
 
 /** Where the blocks stand is the person's own, and not the model's to read or change. */
-const unplaced = (spec) => (Array.isArray(spec?.blocks) ? { ...spec, blocks: spec.blocks.map((b) => { if (!b || typeof b !== 'object') return b; const { at: _at, ...rest } = b; return rest; }) } : spec);
+const unplaced = (spec) => (Array.isArray(spec?.blocks) ? { ...spec, blocks: spec.blocks.map((b) => { if (!b || typeof b !== 'object') return b; const { at: _at, ...rest } = b; if (b.type === 'brief') { delete rest.lines; delete rest.of; } return rest; }) } : spec);
 
 export function buildContextMessage(context, kind) {
   const head = 'This is a SILO build request on the canvas: call compose_silo_build. Use SILO reads (and the connected-app read tool, when listed) only where the build needs data. Nothing is saved, sent or scheduled until the person presses Save.';
@@ -301,7 +321,7 @@ function provenReplies(raw, columns, was, appReads, key) {
  * @param views        whether a block may be made from the grid's rows (viewsOn)
  * @param leftOut      filled with { title, type, why } for each block asked for and not made
  */
-export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [], context = null, skills = new Set(), leftOut = [], views = false } = {}) {
+export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [], context = null, skills = new Set(), leftOut = [], views = false, briefs = false } = {}) {
   if (!input || typeof input !== 'object' || !Array.isArray(input.blocks)) return null;
   const title = text(input.title, 100);
   if (!title) return null;
@@ -325,18 +345,19 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
   let kpis = 0;
   let gridSeen = false;
   const had = (Array.isArray(context?.spec?.blocks) ? context.spec.blocks : []).filter((b) => b && typeof b === 'object');
-  const types = views ? BLOCK_TYPES : PLAIN_TYPES;
+  if (briefs) views = true;
+  const types = briefs ? BLOCK_TYPES : views ? VIEWED_TYPES : PLAIN_TYPES;
   const claimed = new Set();
   /** The block of the build being changed that this one is: by its id, or its name. */
   const wasOf = (raw, title) => {
     const free = had.filter((b) => b.type === raw.type && !claimed.has(b));
-    const one = raw.type === 'grid' ? free[0] : free.find((b) => b.id && b.id === raw.id) || free.find((b) => b.title === title && !input.blocks.some((x) => x?.id && x.id === b.id));
+    const one = raw.type === 'grid' || raw.type === 'filters' ? free[0] : free.find((b) => b.id && b.id === raw.id) || free.find((b) => b.title === title && !input.blocks.some((x) => x?.id && x.id === b.id));
     if (one) claimed.add(one);
     return one;
   };
   let asked = input.blocks.slice(0, 40);
   // What is made from the grid's rows needs its columns known first.
-  const ofRows = (b) => views && !!b && (b.type === 'cards' || !!b.view || (CHART.has(b.type) && !b.source));
+  const ofRows = (b) => views && !!b && (b.type === 'cards' || BRIEF_TYPES.includes(b.type) || !!b.view || (CHART.has(b.type) && !b.source));
   if (asked.some(ofRows)) asked = [...asked.filter((b) => b?.type === 'grid'), ...asked.filter((b) => b?.type !== 'grid')];
   for (const raw of asked) {
     if (!raw || typeof raw !== 'object') continue;
@@ -357,6 +378,18 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
       const made = cleanView({ view: raw.view || old?.view || (raw.type === 'cards' ? { open: true } : null), show: raw.show || old?.show }, grid.columns, raw.type);
       if (made.why) { skip(made.why); continue; }
       blocks.push({ type: raw.type, title: bt, ...kept, view: made.view, ...(made.show ? { show: made.show } : {}) });
+    } else if (raw.type === 'filters' || raw.type === 'brief') {
+      const grid = blocks.find((b) => b.type === 'grid');
+      if (!grid) { skip('it is made from the rows of a grid, and this build has none'); continue; }
+      const made = raw.type === 'filters' ? cleanFilters({ columns: raw.filter_by || old?.columns }, grid.columns) : cleanBrief({ view: raw.view || old?.view || { open: true } }, grid.columns);
+      if (made.why) { skip(made.why); continue; }
+      // What was written stays while it is about the same rows.
+      const words = raw.type === 'brief' && old?.of && old.lines && JSON.stringify(old.view) === JSON.stringify(made.view) ? { lines: old.lines, of: old.of } : {};
+      blocks.push({ type: raw.type, title: bt || (raw.type === 'brief' ? 'Brief' : 'Filters'), ...kept, ...made, ...words });
+    } else if (raw.type === 'actions') {
+      const items = cleanActions(raw.actions || old?.items, skills);
+      if (!items.length) { skip('it needs 1 to ' + ACTIONS_MAX + ' listed review skills in `actions`'); continue; }
+      blocks.push({ type: 'actions', title: bt || 'Actions', ...kept, items });
     } else if (CHART.has(raw.type)) {
       const s = ran.get(String(raw.source || ''));
       if (!s || s.kind !== 'sql') { skip('its source must be a SILO statement that ran clean in this answer'); continue; }
@@ -392,6 +425,11 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
       if (why) leftOut.push({ title: `the full text of ${b.title}`, type: 'grid', why });
       const look = provenReplies(raw, columns, wasGrid, appReads, b.key);
       if (look.replies) b.replies = look.replies;
+      if (briefs && (raw.pay || wasGrid?.pay)) {
+        // Left out of a change, it stands; a renamed column is followed.
+        const pay = cleanPay(raw.pay || wasGrid.pay, columns);
+        if (pay) b.pay = pay; else leftOut.push({ title: `the payment checks of ${b.title}`, type: 'grid', why: 'pay needs a column the grid has and the values in it that mean a payment' });
+      }
       if (look.why) leftOut.push({ title: `the replies of ${b.title}`, type: 'grid', why: look.why });
       if (!s && columns.some((c) => c.fill)) { columns.forEach((c) => { delete c.fill; }); leftOut.push({ title: `the filled columns of ${b.title}`, type: 'grid', why: 'fill needs a grid with a source' }); }
       const actions = (Array.isArray(raw.actions) ? raw.actions : []).flatMap((a) => {
@@ -436,7 +474,7 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
     }
   }
   if (!blocks.length) return null;
-  const order = { kpi: 0, line: 1, bars: 1, what_if: 1, cards: 1.5, grid: 2, table: 2, checklist: 3, notes: 4 };
+  const order = { kpi: 0, filters: 0.5, brief: 0.6, actions: 1.2, line: 1, bars: 1, what_if: 1, cards: 1.5, grid: 2, table: 2, checklist: 3, notes: 4 };
   blocks.sort((a, b) => order[a.type] - order[b.type]);
   if (views || had.some((b) => b.id)) {
     // A new block never takes the id of one that left: it is not that one renamed.
@@ -454,7 +492,7 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
   const kind = ARTIFACT_KINDS.includes(input.kind) ? input.kind : (context?.spec?.kind && ARTIFACT_KINDS.includes(context.spec.kind) ? context.spec.kind : null);
   const said = cleanWords(input.instructions), edited = context?.edited || null;
   const undone = (Array.isArray(input.undone) ? input.undone : []).filter((u) => edited && Object.hasOwn(edited, u?.line));
-  const spec = { ...(kind ? { kind } : {}), ...(Object.keys(said).length ? { words: said } : {}), sources, blocks, ...(next.length ? { next } : {}) };
+  const spec = { ...(kind ? { kind } : {}), ...(Object.keys(said).length ? { words: said } : {}), sources, blocks, ...((briefs && input.no_money === true) || context?.spec?.money === 'off' ? { money: 'off' } : {}), ...(next.length ? { next } : {}) };
   return { title, spec, ...(rows ? { rows } : {}), ...(read ? { rows_read: true } : {}), ...(removed?.length ? { removed_rows: removed } : {}), ...(blanks?.length ? { fill_blank: blanks } : {}), ...(edited ? { edited } : {}), ...(undone.length ? { undone: undone.map((u) => ({ line: u.line, why: text(u.why, 200) })) } : {}), ...(scheduleOff ? { schedule: null } : scheduleOk ? { schedule: scheduleOk } : {}) };
 }
 

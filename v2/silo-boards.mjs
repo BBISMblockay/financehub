@@ -11,7 +11,7 @@
  * itself draws no chart library.
  */
 
-import * as V from './silo-build-views.mjs?v=2';
+import * as V from './silo-build-views.mjs?v=3';
 
 const PAGE = new URL('../v3/dashboard.html', import.meta.url);
 // The canvas already has these, signed in and mounted.

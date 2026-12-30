@@ -9,7 +9,7 @@
  *
  * Only this company's own switch turns it on: entities.meta.invoice_workflow = 'on'.
  */
-import { numbersIn } from './record-links.mjs?v=2';
+import { numbersIn } from './record-links.mjs?v=4';
 
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const text = (v) => (v === null || v === undefined || typeof v === 'object' ? '' : String(v));
