@@ -38,14 +38,20 @@ const MUTATIONS = {
   moneyopens: ['/silo-builds.mjs', "if (refuses(a.skill)) {", 'if (false) {'],
   // A catalog that could not be read lets everything through.
   blindok: ['/silo-builds.mjs', 'if (!catalog) { void learn(); return true; }', 'if (!catalog) { void learn(); return false; }'],
+  // A brief whose rows are all done still reads as true.
+  donebrief: ['/silo-builds.mjs', "(state === 'none' ? [] : b.lines || [])", '(b.lines || [])'],
+  // The filters leave the brief alone.
+  briefwhole: ['/silo-builds.mjs', '(seen || build).rows.map', 'build.rows.map'],
+  // Arranging over a brief being written throws it away.
+  arrangewrites: ['/silo-builds.mjs', 'if (st.reading || st.saving || st.writing) {', 'if (st.reading || st.saving) {'],
   // A task from a build has no way back.
   taskalone: ['/silo-builds.mjs', "'/v2/today.html?canvas=beacon&build=' + st.build.id", "'/v2/today.html'"],
   // Everybody sees it.
   taskopen: ['/silo-builds.mjs', 'created_by: o.userId, is_private: true })', 'created_by: o.userId })'],
   // The checks are not asked for.
-  nochecks: ['/silo-builds.mjs', 'const pay = B.checksOf(row, grid.pay);', 'const pay = null;'],
+  nochecks: ['/silo-builds.mjs', 'const pay = B.checksOf(row, grid.pay, grid.columns);', 'const pay = null;'],
   // A tick is not kept by another tab's save.
-  lostticks: ['/silo-builds.mjs', 'if (m._checks) row._checks = m._checks; else delete row._checks;', ''],
+  lostticks: ['/silo-builds.mjs', 'if (hereT[k]) ticks[k] = hereT[k]; else delete ticks[k];', ''],
 };
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
 const transform = (rel, source) => {
@@ -177,6 +183,15 @@ const brief = (page) => page.evaluate(() => window.__FIXTURE_TABLES__.silo_build
     await ar.click('[data-brief-write]'); await until(ar, () => document.querySelectorAll('.sb-brief-line').length === 2); await ar.selectOption('[data-filter="Kind"]', '=Bill'); R.eq(await cards(ar), 'm2');
     await ar.waitForTimeout(500); await shot(ar, 'brief-8-arranged');
     R.eq(await ar.$$eval('[data-build-brief], [data-build-filters], [data-build-actions]', (l) => l.filter((x) => x.scrollWidth > x.clientWidth + 1).length), 0, 'nothing is cut off at the side'); R.eq(ar.errors, []); await ar.close();
+
+    // Written, then narrowed, then every row finished.
+    const w = await open(TABLES(BUILD(), { build_briefs: 'on', build_arrange: 'on' }), { delay: 1200, body: { ok: true, lines: [{ t: 'The lease waits.', rows: ['m1'] }, { t: 'A bill is late.', rows: ['m2'] }], stopped: null } });
+    await w.evaluate(() => { const f = window.fetch; window.fetch = async (...a) => { const r = await f(...a); if (String(a[1] && a[1].body || '').includes('"mode":"brief"')) await new Promise((k) => setTimeout(k, 900)); return r; }; });
+    await w.click('[data-brief-write]'); await w.click('[data-build-arrange]'); await w.waitForTimeout(300); R.eq(await w.locator('[data-arrange-done]').count(), 0, 'no arranging while it is written');
+    await until(w, () => document.querySelectorAll('.sb-brief-line').length === 2); const lines = () => w.$$eval('.sb-brief-line p', (l) => l.map((x) => x.textContent));
+    await w.selectOption('[data-filter="Kind"]', '=Bill'); R.eq(await lines(), ['A bill is late.'], 'the brief is narrowed with the rest'); await w.click('[data-filter-clear]'); R.eq((await lines()).length, 2);
+    for (const k of ['m1', 'm2', 'm4', 'm5']) await w.locator(`[data-build-grid] tr[data-row="${k}"] [aria-label="Status"]`).selectOption('Done');
+    await w.waitForTimeout(400); R.eq([await lines(), /No rows/.test(await text(w, '[data-build-brief]'))], [[], true], 'finished rows leave no sentence standing'); R.eq(w.errors, []); await w.close();
 
     R.test('3 and 6. nothing to take, and off', async () => {});
     const e = await open(TABLES(), { body: { ok: true, lines: [{ t: 'Trust me.', rows: ['zz'] }], stopped: null } }); await e.click('[data-brief-write]'); await until(e, () => /Not written/.test((document.querySelector('#status') || {}).innerText || ''));

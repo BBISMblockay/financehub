@@ -12,6 +12,7 @@
 //   readasrunner  the read never drops to the owner: it runs as the runner
 //   nolive        a removed member's build still reads as them
 //   sharedrows    a shared build's row (its owner-read rows) is readable by the workspace
+//   sharedbrief   a shared build shows what its owner's brief says
 //   sharedanyco   the shared list reaches past the active workspace
 //   overwrite     a run stores its rows over an edit saved meanwhile
 //   doubleclaim   a claimed build stays due, so two runs take one slot
@@ -24,10 +25,11 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const MIGRATION = new URL('../../supabase/migrations/20261222030000_silo_builds.sql', import.meta.url);
+const NO_BRIEF = new URL('../../supabase/migrations/20261230050000_shared_build_without_brief.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_builds.sql', import.meta.url);
 
 const MUT = process.env.SILO_BUILDS_MUTATION || '';
-const MUTS = ['sharedrows', 'sharedanyco', 'forgedclaim', 'anysql', 'readasrunner', 'nolive', 'overwrite', 'doubleclaim', 'noversion', 'typingalways', 'typingrows', 'typingdesign', 'typingbase', 'typingforever', 'typingpurge'];
+const MUTS = ['sharedrows', 'sharedbrief', 'sharedanyco', 'forgedclaim', 'anysql', 'readasrunner', 'nolive', 'overwrite', 'doubleclaim', 'noversion', 'typingalways', 'typingrows', 'typingdesign', 'typingbase', 'typingforever', 'typingpurge'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 function mutate(sql) {
   const swap = (from, to) => {
@@ -42,6 +44,7 @@ function mutate(sql) {
     swap("               and public.silo_build_owner_live(b.id))\n", ")\n");
   }
   if (MUT === 'sharedrows') swap("         and created_by = (select auth.uid()));\ndrop policy if exists silo_builds_insert_own", "         and (created_by = (select auth.uid()) or shared));\ndrop policy if exists silo_builds_insert_own");
+  if (MUT === 'sharedbrief') swap(" - 'lines' - 'of'", '');
   if (MUT === 'sharedanyco') swap("     and b.company_entity_id = public.active_company_id()\n", "\n");
   if (MUT === 'overwrite') swap("     where id = p_build and version = p_version;", "     where id = p_build;");
   if (MUT === 'doubleclaim') swap("       set next_run_at = public.silo_routine_next_run_at(public.silo_build_cadence(b.schedule),\n             public.silo_company_timezone(b.company_entity_id), now()),\n           last_run_at = now()", "       set last_run_at = now()");
@@ -132,7 +135,7 @@ revoke all on function public.chat_run_readonly_query(text, integer) from public
 grant execute on function public.chat_run_readonly_query(text, integer) to authenticated;
 `);
 
-const raw = mutate(await readFile(MIGRATION, 'utf8'));
+const raw = mutate(await readFile(MIGRATION, 'utf8') + '\n' + await readFile(NO_BRIEF, 'utf8'));
 const apply = async () => { await asOwner(); for (const s of splitSqlStatements(raw)) if (s.text.trim()) await db.exec(s.text); };
 await apply();
 await apply();
@@ -175,6 +178,14 @@ test('B  a build is its owner\'s; shared reads but never writes; versions kept a
   assert.equal(seen.length, 1, 'shared: the workspace reads its design');
   assert.equal(seen[0].title, 'Sales board');
   assert.ok(!('rows' in seen[0]), 'never the rows its owner\'s reads produced');
+  assert.equal(JSON.stringify(seen[0].spec), JSON.stringify((await (async () => { await asOwner(); const r = await one('select spec from public.silo_builds where id = $1', [b1.id]); await as(U2); return r; })()).spec), 'a design with no brief is the same');
+  // A brief says what those rows say.
+  await as(U1);
+  const told = { sources: [], blocks: [{ id: 'b1', type: 'brief', title: 'Today', view: { open: true }, lines: [{ t: 'Private words.', rows: ['k'] }], of: '1-a' }, { id: 'b2', type: 'notes', text: 'Kept' }] };
+  const bb = await one('insert into public.silo_builds (company_entity_id, created_by, title, spec, shared) values ($1, $2, $3, $4, true) returning id', [A, U1, 'With a brief', JSON.stringify(told)]);
+  await as(U2);
+  assert.deepEqual((await one('select spec from public.silo_builds_shared($1)', [bb.id])).spec.blocks, [{ id: 'b1', type: 'brief', title: 'Today', view: { open: true } }, { id: 'b2', type: 'notes', text: 'Kept' }], 'the brief goes without its sentences');
+  await as(U1); await db.query('delete from public.silo_builds where id = $1', [bb.id]); await as(U2);
   assert.equal((await all('select * from public.silo_builds_shared()')).length, 1, 'listed for the workspace');
   await db.query("update public.silo_builds set title = 'mine now' where id = $1", [b1.id]);
   await asOwner();

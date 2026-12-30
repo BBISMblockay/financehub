@@ -80,7 +80,7 @@ export function cleanBrief(raw, columns) {
   const v = cleanView({ view: raw?.view && typeof raw.view === 'object' ? raw.view : {} }, columns, 'cards');
   if (!v.view) return v;
   const lines = briefLines(raw?.lines, null), of = text(raw?.of, 40);
-  return { view: v.view, ...(lines.length && of ? { lines, of } : {}) };
+  return { view: v.view, ...(of ? { ...(lines.length ? { lines } : {}), of } : {}) };
 }
 /** Lines that stand on rows. With `keys`, a row it was not given is no ground,
  *  and a line left with none is not kept. */
@@ -109,7 +109,8 @@ export function briefMark(rows, columns) {
 export function briefState(block, rows, columns, o) {
   const mine = briefRows(block, rows, columns, o);
   if (!mine.length) return 'none';
-  if (!block.of || !(block.lines || []).length) return 'due';
+  // Written from these rows and nothing came of it: not asked, and paid for, again.
+  if (!block.of) return 'due';
   return block.of === briefMark(mine, columns) ? 'now' : 'old';
 }
 
@@ -144,23 +145,38 @@ export function cleanPay(raw, columns) {
   return { column: c.name, is, ...(changed && changed.type === 'checkbox' ? { changed: changed.name } : {}) };
 }
 const ticked = (v) => v === true || said(v ?? '') === 'true';
+/** The details a tick is about: what the row was read as, its money, whether
+ *  its bank details changed. A note or a status is not one. */
+const detailsOf = (row, pay, columns) => briefMark([{ ...row, _key: '' }], (columns || []).filter((c) => c.field || c.type === 'money' || c.name === pay.changed || c.name === pay.column));
+const isTick = (t) => !!(t && typeof t === 'object' && t.by && t.at);
 /** null where a row is not about a payment; else what is ticked. `verified`
  *  only with all three, each ticked by somebody, on the details as they are. */
-export function checksOf(row, pay) {
+export function checksOf(row, pay, columns) {
   if (!pay) return null;
   const changed = !!pay.changed && ticked(row[pay.changed]);
   if (!changed && (blank(row[pay.column]) || !pay.is.some((x) => said(x) === said(row[pay.column])))) return null;
   const held = row._checks && typeof row._checks === 'object' && !Array.isArray(row._checks) ? row._checks : {};
-  const done = Object.fromEntries(CHECKS.map(([k]) => { const t = held[k]; return [k, !!(t && typeof t === 'object' && t.by && t.at && !!t.changed === changed)]; }));
+  const of = detailsOf(row, pay, columns), done = Object.fromEntries(CHECKS.map(([k]) => [k, isTick(held[k]) && held[k].of === of]));
   return { changed, done, verified: CHECKS.every(([k]) => done[k]) };
 }
 /** The row with one check ticked or not. It writes that, and nothing else. */
-export function ticking(row, pay, key, on, by, at) {
-  const now = checksOf(row, pay);
+export function ticking(row, pay, key, on, by, at, columns) {
+  const now = checksOf(row, pay, columns);
   if (!now || !CHECKS.some(([k]) => k === key)) return row;
   const held = Object.fromEntries(CHECKS.flatMap(([k]) => (now.done[k] ? [[k, row._checks[k]]] : [])));
   delete held[key];
-  if (on && by && at) held[key] = { by: String(by), at: String(at), ...(now.changed ? { changed: true } : {}) };
+  if (on && by && at) held[key] = { by: String(by), at: String(at), of: detailsOf(row, pay, columns) };
   const out = { ...row }; delete out._checks;
   return Object.keys(held).length ? { ...out, _checks: held } : out;
+}
+/** The rows without the ticks whose details have changed since. Run wherever
+ *  rows change, so details that change back find nothing ticked. */
+export function heldChecks(rows, grid) {
+  return (rows || []).map((r) => {
+    if (!r._checks) return r;
+    const kept = grid?.pay ? Object.entries(r._checks).filter(([k, t]) => CHECKS.some(([n]) => n === k) && isTick(t) && t.of === detailsOf(r, grid.pay, grid.columns)) : [];
+    if (kept.length === Object.keys(r._checks).length) return r;
+    const { _checks, ...row } = r;
+    return kept.length ? { ...row, _checks: Object.fromEntries(kept) } : row;
+  });
 }

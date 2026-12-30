@@ -26,7 +26,7 @@
 // 2026-12-29, a date is only one the row names).
 import { mergeRows, rowsFromSource, appResultRows, requireRowArray, needsFill, applyFill, sortedIndexes } from '../_shared/silo-build-core.mjs';
 import { fillRows, fillWords, writeBrief } from '../_shared/silo-build-fill.mjs';
-import { briefRows, briefMark, briefState, settled } from '../_shared/silo-build-brief.mjs';
+import { briefRows, briefMark, briefState, heldChecks, settled } from '../_shared/silo-build-brief.mjs';
 import { lookForReplies, applyReplies, repliesWords, readState } from '../_shared/silo-reply-match.mjs';
 import { readVisibleConnection, Refusal } from '../silo-action-run/handler.mjs';
 
@@ -119,9 +119,9 @@ async function briefsFor({ db, build, version, grid, rows, fetchImpl, ai, deadli
   const wrote = new Map();
   for (const b of owed) {
     const mine = briefRows(b, sortedIndexes(rows, grid.columns, grid.sort, over.over).map((i) => rows[i]), grid.columns, over);
-    const { lines } = await writeBrief({ rows: mine, columns: grid.columns, title: b.title, purpose: spec.words?.purpose?.t, deadline, clock,
+    const { lines, stopped } = await writeBrief({ rows: mine, columns: grid.columns, title: b.title, purpose: spec.words?.purpose?.t, deadline, clock,
       ai: { ...ai, db, fetchImpl, companyId: build.company_entity_id, userId: build.created_by, sourceRef: build.id } });
-    if (lines.length) wrote.set(b.id, { lines, of: briefMark(mine, grid.columns) });
+    if (lines.length || stopped === 'empty') wrote.set(b.id, { lines, of: briefMark(mine, grid.columns) });
   }
   // Only over the very version just stored: an edit made meanwhile stands.
   if (wrote.size) check(await db.from('silo_builds').update({ spec: { ...spec, blocks: spec.blocks.map((b) => (wrote.has(b?.id) ? { ...b, ...wrote.get(b.id) } : b)) } }).eq('id', build.id).eq('version', version));
@@ -175,6 +175,7 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
       merged.rows = laid.rows;
       answers = repliesWords({ ...looked, fresh: laid.fresh }, grid.replies.connection);
     }
+    merged.rows = heldChecks(merged.rows, grid);
     const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, answers, words].filter(Boolean).join(' ');
     const outcome = looked?.unread ? 'partial' : 'ok';
     const stored = check(await store(merged.rows, outcome, note, merged.added, current.version));

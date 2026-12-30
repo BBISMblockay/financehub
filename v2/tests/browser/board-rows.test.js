@@ -136,6 +136,7 @@ const MUTATIONS = {
   fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
   // "No money actions" stops at the build's own buttons.
   moneyrows: [W, "const may = (a) => !a || !(o.refuses && o.refuses(a));", 'const may = () => true;'],
+  moneydates: [W, "if (!may(o.types()[type].date_action)) {", 'if (false) {'],
   // A build's rows are words only.
   buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look,', 'setStatus: say, onPoint: o.onPoint, look: o.look,'],
   // The rows of a list SILO made are words only.
@@ -625,7 +626,9 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await until(poor, () => document.querySelectorAll('[data-build-figures] .tc-row-open').length === 2);
     await poor.click('[data-build-figures] .tc-row-open'); await poor.waitForSelector('[data-build-figures] .tc-row-acts button'); await poor.waitForTimeout(400);
     R.eq(await poor.$$eval('[data-build-figures] .tc-row-acts button, [data-build-figures] .tc-row-rest button', (l) => l.map((x) => x.textContent).filter((t) => t !== 'More')), ['Create a task…'], 'no money actions on its records');
-    await shot(poor, 'row-nomoney'); await poor.close();
+    await shot(poor, 'row-nomoney');
+    await poor.fill('.tc-cmd input[name="q"]', 'push INV-1 to Feb 3'); await poor.press('.tc-cmd input[name="q"]', 'Enter'); await until(poor, () => /no money actions/.test((document.querySelector('#status') || {}).innerText || ''));
+    R.eq(await poor.locator('.tc-tried, [data-what-if]').count(), 0, 'nor is a date tried on one'); await poor.close();
 
     R.test('16. so do the rows of a list SILO made, with no tiles beside it', async () => {});
     const G = TABLES();

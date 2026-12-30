@@ -4151,7 +4151,7 @@
       ask: function (t) { submitCanvasQuestion(t); },
       rowWork: function (node, board) { state.work = rowWork(node, board, function (a) { return state.buildCtl ? state.buildCtl.refuses(a) : (buildOf(state).spec || {}).money === 'off'; }); return pickable(function () { return placeOf(state); }, state.work.table).table; },
       // A record left open may hold what is no longer allowed here.
-      onMoney: function () { if (state.work) state.work.close(false); },
+      onMoney: function () { if (state.work) state.work.shut(); },
       onPoint: pick.point, onGrid: pick.grid,
       noticeLine: function (b) { return S.items && S.items.noticeLine(b); }, freshRows: function (id) { return S.items && S.items.freshRows(id); },
       // A change SILO made to a saved build is not saved until the person saves it.

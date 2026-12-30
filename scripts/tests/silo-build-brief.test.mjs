@@ -29,9 +29,11 @@ const MUTS = {
   // Two of three read as verified.
   nearly: ['verified: CHECKS.every(', 'verified: CHECKS.some('],
   // A tick with nobody behind it counts.
-  nobody: ['t.by && t.at && ', ''],
+  nobody: ['t.by && t.at)', 'true)'],
   // Ticks from before the bank details changed still count.
-  staleticks: ['&& !!t.changed === changed', ''],
+  staleticks: ['isTick(held[k]) && held[k].of === of', 'isTick(held[k])'],
+  // Details that changed and changed back are still checked.
+  tickback: [' && t.of === detailsOf(r, grid.pay, grid.columns)', ''],
   // Changed bank details show nothing where the row is of another kind.
   hidden: ['if (!changed && (blank(', 'if ((blank('],
   // Ticking changes more of the row than the tick.
@@ -114,17 +116,51 @@ test('before it is paid: three ticks, each somebody\'s, and nothing else moves',
   assert.deepEqual(pay, { column: 'Kind', is: ['Bill'], changed: 'Bank changed' });
   assert.equal(B.cleanPay({ column: 'Gone', is: ['x'] }, COLS), null); assert.equal(B.cleanPay({ column: 'Kind' }, COLS), null);
   assert.deepEqual(B.cleanPay({ column: 'Kind', is: ['Bill'], changed: 'Item' }, COLS), { column: 'Kind', is: ['Bill'] });
-  const [a, b, , d] = ROWS, look = (r) => B.checksOf(r, pay);
+  const [a, b, , d] = ROWS, look = (r) => B.checksOf(r, pay, COLS);
   assert.equal(look(a), null); assert.equal(B.checksOf(b, null), null);
   assert.deepEqual(look(b), { changed: false, done: { bill: false, sender: false, number: false }, verified: false });
   assert.equal(look(d).changed, true, 'changed bank details always show them');
-  let r = b; for (const k of ['bill', 'sender']) r = B.ticking(r, pay, k, true, 'u1', '2026-12-30T10:00:00Z');
+  let r = b; for (const k of ['bill', 'sender']) r = B.ticking(r, pay, k, true, 'u1', '2026-12-30T10:00:00Z', COLS);
   assert.equal(look(r).verified, false);
-  r = B.ticking(r, pay, 'number', true, 'u1', '2026-12-30T10:00:00Z');
+  r = B.ticking(r, pay, 'number', true, 'u1', '2026-12-30T10:00:00Z', COLS);
   assert.equal(look(r).verified, true);
   const { _checks, ...rest } = r; assert.deepEqual(rest, b, 'nothing on the row moved but the ticks'); assert.deepEqual(Object.keys(_checks), ['bill', 'sender', 'number']);
   assert.equal(look({ ...r, 'Bank changed': true }).verified, false, 'the details changed since, so nothing is confirmed');
-  assert.deepEqual(B.ticking(B.ticking(b, pay, 'bill', true, 'u1', 'x'), pay, 'bill', false), b);
+  assert.deepEqual(B.ticking(B.ticking(b, pay, 'bill', true, 'u1', 'x', COLS), pay, 'bill', false, '', '', COLS), b);
   assert.deepEqual(look({ ...b, _checks: { bill: true, sender: {}, number: { by: 'u1' } } }).done, { bill: false, sender: false, number: false }, 'a tick nobody made is none');
+  const own = B.ticking(b, pay, 'bill', true, 'u1', 'x', COLS); assert.equal(look({ ...b, _checks: { bill: { ...own._checks.bill, by: '' } } }).done.bill, false);
   assert.equal(B.ticking(b, pay, 'paid', true, 'u1', 'x'), b); assert.equal(B.ticking(a, pay, 'bill', true, 'u1', 'x'), a);
+});
+
+test('a check is about the details it was made on, and one that changed back is not', () => {
+  const cols = COLS.map((c) => (['Item', 'From'].includes(c.name) ? { ...c, field: c.name.toLowerCase() } : c)), pay = { column: 'Kind', is: ['Bill'], changed: 'Bank changed' }, g = { pay, columns: cols };
+  let r = ROWS[1]; for (const [k] of B.CHECKS) r = B.ticking(r, pay, k, true, 'u1', 'now', cols);
+  const ok = (x) => !!(B.checksOf(x, pay, cols) || {}).verified;
+  assert.equal(ok(r), true); assert.equal(ok({ ...r, Status: 'Done', Due: '2027-01-01' }), true, 'a status or a date typed is not a detail');
+  for (const over of [{ Amount: 99000 }, { From: 'Other Vendor' }, { 'Bank changed': true }]) {
+    assert.equal(ok({ ...r, ...over }), false);
+    const [left] = B.heldChecks([{ ...r, ...over }], g); assert.ok(!('_checks' in left));
+    assert.equal(ok({ ...left, Amount: r.Amount, From: r.From, 'Bank changed': false }), false, 'changed back, nobody has checked it again');
+  }
+  assert.equal(B.heldChecks([r], g)[0], r, 'and nothing else is touched'); assert.ok(!('_checks' in B.heldChecks([r], { columns: cols })[0]));
+});
+
+test('two tabs: "no money actions" and each check go by who changed it', async () => {
+  const { laidOver } = await import('../../v2/silo-builds.mjs');
+  const real = await import('../../v2/silo-build-brief.mjs'), pay = { column: 'Kind', is: ['Bill'], changed: 'Bank changed' };
+  const tick = (row, ks) => ks.reduce((x, k) => real.ticking(x, pay, k, true, 'u1', 'now', COLS), row);
+  const S = (o = {}) => ({ title: 't', rows: [o.row || ROWS[1]], spec: { kind: 'tracker', sources: [], ...(o.money ? { money: o.money } : {}), blocks: [{ type: 'grid', id: 'b1', title: 'G', columns: COLS, pay }, ...(o.note ? [{ type: 'notes', id: 'b2', title: 'N', text: o.note }] : [])] } });
+  const money = (a, m, n) => laidOver(S({ money: a }), S({ money: m }), S({ money: n, note: 'theirs' })).spec.money;
+  assert.deepEqual([money(null, 'off', null), money(null, null, 'off'), money('off', null, 'off'), money('off', 'off', 'off'), money(null, null, null)], ['off', 'off', undefined, 'off', undefined]);
+  const all = tick(ROWS[1], ['bill', 'sender', 'number']), less = (k) => real.ticking(all, pay, k, false, '', '', COLS);
+  const out = laidOver(S({ row: all }), S({ row: less('sender') }), S({ row: less('number') })).rows[0];
+  assert.deepEqual(Object.keys(out._checks), ['bill'], 'what was taken back in either stays back');
+  const other = laidOver(S(), S({ row: all }), S({ row: { ...ROWS[1], Amount: 99000 } })).rows[0];
+  assert.deepEqual([other.Amount, other._checks], [99000, undefined], 'checked here, another amount there');
+});
+
+test('a brief nothing came of is not asked for again until its rows change', () => {
+  const rows = ROWS.slice(0, 2), mark = B.briefMark(B.briefRows({ view: { open: true } }, rows, COLS, O), COLS), b = B.cleanBrief({ view: { open: true }, lines: [], of: mark }, COLS);
+  assert.deepEqual([b.of, 'lines' in b, B.briefState(b, rows, COLS, O)], [mark, false, 'now']);
+  assert.equal(B.briefState(b, [{ ...rows[0], Item: 'x' }], COLS, O), 'old');
 });

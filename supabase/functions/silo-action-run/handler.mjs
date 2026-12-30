@@ -2313,6 +2313,8 @@ async function briefBuildRows({ body, caller, admin, env, fetchImpl, userId }) {
   const rows = (Array.isArray(body.rows) ? body.rows : []).slice(0, 60)
     .filter((r) => r && typeof r === 'object' && !Array.isArray(r) && r._key != null && JSON.stringify(r).length <= 40000).map((r) => ({ ...r, _key: String(r._key).slice(0, 200) }));
   return await writeBrief({ rows, columns, title: body.title, purpose: body.purpose, deadline: Date.now() + FILL_MS,
+    // The person's own day, where it is one: UTC's is tomorrow in the evening.
+    today: /^\d{4}-\d\d-\d\d$/.test(body.today || '') && Math.abs(Date.parse(body.today) - Date.now()) < 2 * 86400000 ? body.today : null,
     ai: { db: admin, fetchImpl, apiKey: env('ANTHROPIC_API_KEY'), model: env('BUILD_FILL_MODEL'), companyId: company, userId, sourceRef: id, newId: () => crypto.randomUUID() } });
 }
 

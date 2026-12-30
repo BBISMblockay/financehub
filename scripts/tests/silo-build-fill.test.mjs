@@ -354,7 +354,7 @@ test('a brief stands on the rows it was given, is on the ledger, and quotes no m
   assert.deepEqual((await F.writeBrief({ rows: [], columns: COLS, deadline: Date.now() + 60000, ai: w.ai })), { lines: [], stopped: null });
 });
 
-function briefWorld({ block = {}, on = true, saved = 0, rowsRead = [{ id: 'n1', subject: 'New 1' }] } = {}) {
+function briefWorld({ block = {}, lines = null, on = true, saved = 0, rowsRead = [{ id: 'n1', subject: 'New 1' }] } = {}) {
   const spec = { ...SPEC, blocks: [{ type: 'brief', id: 'b9', title: 'Today', view: { open: true }, ...block }, { ...SPEC.blocks[0], detail: undefined, columns: COLS.map(({ fill: _f, ...c }) => c) }] };
   const w = world(), asked = [], stores = [], updates = [], switches = [];
   // The database: a stored run, and any edit, moves the version on.
@@ -367,7 +367,7 @@ function briefWorld({ block = {}, on = true, saved = 0, rowsRead = [{ id: 'n1', 
     return w.ai.db.rpc(name, args); },
     from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { ...at }, error: null }) }) }),
       update: (patch) => { const f = {}; const q = { eq: (c, v) => { f[c] = v; return q; }, then: (ok) => { at.version += saved; const hit = f.version === undefined || f.version === at.version; if (hit) updates.push(patch); return Promise.resolve({ data: null, error: null }).then(ok); } }; return q; } }) };
-  return { asked, stores, updates, switches, rpc: w.rpc, spec, run: () => H.runBuild({ db, build: { ...build, spec }, read: async () => ({ ok: true, structured: { threads: rowsRead } }), fetchImpl: briefModel(asked), ai: { apiKey: 'k', newId: () => 'req' }, deadline: Date.now() + 90000 }) };
+  return { asked, stores, updates, switches, rpc: w.rpc, spec, run: () => H.runBuild({ db, build: { ...build, spec }, read: async () => ({ ok: true, structured: { threads: rowsRead } }), fetchImpl: briefModel(asked, lines), ai: { apiKey: 'k', newId: () => 'req' }, deadline: Date.now() + 90000 }) };
 }
 test('a scheduled run writes the brief after its rows are in, once, and only while its rows change', async () => {
   const w = briefWorld(); assert.equal(await w.run(), 'ok');
@@ -382,4 +382,9 @@ test('a scheduled run writes the brief after its rows are in, once, and only whi
 test('a brief never goes over an edit made while it was written, nor where briefs are off', async () => {
   const w = briefWorld({ saved: 1 }); assert.equal(await w.run(), 'ok'); assert.deepEqual([w.asked.length, w.updates.length], [1, 0]);
   const off = briefWorld({ on: false }); assert.equal(await off.run(), 'ok'); assert.deepEqual([off.stores.length, off.asked.length, off.updates.length], [1, 0, 0]);
+});
+test('a brief that stood on nothing is marked as tried, so the same rows are not paid for daily', async () => {
+  const w = briefWorld({ lines: [{ says: 'All paid.', rows: [99] }] }); assert.equal(await w.run(), 'ok');
+  const b = w.updates[0].spec.blocks[0]; assert.deepEqual([b.lines, typeof b.of], [[], 'string']);
+  const again = briefWorld({ block: { of: b.of } }); await again.run(); assert.equal(again.asked.length, 0);
 });

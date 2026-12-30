@@ -406,6 +406,7 @@ on:
       - 'supabase/verify_v2_schema.d/silo_findings.sql'
       - 'scripts/tests/silo-builds-database.test.mjs'
       - 'supabase/migrations/20261222030000_silo_builds.sql'
+      - 'supabase/migrations/20261230050000_shared_build_without_brief.sql'
       - 'supabase/verify_v2_schema.d/silo_builds.sql'
       - 'supabase/migrations/20261229020000_builds_typing_keeps_versions_useful.sql'
       - 'supabase/verify_v2_schema.d/silo_builds_typing_versions.sql'

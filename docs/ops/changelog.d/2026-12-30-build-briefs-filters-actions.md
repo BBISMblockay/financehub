@@ -8,4 +8,6 @@ A tracker can carry three more blocks, made by asking SILO or from Arrange:
 
 A build can be set to **No money actions**: it hides and refuses anything the catalog marks as money, anything about a bill, invoice or payment, calls to an outside app, and anything the catalog does not know. SILO can turn it on; only a person allows money actions again. Rows about paying somebody show three checks to tick. Ticking them pays and approves nothing.
 
-Off until `entities.meta.build_briefs` is `'on'`. No migration.
+A tick counts only for the details it was made on: a changed amount, source cell or bank-details flag clears it.
+
+Off until `entities.meta.build_briefs` is `'on'`. Migration `20261230050000`: a shared build's brief reaches the workspace without its sentences, which come from the owner's private rows.

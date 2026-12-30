@@ -629,11 +629,14 @@ export function createWork(o) {
     return out;
   }
   function stage(type, key, name, from, to) {
+    if (!may(o.types()[type].date_action)) { o.say('This build has no money actions.', 'neg', 6000); retry(); return; }
     const k = type + '|' + key, first = tried.get(k);
     const start = first ? first.from : (from || null);
     if (to === start) tried.delete(k); else tried.set(k, { type, key, name, from: start, to });
     retry();
   }
+  /** A date tried before the build was set to "no money actions". */
+  const shutTried = () => { for (const [k, t] of [...tried]) if (!may(o.types()[t.type].date_action)) tried.delete(k); };
   function retry() {
     drawnFor = new WeakMap(); follows.clear();
     o.board().whatIf(tried.size ? overlay : null);
@@ -667,6 +670,7 @@ export function createWork(o) {
   // Each record is read again first. Where it still says what this board said,
   // the press saves what the bar shows; where it moved, that is shown first.
   async function saveTried() {
+    shutTried(); if (!tried.size) { retry(); return; }
     const card = reviewCard(document, { kind: 'What if', title: tried.size === 1 ? 'Save this date' : 'Save ' + tried.size + ' dates' });
     const lines = [];
     for (const t of tried.values()) lines.push({ t, D: DATES[o.types()[t.type].date_action], now: null });
@@ -1050,6 +1054,8 @@ export function createWork(o) {
 
   return {
     table, close, command, openIn, team,
+    /** What is no longer allowed here is put away: a review left open, a date being tried. */
+    shut() { close(false); if (tried.size) { shutTried(); retry(); } },
     /** A step or email on the open record moved on its own card. */
     repaint() {
       const was = open && open.stepsNode;
