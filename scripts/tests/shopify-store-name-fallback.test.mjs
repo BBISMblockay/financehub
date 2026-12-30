@@ -366,10 +366,11 @@ for (const [label, run] of [['core', runInventorySnapshot], ['edge', edge.runInv
       deepEq(rows.filter((r) => r.variant_sku === 'Gift Card').length, 0, 'an item Shopify keeps no count for is not out of stock');
       deepEq(rows.filter((r) => r.product_title === 'Steelhead Tee').map((r) => [r.variant_sku, r.total_available_quantity]),
         [['SKU-1', 1]], 'a product with a SKU is untouched');
-      deepEq(rows.filter((r) => r.product_title === 'SKU-1').map((r) => r.variant_sku), ['SKU-1 (no SKU)'],
+      deepEq(rows.filter((r) => r.product_title === 'SKU-1').map((r) => r.variant_sku), [],
         'a title that is a real SKU does not borrow its name, or its sales');
+      deepEq(res.no_sku_titles_left_out, 1, 'and the run says it was left out');
       deepEq(rows.some((r) => !r.variant_sku), false, 'no row without a name');
-      deepEq(res.no_sku_stock, { included: true, products: 2, units: 16, value: 112 }, 'and the run says what they hold');
+      deepEq(res.no_sku_stock, { included: true, products: 1, units: 10, value: 106 }, 'and the run says what they hold');
     } finally { restore(); }
   });
   await test(`${label}: a store connected earlier keeps its totals, and the run says what would be added`, async () => {
@@ -384,8 +385,8 @@ for (const [label, run] of [['core', runInventorySnapshot], ['edge', edge.runInv
       try {
         const res = await run(supabase, { ...invConn, ...over }, { batchId: 'b9' });
         const rows = supabase.calls.upserts.filter((u) => u.table === 'inventory_on_hand').flatMap((u) => u.rows);
-        deepEq(res.no_sku_stock, { included, products: 2, units: 16, value: 112 }, 'measured either way');
-        deepEq(rows.length, included ? 3 : 1, `rows written when ${JSON.stringify(over)}`);
+        deepEq(res.no_sku_stock, included ? { included, products: 1, units: 10, value: 106 } : { included, products: 2, units: 16, value: 112 }, 'measured either way');
+        deepEq(rows.length, included ? 2 : 1, `rows written when ${JSON.stringify(over)}`);
       } finally { restore(); }
     }
   });
@@ -400,7 +401,6 @@ await test('a product with no SKU is in the catalog once, under its title', asyn
     deepEq(rows.map((r) => [r.sku, r.product_title, r.variant_title, r.barcode]).sort(), [
       ['Complete Snowboard', 'Complete Snowboard', 'No SKU', null],
       ['Gift Card', 'Gift Card', 'No SKU', null],
-      ['SKU-1 (no SKU)', 'SKU-1', 'No SKU', null],
       ['SKU-1', 'Steelhead Tee', null, null],
     ], 'one row each, and a real SKU keeps its own row');
     const map = supabase.calls.upserts.filter((u) => u.table === 'shopify_product_skus').flatMap((u) => u.rows);
@@ -435,8 +435,9 @@ for (const order of [['tee', 'odd'], ['odd', 'tee', 'odd']]) {
     const real = await row('X "1", (a)');
     deepEq([real.product_title, real.barcode, real.product_type, real.shopify_handle, real.variant_title], ['Tee', 'REAL', 'Tops', 'tee', null], 'the real SKU is intact');
     deepEq((await row('PLAIN')).product_type, 'Hats', 'and so is a plain one');
-    deepEq((await row('X "1", (a) (no SKU)')).product_type, 'odd', 'the other product is there under its own name');
-    deepEq((await row('PLAIN (no SKU)')).product_type, 'odd', 'both of them');
+    deepEq(supabase.calls.upserts.filter((u) => u.table === 'products_master').flatMap((u) => u.rows)
+      .filter((r) => r.shop_domain === 'b.myshopify.com').length, order[0] === 'odd' ? 2 : 0,
+    'once the SKU is known, the other store writes nothing over it');
   });
 }
 

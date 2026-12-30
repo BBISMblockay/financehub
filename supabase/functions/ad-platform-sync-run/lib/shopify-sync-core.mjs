@@ -31,12 +31,13 @@ export const NO_SKU_LABEL = 'No SKU';
  *
  *  Unless that title is somebody's SKU (`realSkus`, from skusAmongTitles).
  *  Sharing it would overwrite that product in products_master and hand its
- *  sales to this one, so the row takes a name that nothing else carries. */
+ *  sales to this one, and any other name would lose this one's own sales. The
+ *  tables are keyed by SKU and cannot hold both, so it is left out and counted. */
 export function variantKey(variant, product, realSkus = null) {
   if (variant?.sku) return { sku: variant.sku, standIn: false };
   const title = (product?.title || '').trim();
-  if (!title) return null;
-  return { sku: realSkus?.has(title) ? `${title} (no SKU)` : title, standIn: true };
+  if (!title || realSkus?.has(title)) return null;
+  return { sku: title, standIn: true };
 }
 
 /** Which titles of this store's no-SKU products are real SKUs anywhere in the
@@ -2648,6 +2649,7 @@ export async function runInventorySnapshot(supabase, connection, { batchId } = {
     locations_unmapped: locationsUnmapped,
     locations_skipped: locationsSkipped,
     inventory_rows_upserted: upserted,
+    no_sku_titles_left_out: realSkus?.size ?? 0,
     no_sku_stock: { ...noSkuStock, products: noSkuTitles.size, value: Math.round(noSkuStock.value * 100) / 100 },
     snapshot_at: snapshotAt,
   };
@@ -2969,6 +2971,7 @@ export async function runCatalogSync(supabase, connection, { batchId } = {}) {
     job_type: 'catalog_sync',
     batch_id: batchId,
     skus_seen: rows.length,
+    no_sku_titles_left_out: realSkus?.size ?? 0,
     products_master_rows_upserted: upserted,
     variants_seen: mappingRows.length,
     product_sku_rows_upserted: mappingUpserted,

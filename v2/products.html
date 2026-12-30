@@ -2749,7 +2749,7 @@
 
   // The Shopify sync files a product with no SKU under its title and marks the
   // row (NO_SKU_LABEL in shopify-sync-core.mjs).
-  const ctSku=r=>r.variant_title==='No SKU' ? null : (r.sku||null);
+  const ctSku=r=>r.variant_title==='No SKU' && r.sku===r.product_title ? null : (r.sku||null);
 
   function ctBuildGroups(){
     const map=new Map();
@@ -2885,7 +2885,7 @@
   function renderCatalog(){
     const rows=ctFiltered();
     $('ctKpiRows').textContent=ctGroups.length;
-    $('ctKpiSkus').textContent=ctRows.length;
+    $('ctKpiSkus').textContent=ctRows.filter(ctSku).length;
     $('ctKpiCats').textContent=ctDistinct('product_type').length;
     $('ctKpiTags').textContent=ctDistinctTags().size;
     $('ctKpiFiltered').textContent=rows.length;
