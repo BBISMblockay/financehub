@@ -255,8 +255,11 @@ export function create(o) {
       p.found = found; p.chosen = own;
     } catch { if (p.turn !== mine) return; p.error = true; }
     p.busy = false; paint(p);
-    // The bill it is about, as SILO has it now: what a payment is checked against.
-    if (!p.error && p.bill) p.bill(chose(p.found, p.chosen).done.filter((x) => typeOf(x.rec) === 'bill').map(({ rec }) => [rec.id, rec.vendor_name || '', rec.invoice_number || '', Number(rec.amount_due) || 0].join(' ')).sort().join('|'));
+    // The bill it is about, as SILO has it now, or those it could be: what a
+    // payment is checked against. Not before the message itself has been read.
+    if (p.error || !p.bill || (p.whole && !p.whole())) return;
+    const { done, possible } = chose(p.found, p.chosen), bills = (l) => l.filter((x) => typeOf(x.rec) === 'bill'), own = bills(done);
+    p.bill((own.length ? own : bills(possible)).map(({ rec }) => [rec.id, rec.vendor_name || '', rec.invoice_number || '', Number(rec.amount_due) || 0].join(' ')).sort().join('|'));
   }
 
   return {

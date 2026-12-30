@@ -567,7 +567,8 @@ export function laidOver(base, mine, now, lost = []) {
     if (sameAsk && m._full && !row._full) row._full = m._full;
     // Each check on its own: one taken back there stays back.
     const ticks = { ...r._checks }, hereT = m._checks || {}, thenT = w._checks || {};
-    for (const [k] of B.CHECKS) if (!same(hereT[k], thenT[k])) { if (hereT[k]) ticks[k] = hereT[k]; else delete ticks[k]; }
+    const tick = (t) => (t ? [t.by, t.at, t.of] : null);   // the bill it was made beside is no change of the person's
+    for (const [k] of B.CHECKS) if (!same(tick(hereT[k]), tick(thenT[k]))) { if (hereT[k]) ticks[k] = hereT[k]; else delete ticks[k]; }
     if (Object.keys(ticks).length) row._checks = ticks; else delete row._checks;
     // The record a person chose here, over what the row held when it was read.
     // The bill and the PO each by itself: another tab may have chosen the other.
@@ -1320,7 +1321,9 @@ export function mount(host, build, o) {
       const key = String(row._key), now = () => (st.build.rows || []).find((r) => String(r._key) === key);
       return records.panel(key, saidBy(row, g.columns).words, { text: body, edit: mine(), row: now, columns: () => grid().columns,
         /** The bill as it is now: ticks made about another one, or another amount, go. */
-        bill(about) {
+        whole: () => { const r = now(); return !r || !grid().detail || !!(r._full || r._miss); },
+        bill(found) {
+          const about = B.briefMark([{ _key: '', found }], [{ name: 'found' }]);
           const r = now(), held = r && r._checks && Object.values(r._checks); st.bills[key] = about;
           if (!held || !mine() || held.every((t) => t.about === about)) return;
           if (held.some((t) => t.about !== undefined && t.about !== about)) delete r._checks; else for (const t of held) t.about = about;

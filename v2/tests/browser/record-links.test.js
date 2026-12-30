@@ -74,6 +74,10 @@ const MUTATIONS = {
   picktick: [B, 'delete st.bills[key]; recheck(r);', 'delete st.bills[key];'],
   // The bill's amount changed in SILO and the row still says Verified.
   billmoved: [B, 't.about !== undefined && t.about !== about', 'false'],
+  // A bill looked for before the message was read counts.
+  toosoon: [L, '(p.whole && !p.whole())', 'false'],
+  // Which bill a check was made beside is taken for a change made here.
+  stampwins: [B, 'const tick = (t) => (t ? [t.by, t.at, t.of] : null);', 'const tick = (t) => t;'],
   // It is there for every company.
   everyone: [T, "S.on.links = on('email_links');", 'S.on.links = true;'],
 };
@@ -87,6 +91,13 @@ async function rules() {
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'record-links-'));
   for (const f of [L, K]) fs.writeFileSync(path.join(dir, f), transform('/' + f, fs.readFileSync(path.join(V2, f), 'utf8')));
   return import(pathToFileURL(path.join(dir, L)).href);
+}
+
+/** The page's own merge, with this run's guard taken out. */
+async function rulesOfBuilds() {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'record-links-builds-'));
+  for (const f of fs.readdirSync(V2).filter((x) => x.endsWith('.mjs'))) fs.writeFileSync(path.join(dir, f), transform('/' + f, fs.readFileSync(path.join(V2, f), 'utf8')));
+  return import(pathToFileURL(path.join(dir, B)).href);
 }
 
 const USER = 'test-user', CO = { id: '11111111-1111-1111-1111-111111111111', title: 'Acme', entity_key: 'acme' };
@@ -295,6 +306,24 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500)
     await pay.evaluate((b) => { window.__FIXTURE_TABLES__.payment_requests.find((x) => x.id === b).amount_due = 99000; }, id(1));
     await again(); R.eq([await ticks(), await pay.getAttribute('[data-row-checks]', 'data-row-checks')].join(), '0,open', 'another amount on the bill SILO matched does not');
     await pay.waitForTimeout(1500); R.eq(await pay.evaluate(() => { const u = window.__QUERIES__.filter((q) => q.table === 'silo_builds' && q._op === 'update'); return !!u[u.length - 1].patch.rows.find((r) => r._key === 'a')._checks; }), false, 'and that is saved');
+    // Two it could be, and one of them changes.
+    await pay.click('[data-side-close]'); await openRow(pay, 'b'); for (const k of ['bill', 'sender', 'number']) await pay.check(`[data-check="${k}"]`);
+    await pay.evaluate((b) => { window.__FIXTURE_TABLES__.payment_requests.find((x) => x.id === b).amount_due = 7; }, id(3));
+    await pay.click('[data-side-close]'); await openRow(pay, 'b'); R.eq(await ticks(), 0, 'nor another amount on one it could be');
+    // Only the message links it, and the message is not kept in the build.
+    const BR = await import(pathToFileURL(path.join(V2, 'silo-build-brief.mjs')).href), lite = JSON.parse(JSON.stringify(paying)), kb = lite.silo_builds[0], kg = kb.spec.blocks[0];
+    kb.rows = kb.rows.map((r) => (r._key === 'a' ? { ...r, From: 'Al <al@gmail.com>', _miss: undefined } : r)); const full = kb.rows[0]._full; delete kb.rows[0]._full;
+    for (const [k] of BR.CHECKS) kb.rows[0] = BR.ticking(kb.rows[0], kg.pay, k, true, USER, '2026-12-30T10:00:00Z', kg.columns);
+    const mark = (list) => BR.briefMark([{ _key: '', found: list.map((x) => [x.id, x.vendor_name, x.invoice_number, x.amount_due].join(' ')).sort().join('|') }], [{ name: 'found' }]);
+    for (const t of Object.values(kb.rows[0]._checks)) t.about = mark([BILLS[0]]);
+    lite.payment_requests.push({ ...BILLS[0], id: id(7), vendor_name: 'Someone Else', amount_due: 5, workflow_status: 'new' });
+    const lean = await suite.open('/v2/today.html?canvas=beacon&build=' + BUILD, lite, { ...opts, edge: { ...EDGE, 'silo-action-run': { body: { ok: true, structured: { text: full } } } } }); await until(lean, () => document.querySelector('[data-canvas-build] tr[data-row="a"]'));
+    await lean.click('tr[data-row="a"] [data-row-open]'); await until(lean, () => !!document.querySelector('[data-row-full]')); await settled(lean); await lean.waitForTimeout(500);
+    R.eq(await lean.$$eval('[data-check]', (l) => l.filter((x) => x.checked).length), 3, 'a bill looked for before the message is read clears nothing');
+    // Taken back in another tab: opening the row here does not bring it back.
+    const B2 = await rulesOfBuilds(), base = { spec: kb.spec, rows: [BR.CHECKS.reduce((r, [k]) => BR.ticking(r, kg.pay, k, true, USER, 'now', kg.columns), ROWS[0].Kind ? ROWS[0] : { ...ROWS[0], Kind: 'Bill' })] }, copy = (x) => JSON.parse(JSON.stringify(x));
+    const here = copy(base), there = copy(base); for (const t of Object.values(here.rows[0]._checks)) t.about = 'x'; delete there.rows[0]._checks.sender;
+    R.eq(Object.keys(B2.laidOver(base, here, there).rows[0]._checks).join(), 'bill,number', 'one taken back elsewhere stays back');
     R.eq(errors.join('|'), '');
   } finally { await suite.close(); }
 
