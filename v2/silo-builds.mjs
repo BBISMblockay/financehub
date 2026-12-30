@@ -323,14 +323,12 @@ function revisedRows(base, result, was, now, schedule) {
 }
 
 const replyGrid = (b) => b.spec.blocks.find((x) => x.type === 'grid' && x.replies);
-function sameBox(base, out) {
+function samePages(base, out) {
   for (const s of out.spec.sources) {
-    if (s.kind !== 'app' || s.connection_id) continue;
-    const was = base.spec.sources.find((x) => x.kind === 'app' && x.connection === s.connection && x.tool === s.tool);
-    if (was) for (const k of ['connection_id', 'pages']) if (was[k] !== undefined) s[k] = was[k];
+    if (s.kind !== 'app' || s.pages) continue;
+    const was = base.spec.sources.find((x) => x.kind === 'app' && x.pages && x.connection_id === s.connection_id && (x.connection_id || x.connection === s.connection) && x.tool === s.tool);
+    if (was) s.pages = was.pages;
   }
-  const a = replyGrid(base), b = replyGrid(out);
-  if (a && b && a.replies.connection_id && !b.replies.connection_id && a.replies.connection === b.replies.connection) b.replies.connection_id = a.replies.connection_id;
 }
 /** Someone else's build is read with this person's own apps, so by name. */
 function anyBox(build) {
@@ -350,8 +348,9 @@ export function applyRevision(base, result, mode) {
   // SILO did not see what this page cannot draw, so it was not asked to go.
   for (const b of base.spec.blocks) if (newer(b) && !out.spec.blocks.some((x) => x.id === b.id && x.type === b.type)) out.spec.blocks.push(clone(b));
   out.spec.blocks = V.withIds(out.spec.blocks);
-  // What SILO is not shown stays as it was: whose mailbox it reads, and how far.
-  sameBox(base, out);
+  // How far a list is read stays. Whose mailbox comes back with the read
+  // itself (silo-chat, boundRead), never put on rows read by a name.
+  samePages(base, out);
   // Only a person allows money actions again.
   if (base.spec.money === 'off') out.spec.money = 'off';
   // A change by SILO leaves every block where the person put it.
@@ -624,7 +623,7 @@ export function sameDesign(a, b) {
 
 /* What is sent when the person asks for a change: the build as data. */
 export function contextOf(build, mode, edited) {
-  const { asks: _asks, words: _words, ...spec } = anyBox(clone(build)).spec;
+  const { asks: _asks, words: _words, ...spec } = clone(build.spec);
   const instructions = Object.fromEntries(C.linesOf(build).filter((l) => l.text).map((l) => [l.key, l.text]));
   return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, _look, _pick, _checks, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
 }

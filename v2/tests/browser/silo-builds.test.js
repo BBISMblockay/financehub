@@ -38,9 +38,8 @@ const MUTATIONS = {
   clockkept: ['/silo-builds.mjs', "!sameClock(was.schedule, row.schedule)", "false"],
   // The open copy goes on saying it runs.
   clocksaid: ['/silo-builds.mjs', "if (sameClock(st.build.schedule, row.schedule)) st.build.schedule = now;", ""],
-  // A list, or a change to it, is read by the mailbox's name.
-  boxlost: ['/silo-builds.mjs', "  sameBox(base, out);", ""],
-  boxshown: ['/silo-builds.mjs', "anyBox(clone(build)).spec", "clone(build).spec"],
+  // A change asked of SILO reads the first page only from then on.
+  pageslost: ['/silo-builds.mjs', "  samePages(base, out);", ""],
   // Someone else's build stays bound to their mailbox in this person's copy.
   boxtheirs: ['/silo-builds.mjs', "st.build.created_by !== o.userId) anyBox(st.build);", "0) anyBox(st.build);"],
   // Only the first page of a list is read; or the rest is not said.
@@ -1538,10 +1537,14 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const asked = (await edges(tk, 'silo-action-run')).filter((c) => c.tool === GMAIL.tool);
     R.eq(asked.map((c) => [c.connection_id, c.arguments.pageToken || '']), [[BOX, ''], [BOX, 'p2']]);
     R.ok('both pages came in', (await order(tk)).includes('x1') && (await order(tk)).includes('x2'));
-    const carried = await tk.evaluate((b) => { const B = window.SiloBuilds, was = B.normalise(b), said = B.contextOf(was, 'revise');
-      const back = B.applyRevision(was, B.normalise({ title: was.title, spec: said.spec, revision: 'revise' }), 'revise');
-      return [JSON.stringify(said).includes('connection_id'), back.spec.sources[0].connection_id, back.spec.sources[0].pages]; }, bound);
-    R.eq(carried, [false, BOX, 2], 'SILO is not told which, and its change keeps it');
+    const carried = await tk.evaluate((b) => { const clone = (x) => JSON.parse(JSON.stringify(x)), B = window.SiloBuilds, was = B.normalise(b), said = B.contextOf(was, 'revise');
+      // As silo-chat hands it back: which mailbox, and nothing of pages.
+      const kept = clone(said.spec); delete kept.sources[0].pages;
+      const back = B.applyRevision(was, B.normalise({ title: was.title, spec: kept, revision: 'revise' }), 'revise');
+      const other = clone(said.spec); delete other.sources[0].connection_id;
+      const byName = B.applyRevision(was, B.normalise({ title: was.title, spec: other, revision: 'revise' }), 'revise');
+      return [said.spec.sources[0].connection_id, back.spec.sources[0].pages, byName.spec.sources[0].connection_id]; }, bound);
+    R.eq(carried, [BOX, 2, undefined], 'a change is told which, reads as far, and rows read by a name are never called that mailbox\'s');
     await tk.close();
 
     R.test('leaving right after typing still saves it, and the list opens it as typed', async () => {});

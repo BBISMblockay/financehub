@@ -208,6 +208,10 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     //   HANDLER_MUTATION=figuresloop    it is sent back over them for ever
     //   HANDLER_MUTATION=figuresleft    the full model is sent the note about its draft
     //   HANDLER_MUTATION=figuressilent  ...and nothing is said when no one could write it again
+    //   HANDLER_MUTATION=boxbyname      a change to a tracker reads whichever mailbox has the name
+    //   HANDLER_MUTATION=boxunsaid      the changed tracker is not told which mailbox was read
+    boxbyname: ['...(boundId ? { connection_id: boundId } : {}), tool: toolName, arguments: args }', 'tool: toolName, arguments: args }'],
+    boxunsaid: ['tool: toolName, ...(boundId ? { connection_id: boundId } : {}),', 'tool: toolName,'],
     figuresunread: ['if (figures.length || days.length) {', 'if (false) {'],
     figuresloop: ["if (again) why = 'figures';", 'if (false) {}'],
     figuresleft: ['cutOffTurns.add(note);', ''],
@@ -5346,6 +5350,33 @@ const GMAIL_ASK='Check Gmail for action items';
 const GMAIL_ARG={query:'newer_than:7d'};
 const GMAIL_CONNECTION={id:GMAIL_ID,label:'Work Gmail',catalog_slug:'gmail',server_url:'https://fixture.invalid/mcp',
   enabled:true,has_token:true,tool_allowlist:['search_threads','get_thread','label_message'],write_allowlist:[]};
+await test('a change to a tracker bound to one mailbox reads that one, though another has its name', async () => {
+  const MINE='c1c1c1c1-0000-4000-8000-000000000001', SHARED='c1c1c1c1-0000-4000-8000-000000000002';
+  const box=(id)=>({id,label:'Gmail',catalog_slug:'gmail',server_url:'https://mail.example/mcp',enabled:true,has_token:true,tool_allowlist:['search_threads'],write_allowlist:[]});
+  const columns=[{name:'Subject',type:'text',field:'subject'}], source={id:'C1',kind:'app',connection:'Gmail',connection_id:MINE,tool:'search_threads',arguments:{query:'invoice newer_than:2d'}};
+  const grid=(id)=>({type:'grid',title:'Emails',source:id,key:'id',rows_path:'threads',columns});
+  const args={query:'invoice newer_than:7d'}, calls=[], sent=[];
+  const rounds=[{stop_reason:'tool_use',content:[{type:'tool_use',id:'r1',name:'call_connected_tool',input:{connection:'Gmail',tool:'search_threads',arguments:args}}]},
+    artifactTool({title:'Invoices',blocks:[grid('C1')]})];
+  globalThis.fetch=async (url,init)=>{
+    const body=JSON.parse(init.body||'{}');
+    if(String(url).includes('/functions/v1/silo-action-run')){ calls.push(body);
+      // By the name alone, the shared one answers.
+      const from=body.connection_id||SHARED;
+      return {ok:true,status:200,json:async()=>({ok:true,source:'Gmail',tool:'search_threads',structured:{threads:[{id:'t-'+(from===MINE?'mine':'shared'),subject:from===MINE?'Mine':'Shared'}]}})}; }
+    if(!String(url).includes('api.anthropic.com'))throw new Error('not expected');
+    sent.push(body); if(!rounds.length)throw new Error('unplanned model call');
+    return {ok:true,status:200,headers:{get:()=>null},json:async()=>rounds.shift(),text:async()=>''};
+  };
+  const {json}=await ask({...BASIC,surface:'beacon',conversation_id:CONVERSATION,history:[{role:'user',content:'search the last week'}],
+    canvas_build_context:{title:'Invoices',mode:'revise',spec:{kind:'tracker',sources:[source],blocks:[grid('C1')]},rows:[{_key:'t-old',Subject:'Old'}]}},
+    {connections:[box(SHARED),box(MINE)],toolLists:[],siloActionsEnabled:true});
+  eq(calls,[{mode:'call',connection:'Gmail',connection_id:MINE,tool:'search_threads',arguments:args}],'the bound mailbox is read');
+  eq(json.canvas_build?.rows?.map(r=>r.Subject),['Mine'],'its rows');
+  eq(json.canvas_build?.spec?.sources?.map(s=>s.connection_id),[MINE],'and the change says which it read');
+  assert(!JSON.stringify(sent).includes(MINE)&&!JSON.stringify(sent).includes(SHARED),'the model is shown no id');
+});
+
 const GMAIL_SCHEMAS=[{connection_id:GMAIL_ID,payload:{tools:[
   {name:'search_threads',input_schema:{type:'object',properties:{query:{type:'string'}}, required:['query']}},
   {name:'get_thread',input_schema:{type:'object',properties:{thread_id:{type:'string'}},required:['thread_id']}},

@@ -1,6 +1,6 @@
 import { TILES_TOOL, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
 import { cleanAbout, aboutMessage, aboutWords, aboutLog, holdsPrivate, withheldAudit } from './about-lib.mjs';
-import { BUILD_TOOL, buildToolFor, viewsOn, briefsOn, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
+import { BUILD_TOOL, buildToolFor, viewsOn, briefsOn, BUILD_RULE, cleanBuild, cleanBuildContext, boundRead, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, beaconSkillUnfilled, readBeaconSkillChoice, scrubInternalNames } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
 import { TRACKER_TOOL, ARTIFACT_KINDS, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
@@ -3709,6 +3709,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           // model made up is not a source.
           const connectedName = ((connectionRows ?? []) as Array<{ label?: string }>)
             .map((row) => String(row.label ?? '')).find((name) => name && name.toLowerCase() === label.toLowerCase());
+          const boundId = trackerRequest && !whatIfSource ? boundRead(buildContext, connectionRows ?? [], label) : null;
           const settleConnected = ledger.start([gmailReadIntent ? 'Gmail' : whatIfSource?.label ?? connectedName ?? 'Connected app']);
           try {
             const callRes = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
@@ -3720,7 +3721,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               },
               body: JSON.stringify(whatIfSource
                 ? { mode: 'call', connection_id: whatIfSource.id, tool: toolName, arguments: {} }
-                : gmailCallBody ?? { mode: 'call', connection: label, tool: toolName, arguments: args }),
+                : gmailCallBody ?? { mode: 'call', connection: label, ...(boundId ? { connection_id: boundId } : {}), tool: toolName, arguments: args }),
             });
             const read = await callRes.json().catch(() => ({}));
             settleConnected({ ok: callRes.ok && read?.ok !== false });
@@ -3771,7 +3772,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                 } catch { /* see above */ }
               }
               const appId = 'C' + (appReads.length + 1);
-              appReads.push({ id: appId, connection: String(read.source ?? label), tool: toolName,
+              appReads.push({ id: appId, connection: String(read.source ?? label), tool: toolName, ...(boundId ? { connection_id: boundId } : {}),
                 arguments: ((gmailCallBody as { arguments?: Record<string, unknown> } | null)?.arguments ?? args) as Record<string, unknown>,
                 structured: read.structured ?? parseResultText(read.text) });
               resultContent = JSON.stringify({
