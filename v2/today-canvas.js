@@ -4161,7 +4161,7 @@
       baseDirty: !!(state.buildRevision && (state.fromChat ? state.buildRevision.from : state.buildRevision.changed)),
       onSaved: function (b) {
         state.build = b;
-        if (S.siloBuild && S.siloBuild !== state && buildOf(S.siloBuild).id === b.id && !S.siloBuild.buildCtl.dirty) S.siloBuild = null;
+        if (S.siloBuild && S.siloBuild !== state && buildOf(S.siloBuild).id === b.id && !S.siloBuild.buildCtl.dirty && !S.siloBuild.buildCtl.placing) S.siloBuild = null;
         // Saved after they went home: it is what they left off now.
         if (beaconLanding()) { render(); void loadPickups().catch(function () {}); }
       }, onDeleted: buildGone, heldBuild: function (id) { return unsavedBuilds().some(function (s) { return s !== state && buildOf(s).id === id; }); } };
