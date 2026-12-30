@@ -223,12 +223,19 @@
   window.addEventListener?.('silo:billing-rail', () => {
     const old = mounted?.main.querySelector('[data-accounting-suite]');
     if (!old) return;
+    if (pages().length === old.querySelectorAll('a').length) return;
+    const focused = old.contains(document.activeElement) ? document.activeElement : null;
     const nav = buildNav(mounted.active);
-    if (nav.querySelectorAll('a').length === old.querySelectorAll('a').length) return;
     const more = nav.querySelector('[data-accounting-more]');
     if (more) more.open = !!old.querySelector('[data-accounting-more]')?.open;
     old.replaceWith(nav);
     revealCurrent(nav);
+    // Keep someone's place on the strip when it is redrawn under them.
+    if (focused) {
+      const same = focused.tagName === 'A'
+        ? [...nav.querySelectorAll('a')].find((a) => a.href === focused.href) : nav.querySelector('summary');
+      same?.focus({ preventScroll: true });
+    }
   });
 
   window.SiloAccounting = { contains, mount };

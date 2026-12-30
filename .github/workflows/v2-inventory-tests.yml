@@ -1205,7 +1205,7 @@ jobs:
       - name: Invoices tab and Stripe card guards (mutations)
         run: |
           set -u
-          for m in unknown-shows-tab no-redraw forgets shared-memory quiet-switch old-stripe-kept unknown-keeps-tab cached-shows-card card-in-markup unknown-shows-card; do
+          for m in unknown-shows-tab no-redraw forgets shared-memory quiet-switch old-stripe-kept late-answer-wins stale-chrome-silent drops-focus unknown-keeps-tab cached-is-trusted card-in-markup unknown-shows-card; do
             out="$(RAIL_SURFACE_MUTATION="$m" node v2/tests/browser/billing-rail-surfaces.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

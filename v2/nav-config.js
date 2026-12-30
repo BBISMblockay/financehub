@@ -838,38 +838,37 @@
   function railHides(id) {
     return SHOPIFY_HIDDEN_PAGES.includes(id) && billingRail() !== 'stripe';
   }
-  // The rail of one named workspace. The function answers 'stripe' for any id it
-  // does not know, a missing one included, so callers pass a real id.
-  async function railById(db, companyId) {
-    try {
-      const { data, error } = await db.rpc('billing_source_for_company', { p_company: companyId });
-      return !error && isRail(data) ? data : null;
-    } catch { return null; }
+  // Which rail bills the workspace the SERVER has active, and which one that is.
+  // Never the id a tab has cached: that can belong to another workspace, and
+  // nothing marks it when the read that would have corrected it failed. Two
+  // sources, because they fail separately; both call an unknown workspace
+  // 'stripe', so neither is believed without one.
+  async function askRail(db) {
+    const ask = async (fn, args) => {
+      try {
+        const { data, error } = await db.rpc(fn, args);
+        return error ? null : data;
+      } catch { return null; }
+    };
+    const active = await ask('active_company_id');
+    const id = typeof active === 'string' ? active : null;
+    if (id) {
+      const rail = await ask('billing_source_for_company', { p_company: id });
+      if (isRail(rail)) return { id, rail };
+    }
+    const answer = await ask('billing_entitlement');
+    const ent = Array.isArray(answer) ? answer[0] : answer;
+    const nobody = ent?.source === 'stripe' && ent.state === 'unknown';
+    return { id, rail: isRail(ent?.source) && !nobody ? ent.source : null };
   }
-  // The rail of whichever workspace the SERVER has active. 'unknown' on the
-  // stripe rail is its answer when it has none, which is not an answer.
-  async function railOfActive(db) {
-    try {
-      const { data, error } = await db.rpc('billing_entitlement');
-      const ent = Array.isArray(data) ? data[0] : data;
-      if (error || !isRail(ent?.source)) return null;
-      return ent.source === 'stripe' && ent.state === 'unknown' ? null : ent.source;
-    } catch { return null; }
-  }
-  /** Which rail bills the workspace on screen: 'stripe', 'shopify', or null when
-   *  nobody could tell us. A page that would name a payment processor must treat
-   *  null as "do not". Only the server says which workspace that is: the id a
-   *  tab has cached can belong to another one, and nothing marks it when the
-   *  read that would have corrected it failed. */
+  /** 'stripe', 'shopify', or null when nobody could tell us. A page that would
+   *  name a payment processor must treat null as "do not". */
   async function readBillingRail(db) {
-    const rail = await railOfActive(db);
-    if (rail) return rail;
-    try {
-      const { data, error } = await db.rpc('active_company_id');
-      return error || typeof data !== 'string' ? null : await railById(db, data);
-    } catch { return null; }
+    return (await askRail(db)).rail;
   }
-  async function refreshRail(db, company) {
+  let railLoad = 0;
+  async function refreshBillingRail(db, company) {
+    const load = ++railLoad;
     const announce = () => {
       if (typeof CustomEvent === 'function') global.dispatchEvent?.(new CustomEvent('silo:billing-rail'));
     };
@@ -878,12 +877,16 @@
     if (railState?.companyId !== company?.id) railState = null;
     announce();
     if (!company?.id) return;
-    const own = company._staleReconcile ? null : await railById(db, company.id);
-    const rail = own || (company._staleReconcile ? null : await railOfActive(db));
-    // 'stripe' is remembered only from an answer about this id. 'shopify' always
-    // is: an old 'stripe' left behind would offer the page again next load.
-    const keep = own || (rail === 'shopify' ? rail : null);
-    if (keep) try { global.localStorage.setItem(railKey(company.id), keep); } catch { /* read again next load */ }
+    const { id, rail } = await askRail(db);
+    // A later read has started: this answer may predate what it will say.
+    if (load !== railLoad) return;
+    // Remembered under the workspace it is about. When only the rail is known,
+    // 'shopify' still replaces what this one had: an old 'stripe' left behind
+    // would offer the page again next load.
+    const about = id || (rail === 'shopify' ? company.id : null);
+    if (rail && about) {
+      try { global.localStorage.setItem(railKey(about), rail); } catch { /* read again next load */ }
+    }
     if (global.__SILO_CONFIG__?.getActiveCompany?.()?.id !== company.id) return;
     // Nobody answered: unknown, unless an earlier read on this page did.
     if (!rail && railState) return;
@@ -898,7 +901,7 @@
     if (company?.id && modulePending?.companyId === company.id) return modulePending.promise;
     const pending = { companyId: company?.id };
     // Beside the module read, not after it: neither may hold up or lose the other.
-    refreshRail(db, company);
+    refreshBillingRail(db, company);
     pending.promise = readModuleVisibility(db, company).finally(() => {
       if (modulePending === pending) modulePending = null;
     });
@@ -1043,6 +1046,7 @@
     loadModuleVisibility,
     billingRail,
     readBillingRail,
+    refreshBillingRail,
     railHides,
     SHOPIFY_HIDDEN_PAGES,
     SALES_REPORT_PAGES,
