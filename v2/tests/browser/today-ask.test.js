@@ -533,7 +533,11 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       window.__beforeRing === document.querySelector('[data-ask] svg.tc-viz')
       && window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').length === 1));
     await preview.setViewportSize({ width: 390, height: 844 });
-    R.eq(await preview.locator('[data-ask].tc-ask-split').evaluate(e => getComputedStyle(e).display), 'flex', 'mobile stacks the same work');
+    // Resizing draws the answer again, so each look finds it afresh.
+    R.ok('mobile stacks the same work', await until(preview, () => {
+      const e = document.querySelector('[data-ask].tc-ask-split');
+      return !!e && getComputedStyle(e).display === 'flex';
+    }).then(() => true, () => false));
     R.ok('workspace fits mobile without sideways page scroll', await preview.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await preview.click('[data-canvas-map]');
     await until(preview, () => document.querySelector('#tc-beacon-map').open);
@@ -788,8 +792,10 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await detail.evaluate(e => getComputedStyle(e).whiteSpace), 'normal', 'details wrap instead of truncating');
     await shot(health, 'beacon-feed-health');
     await health.setViewportSize({ width: 390, height: 844 });
-    R.ok('health table scrolls inside its region without expanding the page', await healthTable.evaluate(e =>
-      e.scrollWidth > e.clientWidth && document.documentElement.scrollWidth <= window.innerWidth + 1));
+    R.ok('health table scrolls inside its region without expanding the page', await until(health, () => {
+      const e = document.querySelector('[aria-label="Integration feed health"]');
+      return !!e && e.scrollWidth > e.clientWidth && document.documentElement.scrollWidth <= window.innerWidth + 1;
+    }).then(() => true, () => false));
     await askIt(health, 'show vendor status');
     await health.getByText('Internal milestone.', { exact: true }).waitFor();
     R.eq(await health.locator('.tc-health-badge').count(), 0, 'ordinary evidence tables keep their original rendering');

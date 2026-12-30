@@ -18,7 +18,7 @@
 import * as C from './silo-build-core.mjs?v=9';
 import { saidBy } from './record-links.mjs?v=1';
 import * as V from './silo-build-views.mjs?v=2';
-import * as R from './silo-reply-match.mjs?v=4';
+import * as R from './silo-reply-match.mjs?v=5';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
 const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
