@@ -175,7 +175,7 @@ export function cleanBuildContext(raw) {
   });
   // A row's full text and SILO's own marks on it are not the model's to read here.
   const rows = (Array.isArray(raw.rows) ? raw.rows : []).slice(0, 30).map((r) => r && typeof r === 'object' && !Array.isArray(r)
-    ? Object.fromEntries(Object.entries(r).filter(([k]) => !['_full', '_ai', '_due', '_miss', '_look', '_checks'].includes(k))) : r);
+    ? Object.fromEntries(Object.entries(r).filter(([k]) => !['_full', '_ai', '_due', '_miss', '_look', '_pick', '_checks'].includes(k))) : r);
   const { asks: _asks, words: _words, ...design } = spec;
   const lines = (v) => Object.fromEntries(Object.entries(cleanWords(v)).map(([k, w]) => [k, w.t]));
   const instructions = lines(raw.instructions), edited = lines(raw.edited);

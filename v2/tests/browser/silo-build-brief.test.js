@@ -39,7 +39,7 @@ const MUTATIONS = {
   // A catalog that could not be read lets everything through.
   blindok: ['/silo-builds.mjs', 'if (!catalog) { void learn(); return true; }', 'if (!catalog) { void learn(); return false; }'],
   // The open row goes on saying Verified.
-  stalepanel: ['/silo-builds.mjs', 'if (old) sayChecks(old, row, g);', ''],
+  stalepanel: ['/silo-builds.mjs', 'if (box) sayChecks(box, row, g);', ''],
   // A brief whose rows are all done still reads as true.
   donebrief: ['/silo-builds.mjs', "(state === 'none' ? [] : b.lines || [])", '(b.lines || [])'],
   // The filters leave the brief alone.

@@ -2007,8 +2007,8 @@
     var name = String(S.cards[rec.type + '|' + rec.key].name || rec.key), kind = String(S.types[rec.type].label || '').toLowerCase();
     return 'Review ' + clip(name, 40) + (name.toLowerCase().indexOf(kind) < 0 ? ' ' + kind : '');
   }
-  function recordWork() {
-    return rowWork(S.root, function () { return { refresh: function () { void refresh(); } }; });
+  function recordWork(refuses) {
+    return rowWork(S.root, function () { return { refresh: function () { void refresh(); } }; }, refuses);
   }
   function openStoryRecord(entry, rec) {
     closeStoryRecord();
@@ -4141,6 +4141,8 @@
   // One thing, a build (silo-builds.mjs): what an answer made, what the
   // person saved, and what they open from Workflows. The page keeps the
   // build's mounted root so a redraw never loses an edit in progress.
+  /** What a build set to "no money actions" keeps from every record opened in it. */
+  function refusedIn(state) { return function (a) { return state.buildCtl ? state.buildCtl.refuses(a) : (buildOf(state).spec || {}).money === 'off'; }; }
   function buildOptions(state) {
     var pick = pickable(function () { return placeOf(state); }, null);
     return { db: S.db, companyId: S.company && S.company.id, userId: S.userId, functionsUrl: S.functionsUrl, anonKey: S.anonKey,
@@ -4149,10 +4151,11 @@
       openReview: openBuildReview, arrange: function () { return !!S.mayArrange; }, briefs: function () { return !!S.mayBrief; },
       openBuild: function (model) { openSiloBuild(model); },
       ask: function (t) { submitCanvasQuestion(t); },
-      rowWork: function (node, board) { state.work = rowWork(node, board, function (a) { return state.buildCtl ? state.buildCtl.refuses(a) : (buildOf(state).spec || {}).money === 'off'; }); return pickable(function () { return placeOf(state); }, state.work.table).table; },
+      rowWork: function (node, board) { state.work = rowWork(node, board, refusedIn(state)); return pickable(function () { return placeOf(state); }, state.work.table).table; },
       // A record left open may hold what is no longer allowed here.
       onMoney: function () { if (state.work) state.work.shut(); },
       onPoint: pick.point, onGrid: pick.grid,
+      records: function () { return buildRecords(state); },
       noticeLine: function (b) { return S.items && S.items.noticeLine(b); }, freshRows: function (id) { return S.items && S.items.freshRows(id); },
       // A change SILO made to a saved build is not saved until the person saves it.
       changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
@@ -4167,6 +4170,13 @@
         // Saved after they went home: it is what they left off now.
         if (beaconLanding()) { render(); void loadPickups().catch(function () {}); }
       }, onDeleted: buildGone, heldBuild: function (id) { return unsavedBuilds().some(function (s) { return s !== state && buildOf(s).id === id; }); } };
+  }
+  /** The bills and POs a build's emails are about, each opened as it is now. */
+  function buildRecords(state) {
+    if (!S.on.links || !window.SiloRecordLinks) return null;
+    var work = null, close = function () { if (work) work.destroy(); work = null; };
+    return window.SiloRecordLinks.create({ db: S.db, companyId: S.company.id, close: close,
+      record: function (host, rec) { close(); work = recordWork(refusedIn(state)); return work.openIn(host, rec); } });
   }
   function buildOf(s) { return (s && ((s.buildCtl && s.buildCtl.build) || s.build)) || {}; }
   /** A build that was deleted leaves the page too: open, held or scheduled. */
@@ -4677,7 +4687,7 @@
     Promise.resolve(about ? about.read() : null).then(function (got) {
       if (S.ask !== a) return null;
       if (got && got.stop) return { ok: false, notSent: true, error: got.stop, retryable: got.again === true };
-      if (got) { a.moved = got.item.moved; a.aboutItem = got.item; }
+      if (got) { a.moved = got.item.moved; a.aboutItem = got.item; if (got.said) a.about.said = got.said; }
       return ASK().send({ about: got && got.item, db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
       question: asked, history: turns, beacon: S.preview, artifactContext: revision && revision.context,
       buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; },
@@ -6661,9 +6671,10 @@
       if (!meta) return;
       S.mayArrange = on('build_arrange'); S.mayBrief = on('build_briefs');
       if (S.mayArrange || S.mayBrief) [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl) s.buildCtl.head(); });
-      if (!(on('ask_about') || on('tracker_notices') || on('handoffs'))) return;
+      if (!(on('ask_about') || on('tracker_notices') || on('handoffs') || on('email_links'))) return;
       if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
       if (window.SiloItems) S.on = window.SiloItems.switches(meta);
+      S.on.links = on('email_links');
       if (on('ask_about') && window.SiloAskAbout) S.about = window.SiloAskAbout.create({ open: aboutOpen, changed: paintAbout, say: function (m) { status(m, 'info', 4000); } });
     } catch (e) { /* asked as before */ }
   }

@@ -13,8 +13,9 @@
 // (silo-reply-match.mjs), written in columns of its own and marked in `_ai`.
 // A row waiting for either carries `_due` ({ n: tries, cols? }); `_full` is
 // that text, `_ai` what SILO wrote by column, `_miss` why it could not, and
-// `_look` which email a row's reply was last looked for by, and when, and
-// `_checks` what a person ticked before a payment (silo-build-brief.mjs).
+// `_look` which email a row's reply was last looked for by, and when. `_pick`
+// is the bill or PO a person chose for a row, by id (v2/record-links.mjs), and
+// `_checks` what they ticked before a payment (silo-build-brief.mjs).
 
 export const COLUMN_TYPES = ['text', 'money', 'number', 'percent', 'date', 'choice', 'person', 'checkbox', 'link', 'record'];
 export const BLOCK_TYPES = ['kpi', 'line', 'bars', 'table', 'grid', 'cards', 'checklist', 'notes', 'what_if', 'filters', 'brief', 'actions'];
@@ -26,7 +27,7 @@ export const FULL_MAX = 6000;
 export const FILL_LIMIT = 25;
 export const TRIES_MAX = 3;
 const BYTES_MAX = 850000;
-const MARKS = ['_source', '_manual', '_link', '_full', '_ai', '_due', '_miss', '_look', '_checks'];
+const MARKS = ['_source', '_manual', '_link', '_full', '_ai', '_due', '_miss', '_look', '_pick', '_checks'];
 
 const MAX_DEPTH = 6;
 const ID_KEY = /^(?:id|uuid|key|identifier|threadId|thread_id|messageId|message_id|number|slug)$/;
@@ -201,7 +202,7 @@ export function mergeRows(current, incoming, columns, mode = 'refresh', detail =
     if (!was) added += 1;
     const row = { ...r };
     for (const n of own) row[n] = was && n in was ? was[n] : (row[n] ?? '');
-    if (was) for (const k of ['_full', '_ai', '_due', '_miss', '_look', '_checks']) if (k in was) row[k] = was[k];
+    if (was) for (const k of ['_full', '_ai', '_due', '_miss', '_look', '_pick', '_checks']) if (k in was) row[k] = was[k];
     out.push(was ? row : newRow(row, columns, detail)); used.add(String(r._key));
   }
   for (const r of now) if (r._manual && !used.has(String(r._key))) out.push(r);

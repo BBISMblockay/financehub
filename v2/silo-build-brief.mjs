@@ -153,6 +153,7 @@ const NOTES = /^(my |our )?(notes?|comments?)$/i;
 const detailsOf = (row, pay, columns) => {
   const on = (columns || []).filter((c) => c.field || c.name === pay.changed || c.name === pay.column || (!['date', 'checkbox'].includes(c.type) && !NOTES.test(c.name) && !STATUS_NAME.test(plain(c.name))));
   const said = Object.fromEntries(on.filter((c) => !blank(row[c.name]) && row[c.name] !== false).map((c) => [c.field ? 'f:' + c.field : 'c:' + c.name, row[c.name]]));
+  if (row._pick?.bill) said['r:bill'] = String(row._pick.bill);   // the bill a person chose for it
   return briefMark([{ ...said, _key: '' }], Object.keys(said).map((name) => ({ name })));
 };
 const isTick = (t) => !!(t && typeof t === 'object' && t.by && t.at);

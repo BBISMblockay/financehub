@@ -15,7 +15,8 @@
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
  * the schedule runs (a verbatim copy, pinned by a test).
  */
-import * as C from './silo-build-core.mjs?v=9';
+import * as C from './silo-build-core.mjs?v=10';
+import { saidBy } from './record-links.mjs?v=2';
 import * as V from './silo-build-views.mjs?v=3';
 import * as B from './silo-build-brief.mjs?v=1';
 import * as R from './silo-reply-match.mjs?v=4';
@@ -568,6 +569,13 @@ export function laidOver(base, mine, now, lost = []) {
     const ticks = { ...r._checks }, hereT = m._checks || {}, thenT = w._checks || {};
     for (const [k] of B.CHECKS) if (!same(hereT[k], thenT[k])) { if (hereT[k]) ticks[k] = hereT[k]; else delete ticks[k]; }
     if (Object.keys(ticks).length) row._checks = ticks; else delete row._checks;
+    // The record a person chose here, over what the row held when it was read.
+    // The bill and the PO each by itself: another tab may have chosen the other.
+    if (!same(m._pick, w._pick)) {
+      const next = { ...r._pick };
+      for (const t of ['bill', 'po']) if (!same((m._pick || {})[t], (w._pick || {})[t])) { if ((m._pick || {})[t]) next[t] = m._pick[t]; else delete next[t]; }
+      if (Object.keys(next).length) row._pick = next; else delete row._pick;
+    }
     // A wait that ended or began here, unless the row's own changed there too.
     if (sameAsk && !same(m._due, w._due) && same(r._due, w._due)) for (const k of ['_due', '_miss']) { if (k in m) row[k] = m[k]; else delete row[k]; }
     return row;
@@ -598,7 +606,7 @@ export function sameDesign(a, b) {
 export function contextOf(build, mode, edited) {
   const { asks: _asks, words: _words, ...spec } = clone(build.spec);
   const instructions = Object.fromEntries(C.linesOf(build).filter((l) => l.text).map((l) => [l.key, l.text]));
-  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, _look, _checks, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
+  return { title: build.title, mode: mode === 'fork' ? 'fork' : 'revise', instructions, ...(edited ? { edited } : {}), spec, rows: (build.rows || []).slice(0, 30).map(({ _full, _ai, _due, _miss, _look, _pick, _checks, ...r }) => r), ...(mode !== 'fork' && build.id ? { id: build.id, version: build.version } : {}) };
 }
 
 /* What is stored. */
@@ -887,7 +895,7 @@ function drawSide(row, grid, ctl) {
   if (dl.children.length) box.appendChild(dl);
   const checks = drawChecks(row, grid, ctl); if (checks) box.appendChild(checks);
   const read = ctl.reading(row);
-  if (cellsOnly) return box;
+  if (cellsOnly) { const l = ctl.links(row, null); if (l) box.appendChild(l); return box; }
   if (row._full) {
     const m = C.splitMessage(row._full, C.rowSender(row, grid.columns));
     const body = el('div', 'sb-side-text', m.body); body.setAttribute('data-row-full', ''); box.appendChild(body);
@@ -899,9 +907,11 @@ function drawSide(row, grid, ctl) {
     const p = el('p', 'sb-error', read || row._miss || 'Not read yet'); box.appendChild(p);
     const again = btn('Try again', 'bcn-btn--ghost', () => ctl.readRow(row._key)); again.setAttribute('data-row-again', ''); box.appendChild(again);
   }
+  const about = read !== 'now' && ctl.links(row, box.querySelector('[data-row-full]')); if (about) box.appendChild(about);
   return box;
 }
 
+function saysAbout(td, x) { td.replaceChildren(...(x ? [x.words ? el('span', 'bcn-mono', x.words) : el('span', 'bcn-pill', x.possible + ' possible')] : [])); }
 function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
   const grid = build.spec.blocks.find((b) => b.type === 'grid');
   const card = el('section', 'bcn-card sb-grid');
@@ -947,6 +957,9 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
   });
   const actions = (grid.actions || []).filter((a) => !ctl.refuses(a.skill));
   const rows = build.rows || [];
+  // The bill or PO each email is about; an open row says it beside the table.
+  const about = open == null && ctl.about();
+  if (about) { const th = el('th', 'bcn-th-left rl-col', about.failed ? 'Record, not read' : 'Record'); th.style.width = '150px'; hr.appendChild(th); }
   // The last column holds row actions and a manual row's remove: only drawn
   // when a row has one, so an empty or read-only grid has no blank column.
   const actCol = rows.length > 0 && (actions.length > 0 || (canEdit && rows.some((r) => r._manual)));
@@ -987,6 +1000,10 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
       if (!ci && r._miss) { const m = el('span', 'bcn-pill sb-bad', r._miss); m.setAttribute('data-row-miss', ''); td.appendChild(m); }
       tr.appendChild(td);
     });
+    if (about) {
+      const td = el('td', 'rl-col'); td.setAttribute('data-row-about', ''); td.dataset.key = String(r._key);
+      saysAbout(td, about.get(String(r._key))); tr.appendChild(td);
+    }
     if (actCol) {
       const td = el('td', 'sb-td-act');
       actions.forEach((a) => {
@@ -1174,6 +1191,7 @@ export function mount(host, build, o) {
   if ((st.did && st.did.lines) || Object.keys(st.lines).length) st.panel = 'lines';
   if (build.id && !st.wait) st.saved = clone(st.build);
   const root = el('section', 'sb-build');
+  const records = o.records ? o.records() : null;
   root.setAttribute('data-silo-build', st.build.id || 'new');
   host.appendChild(root);
   const mine = () => !st.build.id || !st.build.created_by || st.build.created_by === o.userId;
@@ -1240,6 +1258,12 @@ export function mount(host, build, o) {
     try { const r = await o.db.from('silo_action_capabilities').select('capability, money').limit(2000); if (r.error) throw r.error; catalog = new Map((r.data || []).map((x) => [x.capability, x])); } catch (_) { asking = null; return; }
     if (root.isConnected && B.noMoney(st.build.spec)) quietDraw();
   })());
+  /** Details that changed, or another bill, are not what was checked: the ticks go, and the open row says so. */
+  function recheck(row) {
+    const g = grid(); if (row._checks && !B.heldChecks([row], g)[0]._checks) delete row._checks;
+    const box = g.pay && root.querySelector('[data-row-side="' + CSS.escape(String(row._key)) + '"] [data-row-checks]');
+    if (box) sayChecks(box, row, g);
+  }
   const refuses = (skill) => { if (!B.noMoney(st.build.spec)) return false; if (!catalog) { void learn(); return true; } return B.moneyAction(skill, catalog.get(skill)); };
 
   const ctl = {
@@ -1262,15 +1286,11 @@ export function mount(host, build, o) {
       const g = grid(), row = (st.build.rows || []).find((x) => String(x._key) === String(key)); if (!row || row[name] === v) return;
       const over = settled(row, g.columns), among = members();
       row[name] = v;
-      // Details that changed are not the ones that were checked.
-      if (row._checks && !B.heldChecks([row], g)[0]._checks) delete row._checks;
       const c = g.columns.find((x) => x.name === name) || {}, pick = c.type === 'choice' || c.type === 'checkbox';
       // A pick can move the row; a typed cell is left alone while it is typed in.
       const moved = among !== members();
       if (moved && !pick) refilter();
-      // The checks beside the table are about what the row says now.
-      const old = g.pay && root.querySelector('[data-row-side="' + CSS.escape(String(row._key)) + '"] [data-row-checks]');
-      if (old) sayChecks(old, row, g);
+      recheck(row);
       typedNow(pick && (moved || (g.pay && [g.pay.changed, g.pay.column].includes(name)) || over !== settled(row, g.columns) || (g.sort && g.sort.column === name)));
       if (pick && !root.contains(document.activeElement)) { const at = root.querySelector('tr[data-row="' + CSS.escape(String(row._key)) + '"] [aria-label="' + CSS.escape(name) + '"]'); if (at) at.focus({ preventScroll: true }); }
     },
@@ -1288,6 +1308,38 @@ export function mount(host, build, o) {
       if (row && !row._full && !row._miss) void ctl.readRow(key);
     },
     reading: (row) => st.reads[String(row._key)],
+    /** The bill or PO an email is about: only for rows read from a connected app. */
+    links(row, body) {
+      const g = grid();
+      if (!records || !fromApp(st.build) || row._manual) return null;
+      const key = String(row._key), now = () => (st.build.rows || []).find((r) => String(r._key) === key);
+      return records.panel(key, saidBy(row, g.columns).words, { text: body, edit: mine(), row: now, columns: () => grid().columns,
+        pick(type, id) {
+          const r = now(); if (!r) return;
+          const next = { ...r._pick }; if (id) next[type] = id; else delete next[type];
+          if (Object.keys(next).length) r._pick = next; else delete r._pick;
+          recheck(r);
+          typedNow(false);
+        } });
+    },
+    about() {
+      if (!records || !fromApp(st.build)) return null;
+      const list = (st.build.rows || []).filter((r) => !r._manual).slice(0, 200), sig = JSON.stringify(list.map((r) => [r._key, (r._full || '').length, r._pick]));
+      if (st.aboutSig !== sig) {
+        const run = st.aboutRun = {}; st.aboutSig = sig;
+        records.all(list, grid().columns).catch(() => Object.assign(new Map(), { failed: true })).then((m) => {
+          if (st.aboutRun !== run) return;
+          st.about = m;
+          // The column that is there says what was read now, also where that is
+          // nothing or could not be; a new one waits until nobody is typing.
+          const cells = [...root.querySelectorAll('[data-row-about]')], th = root.querySelector('th.rl-col');
+          cells.forEach((td) => saysAbout(td, m.get(td.dataset.key)));
+          if (th) th.textContent = m.failed ? 'Record, not read' : 'Record';
+          else if ((m.size || m.failed) && st.open == null && !root.contains(document.activeElement)) draw();
+        });
+      }
+      return st.about && (st.about.size || st.about.failed) ? st.about : null;
+    },
     async readRow(key) {
       const k = String(key), g = grid(), src = g && st.build.spec.sources.find((s) => s.id === g.source);
       if (!src || !g.detail || st.reads[k] === 'now') return;
@@ -1497,6 +1549,7 @@ export function mount(host, build, o) {
     st.data = out.data; st.readError = out.gridError; st.reading = false;
     showFigures();
     if (st.build.id && JSON.stringify(st.build.rows || []) !== before) { st.dirty = true; st.seq++; }
+    st.aboutSig = null; st.aboutRun = null; st.about = null;
     const got = readWords(rows, out, st.build);
     st.checked = { at: new Date(), ...got };
     if (got.ok && st.build.id && st.build.created_by === o.userId && reads && reads === whatItReads(st.build)) { try { global().localStorage.setItem(checkedKey(st.build.id), JSON.stringify({ at: st.checked.at.toISOString(), reads })); } catch { /* this device keeps nothing */ } }
@@ -2083,7 +2136,9 @@ export function mount(host, build, o) {
   function draw() {
     clearTimeout(st.refilter);
     // Turned off here or in another tab: what is open under it closes.
-    const off = B.noMoney(st.build.spec); if (off && !st.moneyOff && o.onMoney) void learn().then(() => { if (B.noMoney(st.build.spec)) o.onMoney(); }); st.moneyOff = off;
+    const off = B.noMoney(st.build.spec); if (off && !st.moneyOff && o.onMoney) void learn().then(() => { if (B.noMoney(st.build.spec)) o.onMoney(); });
+    if (off && !st.moneyOff && records) records.left();
+    st.moneyOff = off;
     root.textContent = '';
     headEl = el('header', 'sb-head');
     root.appendChild(headEl);
@@ -2132,6 +2187,7 @@ export function mount(host, build, o) {
       else if (b.type === 'notes') drawNotes(body, b, bi, ctl, canEdit);
       else if (b.type === 'what_if') drawWhatIf(body, b, bi, ctl);
     });
+    if (records && !root.querySelector('[data-row-links]') && st.open == null) records.left();
     wireGrid();
     // The cell the figures waited for went with this redraw.
     if (st.figuresLater && !typing()) setTimeout(() => { if (st.figuresLater && root.isConnected) { st.figuresLater = false; showFigures(); } }, 250);

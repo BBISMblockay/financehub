@@ -35,6 +35,7 @@ const MUTS = {
   // Only what a source gave is a detail.
   typedloose: ["(!['date', 'checkbox'].includes(c.type) && !NOTES.test(c.name) && !STATUS_NAME.test(plain(c.name)))", "c.type === 'money'"],
   // Details that changed and changed back are still checked.
+  otherbill: ["if (row._pick?.bill) said['r:bill'] = String(row._pick.bill);", ''],
   tickback: [' && t.of === detailsOf(r, grid.pay, grid.columns)', ''],
   // Changed bank details show nothing where the row is of another kind.
   hidden: ['if (!changed && (blank(', 'if ((blank('],
@@ -127,6 +128,7 @@ test('before it is paid: three ticks, each somebody\'s, and nothing else moves',
   r = B.ticking(r, pay, 'number', true, 'u1', '2026-12-30T10:00:00Z', COLS);
   assert.equal(look(r).verified, true);
   const { _checks, ...rest } = r; assert.deepEqual(rest, b, 'nothing on the row moved but the ticks'); assert.deepEqual(Object.keys(_checks), ['bill', 'sender', 'number']);
+  assert.equal(look({ ...r, _pick: { bill: 'b9' } }).verified, false, 'another bill chosen is not the one that was checked'); assert.equal(look({ ...r, _pick: { po: 'p1' } }).verified, true);
   assert.equal(look({ ...r, 'Bank changed': true }).verified, false, 'the details changed since, so nothing is confirmed');
   assert.deepEqual(B.ticking(B.ticking(b, pay, 'bill', true, 'u1', 'x', COLS), pay, 'bill', false, '', '', COLS), b);
   assert.deepEqual(look({ ...b, _checks: { bill: true, sender: {}, number: { by: 'u1' } } }).done, { bill: false, sender: false, number: false }, 'a tick nobody made is none');

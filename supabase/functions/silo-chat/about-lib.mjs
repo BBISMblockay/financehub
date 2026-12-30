@@ -9,7 +9,7 @@ const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 export const ROWS = 30;
 export const CELL = 4000;      // one email in full, near enough
 export const CONTENT = 16000;  // everything the item carries
-const PRIVATE = new Set(['_ai', '_due', '_miss', '_look', '_manual', '_key', '_checks']);
+const PRIVATE = new Set(['_ai', '_due', '_miss', '_look', '_pick', '_checks', '_manual', '_key']);
 
 const text = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
 const list = (v, n) => (Array.isArray(v) ? v.slice(0, n) : []);
