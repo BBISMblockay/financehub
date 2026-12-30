@@ -11,6 +11,8 @@
  * itself draws no chart library.
  */
 
+import * as V from './silo-build-views.mjs?v=2';
+
 const PAGE = new URL('../v3/dashboard.html', import.meta.url);
 // The canvas already has these, signed in and mounted.
 const HERE_ALREADY = /\/(config|nav-config|avatar|silo-chrome|v2-shell)\.js$|supabase-js/;
@@ -156,6 +158,14 @@ export function widgetsOf(build, data, figure = () => null) {
   // Made from the build's rows: named by the person, so no total is added for them.
   const own = build.spec.blocks.flatMap((b) => { const f = b.view && ['kpi', 'line', 'bars', 'table'].includes(b.type) ? figure(b) : null; return f ? [viewWidget(b, f)] : []; });
   out.push(...own);
+  // Placed by hand: every block has its spot, and nothing is added or moved.
+  if (V.isArranged(build)) {
+    const at = V.placed(build.spec.blocks), types = new Set(['kpi', 'line', 'bars', 'table']);
+    for (const b of build.spec.blocks) if (!types.has(b.type)) out.push({ id: b.id, title: b.title || b.type.replace(/_/g, ' '), visual_type: 'own', own: true, visual_config: {}, query_sql: '', layout: {}, sort_order: 0 });
+    out.forEach((w) => { w.layout = at.get(w.id); w.visual_config.arranged = 'custom'; });
+    out.sort((a, b) => a.layout.y - b.layout.y || a.layout.x - b.layout.x).forEach((w, i) => { w.sort_order = i; });
+    return out;
+  }
   // No figure named: the totals of what is drawn lead, as they did before.
   if (!out.some((w) => w.visual_type === 'kpi')) {
     const readable = (b) => rowsOf(b).length > 0;
@@ -193,6 +203,7 @@ function viewWidget(b, f) {
 export function tiles(node, o) {
   let runtime = null, closed = false, trying = null, seq = 0, reading = null, latest = null, ready = false, picked = null;
   const views = new Map();   // block id -> { rows, note, label } as drawn
+  let arranging = null;      // while its blocks are being moved: { moved(at), act(what, id) }
   node.classList.add('v3-board-reader');
   const isView = (id) => views.has(id);
   /** What was pressed on a figure made from rows: the figure, or one line of it. */
@@ -205,7 +216,11 @@ export function tiles(node, o) {
     return true;
   }
   const lineOf = (tr) => { const td = tr.querySelector('td'); return td ? (td.dataset.value !== undefined ? td.dataset.value : td.textContent) : null; };
-  const onClick = (e) => { const t = runtime && e.target.closest('.dw'); if (t && !pressed(e.target, t.dataset.widgetId)) reading.click(e, t.dataset.widgetId); };
+  const onClick = (e) => {
+    const t = runtime && e.target.closest('.dw'), act = t && e.target.closest('[data-tile-do]');
+    if (act) { if (act.dataset.tileDo !== 'move') step(t.dataset.widgetId, act.dataset.tileDo); return; }
+    if (t && !arranging && !t.classList.contains('dw--own') && !pressed(e.target, t.dataset.widgetId)) reading.click(e, t.dataset.widgetId);
+  };
   node.addEventListener('click', onClick);
   node.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.dw-kpi[role="button"], tbody tr[role="button"]')) { e.preventDefault(); e.target.click(); } });
   /** What a figure leaves out, under it, and that it can be pressed. */
@@ -224,8 +239,44 @@ export function tiles(node, o) {
     const k = t.querySelector('.dw-kpi[role="button"]'); if (k) k.setAttribute('aria-pressed', String(on));
     for (const r of t.querySelectorAll('tbody tr')) r.classList.toggle('is-picked', on && lineOf(r) === picked.value);
   }
+  /** The controls each block has while it is being placed. */
+  function tools() {
+    for (const w of runtime.getWidgets()) {
+      const box = node.querySelector('.dw[data-widget-id="' + CSS.escape(w.id) + '"] .dw-head-actions'); if (!box) continue;
+      box.replaceChildren(...[['move', '✥', 'Move', 'Arrow keys move it, Shift and arrow keys size it'], ['narrow', '−', 'Narrower'], ['wide', '+', 'Wider'], ...(o.fixed(w.id) ? [] : [['copy', '⧉', 'Copy'], ['remove', '×', 'Remove']])].map(([k, sign, word, tip]) => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'dw-icon-btn'; b.dataset.tileDo = k; b.textContent = sign; b.setAttribute('aria-label', word + ': ' + w.title); b.title = tip || word; return b;
+      }));
+    }
+  }
+  const itemOf = (id) => node.querySelector('.grid-stack-item[gs-id="' + CSS.escape(id) + '"]');
+  function step(id, what) {
+    if (what === 'copy' || what === 'remove') { arranging.act(what, id); return; }
+    const item = itemOf(id), n = item && item.gridstackNode; if (!n) return;
+    const near = (up) => [...node.querySelectorAll('.grid-stack-item')].map((e) => e.gridstackNode).filter((m) => m && m !== n && m.x < n.x + n.w && n.x < m.x + m.w && (up ? m.y + m.h <= n.y : m.y >= n.y + n.h)).sort((a, b) => (up ? b.y - a.y : a.y - b.y))[0];
+    const min = [n.minW || 2, n.minH || 2];
+    const to = { narrow: () => ({ w: Math.max(min[0], n.w - 1) }), wide: () => (n.x + n.w < 12 ? { w: n.w + 1 } : { x: Math.max(0, n.x - 1), w: Math.min(12, n.w + 1) }),
+      ArrowLeft: () => ({ x: Math.max(0, n.x - 1) }), ArrowRight: () => ({ x: Math.min(12 - n.w, n.x + 1) }),
+      // Past the next block, not into it: a gap would close up again.
+      ArrowUp: () => { const m = near(true); return m ? { y: m.y } : {}; }, ArrowDown: () => { const m = near(false); return m ? { y: m.y + m.h } : {}; },
+      shorter: () => ({ h: Math.max(min[1], n.h - 1) }), taller: () => ({ h: Math.min(30, n.h + 1) }) }[what]();
+    if (!Object.keys(to).length || Object.entries(to).every(([k, v]) => n[k] === v)) return;
+    // Wider takes the room from the block beside it, not the row below.
+    const beside = to.w > n.w && to.x === undefined && [...node.querySelectorAll('.grid-stack-item')].find((x) => { const m = x.gridstackNode; return m && m.y === n.y && m.x === n.x + n.w && m.w > (m.minW || 2); });
+    if (beside) { const m = beside.gridstackNode; runtime.grid.batchUpdate(); runtime.grid.update(beside, { x: m.x + 1, w: m.w - 1 }); runtime.grid.update(item, to); runtime.grid.commit(); } else runtime.grid.update(item, to);
+    if (arranging.said) arranging.said(id, { x: n.x, y: n.y, w: n.w, h: n.h });
+  }
+  node.addEventListener('keydown', (e) => {
+    const b = arranging && e.key.startsWith('Arrow') && e.target.closest('[data-tile-do="move"]'); if (!b) return;
+    e.preventDefault();
+    step(b.closest('.dw').dataset.widgetId, e.shiftKey ? { ArrowLeft: 'narrow', ArrowRight: 'wide', ArrowUp: 'shorter', ArrowDown: 'taller' }[e.key] : e.key);
+  });
+  /** What the page draws itself, put in the tiles that hold it. */
+  function fill() {
+    for (const t of node.querySelectorAll('.dw--own')) { const s = o.own && o.own(t.dataset.widgetId); if (s) t.querySelector('.dw-body').replaceChildren(s); }
+  }
+  const editNow = () => { const on = !!arranging && runtime.grid.getColumn() === 12; runtime.setEditable(on); if (on) tools(); };
   const ownFigure = (build) => (b) => (o.figure ? o.figure(build, b) : null);
-  node.addEventListener('input', (e) => reading && reading.input(e));
+  node.addEventListener('input', (e) => reading && !e.target.closest('.dw--own') && reading.input(e));
   return {
     async show(build, data) {
       const mine = ++seq;
@@ -246,6 +297,11 @@ export function tiles(node, o) {
       grid.className = 'grid-stack v3-tiles';
       node.replaceChildren(grid);
       runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, look, onDrawn: dress,
+        onLayoutChange: () => {
+          if (!arranging || runtime.grid.getColumn() !== 12) return;
+          const at = runtime.layout(); for (const w of runtime.getWidgets()) w.layout = at.get(w.id) || w.layout;
+          arranging.moved(at);
+        },
         // A line made from the tracker is no record of its own.
         onTable: o.onTable && ((w, ...rest) => (w.view ? undefined : o.onTable(w, ...rest))),
         onPoint: (o.onPoint || o.onPick) && ((w, p) => { if (w.view) { if (o.onPick) o.onPick(w.id, p.value); } else if (o.onPoint) o.onPoint(w, p); }) });
@@ -253,7 +309,10 @@ export function tiles(node, o) {
       const drawn = widgetsOf(build, data, figure);
       const rowsOf = (w) => { if (w.view) return views.get(w.id).rows; const s = build.spec.sources.find((x) => x.sql === w.query_sql); return (s && data[s.id] && data[s.id].rows) || []; };
       // A figure of the rows is pressed on its own, so none is folded into a chart.
-      await runtime.setWidgets(look && !views.size ? L.compose(drawn, rowsOf) : drawn);
+      const drawing = runtime.setWidgets(look && !views.size && !V.isArranged(build) ? L.compose(drawn, rowsOf) : drawn);
+      fill();
+      if (arranging) editNow();
+      await drawing;
       if (closed || mine !== seq) return;
       ready = true;
       // Changed while it was being drawn.
@@ -265,7 +324,7 @@ export function tiles(node, o) {
       latest = build;
       if (!ready || !runtime) return;
       for (const b of build.spec.blocks) {
-        const was = views.get(b.id), now = was && ownFigure(build)(b);
+        const was = views.get(b.id), now = was && b.view && ownFigure(build)(b);
         if (!now || JSON.stringify([was.rows, was.note]) === JSON.stringify([now.rows, now.note])) continue;
         views.set(b.id, now);
         void runtime.refreshWidget(b.id);
@@ -282,6 +341,8 @@ export function tiles(node, o) {
     whatIf: (fn) => { trying = fn; if (runtime) runtime.setOverlay(fn); },
     view: (id, patch) => runtime && runtime.setTableView(id, patch),
     filters: () => [],
+    /** Its blocks can be moved and sized until this is called with nothing. */
+    arrange(by) { arranging = by || null; if (ready && runtime) editNow(); },
     destroy() { closed = true; if (runtime) runtime.destroy(); },
   };
 }

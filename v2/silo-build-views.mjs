@@ -58,6 +58,31 @@ export function withIds(blocks) {
   });
 }
 
+/** A block's place on the build's grid of twelve, or null: { x, y, w, h }. */
+export function cleanAt(at) {
+  const n = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : null);
+  const x = n(at?.x, 0, 11), y = n(at?.y, 0, 999), w = n(at?.w, 1, 12), h = n(at?.h, 1, 30);
+  return x === null || y === null || !w || !h || x + w > 12 ? null : { x, y, w, h };
+}
+/** How big a block starts out. */
+export const SIZES = { kpi: [3, 2], line: [6, 4], bars: [6, 4], table: [12, 4], cards: [12, 5], grid: [12, 7], checklist: [6, 4], notes: [6, 3], what_if: [12, 5] };
+/** Where every block stands: its own place, and for one that has none the next
+ *  free line below the rest, in order. */
+export function placed(blocks) {
+  const out = new Map();
+  for (const b of blocks) { const at = cleanAt(b.at); if (at) out.set(b.id, at); }
+  let y = Math.max(0, ...[...out.values()].map((a) => a.y + a.h)), x = 0, tall = 0;
+  for (const b of blocks) {
+    if (out.has(b.id)) continue;
+    const [w, h] = SIZES[b.type] || [12, 3];
+    if (x + w > 12) { y += tall; x = tall = 0; }
+    out.set(b.id, { x, y, w, h });
+    x += w; tall = Math.max(tall, h);
+  }
+  return out;
+}
+export const isArranged = (build) => (build.spec.blocks || []).some((b) => !!b.at);
+
 /** A block's rule as stored: { view, show? }, or { why } it cannot be drawn. A
  *  column may be named as it was before a rename. */
 export function cleanView(raw, columns, type) {

@@ -149,6 +149,17 @@
       </div>`;
     }
     const title = widget.title || widget.report_title || 'Untitled';
+    // Drawn by whoever put it here: only its place on the grid is ours.
+    if (widget.own) {
+      return `
+      <div class="dw dw--own" data-widget-id="${esc(widget.id)}">
+        <header class="dw-head">
+          <div class="dw-head-text"><span class="dw-title">${esc(title)}</span></div>
+          <div class="dw-head-actions"></div>
+        </header>
+        <div class="dw-body dw-body--own" data-role="body"></div>
+      </div>`;
+    }
     const sub = [widget.report_title && widget.title && widget.title !== widget.report_title ? widget.report_title : '',
       basisText(widget)].filter(Boolean).join(' · ');
     return `
@@ -1076,6 +1087,7 @@
       // report check below -- otherwise the "no saved report attached"
       // notice would fire on a tile that correctly has none.
       if (widget.visual_type === 'section') { renderBody(widget, { rows: [] }); return 'static'; }
+      if (widget.own) return 'static';
       // An answer widget needs report_answer, never query_sql -- it has to
       // short-circuit before the query_sql check below, which would
       // otherwise fire "no stored SQL to run" on a widget that was never
@@ -1309,6 +1321,7 @@
       _default: { minW: 2, minH: 2, w: 6, h: 4 },
       kpi: { minW: 2, minH: 2, w: 3, h: 2 },
       section: { minW: 3, minH: 1, w: 12, h: 1 },
+      own: { minW: 3, minH: 2, w: 12, h: 4 },
       donut: { minW: 3, minH: 3, w: 4, h: 4 },
       table: { minW: 3, minH: 3, w: 6, h: 4 },
       matrix: { minW: 4, minH: 3, w: 8, h: 5 },

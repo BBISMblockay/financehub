@@ -17,7 +17,7 @@
  */
 import * as C from './silo-build-core.mjs?v=9';
 import { saidBy } from './record-links.mjs?v=2';
-import * as V from './silo-build-views.mjs?v=1';
+import * as V from './silo-build-views.mjs?v=2';
 import * as R from './silo-reply-match.mjs?v=5';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
@@ -138,6 +138,7 @@ export function normalise(raw) {
     if (b.type === 'what_if') return !!(b.calculation && global().SiloBeaconTrackers?.cleanCalculation?.(b.calculation));
     return false;
   }).slice(0, 12).filter((b, i, all) => !b.view || newer(b) || all.some((x) => x.type === 'grid')));
+  for (const b of blocks) if ('at' in b) { const at = V.cleanAt(b.at); if (at) b.at = at; else delete b.at; }
   if (!blocks.some((b) => !newer(b))) return null;
   const out = {
     title: raw.title.trim().slice(0, 100),
@@ -328,6 +329,13 @@ export function applyRevision(base, result, mode) {
   // SILO did not see what this page cannot draw, so it was not asked to go.
   for (const b of base.spec.blocks) if (newer(b) && !out.spec.blocks.some((x) => x.id === b.id && x.type === b.type)) out.spec.blocks.push(clone(b));
   out.spec.blocks = V.withIds(out.spec.blocks);
+  // A change by SILO leaves every block where the person put it.
+  for (const b of out.spec.blocks) {
+    delete b.at;
+    const old = base.spec.blocks.find((x) => x.id === b.id && x.type === b.type);
+    if (old && old.at) b.at = { ...old.at };
+    if (old && old.sum && old.value === b.value && b.source) b.sum = true;
+  }
   if (mode === 'fork') {
     for (const k of ['id', 'version', 'shared', 'created_by', 'last_run_at', 'last_run_outcome', 'last_run_note', 'last_run_added', 'updated_at', 'next_run_at']) delete out[k];
     if (base.id) out.forked_from = base.id;
@@ -488,11 +496,36 @@ const fillAsk = (b) => {
   return JSON.stringify(g ? sorted({ ...readAsk(b, g), purpose: (b.spec.words && b.spec.words.purpose && b.spec.words.purpose.t) || '', detail: g.detail || null,
     fills: g.columns.filter((c) => c.fill).map((c) => [c.name, c.type, c.options || null, c.fill]) }) : null);
 };
+/** The blocks this person moved, added or took away since `base`, over what
+ *  somebody else has saved since. What the other changed or added stays; an
+ *  added block that can't go in is named in `lost`. */
+function placesOver(base, mine, now, lost) {
+  const bare = ({ at: _at, ...b }) => JSON.stringify(sorted(b)), kind = ({ id: _id, ...b }) => bare(b), at = (b) => JSON.stringify(b.at ? sorted(b.at) : null);
+  const placed = (l) => JSON.stringify(l.map((b) => [b.id, at(b)]).sort()), free = ({ at: _at, ...b }) => b;
+  if (placed(base.spec.blocks) === placed(mine.spec.blocks)) return now.spec.blocks;
+  const was = new Map(base.spec.blocks.map((b) => [b.id, b])), here = new Map(mine.spec.blocks.map((b) => [b.id, b])), cols = (now.spec.blocks.find((b) => b.type === 'grid') || {}).columns || [];
+  // Handed back to SILO, or placed where the other has no places: all of it.
+  const reset = V.isArranged(base) && !V.isArranged(mine), whole = !V.isArranged(now), theirs = now.spec.blocks.filter((b) => !was.has(b.id)).map(kind);
+  const out = now.spec.blocks.filter((b) => here.has(b.id) || !was.has(b.id) || b.type === 'grid' || bare(b) !== bare(was.get(b.id))).map((b) => {
+    if (reset) return free(b);
+    const m = was.has(b.id) && here.get(b.id); if (!m || m.type !== b.type || (!whole && at(m) === at(was.get(b.id)))) return b;
+    return m.at ? { ...free(b), at: { ...m.at } } : free(b);
+  });
+  let n = Math.max(0, ...[...out, ...mine.spec.blocks].map((b) => Number(String(b.id).slice(1)) || 0));
+  for (const b of mine.spec.blocks) {
+    if (was.has(b.id) || theirs.includes(kind(b))) continue;
+    if (out.length >= BLOCKS_MOST || (b.type === 'kpi' && out.filter((x) => x.type === 'kpi').length >= KPIS_MOST)
+      || (b.view && !V.cleanView(b, cols, b.type).view) || (b.source && !now.spec.sources.some((x) => x.id === b.source))) { lost.push(b.title || b.type); continue; }
+    out.push({ ...clone(b), id: out.some((x) => x.id === b.id) ? 'b' + (n += 1) : b.id });
+  }
+  return out.length ? out : now.spec.blocks;
+}
 /** What this person typed since `base`, laid over what is saved now: by row and
  *  column where both still have them, with rows they added or took away. */
-export function laidOver(base, mine, now) {
+export function laidOver(base, mine, now, lost = []) {
   const out = clone(now), g = out.spec.blocks.find((b) => b.type === 'grid');
   if (base && JSON.stringify(sorted(designOf(base))) === JSON.stringify(sorted(designOf(now)))) out.spec = clone(mine.spec);
+  else if (base) out.spec.blocks = placesOver(base, mine, out, lost);
   if (!g) return out;
   const was = new Map(((base && base.rows) || []).map((r) => [String(r._key), r])), here = new Map((mine.rows || []).map((r) => [String(r._key), r]));
   const own = g.columns.filter((c) => !c.field).map((c) => c.name);
@@ -969,7 +1002,7 @@ export function figure(build, b) {
   const cols = (build.spec.blocks.find((x) => x.type === 'grid') || {}).columns || [];
   return { ...V.figureOf(b, build.rows || [], cols, { over: (r) => settled(r, cols) }), format: V.formatOf(b, cols) };
 }
-const CARDS_SHOWN = 24;
+const CARDS_SHOWN = 24, BLOCKS_MOST = 10, KPIS_MOST = 4;   // as many as SILO itself puts in one (silo-chat/build-lib.mjs)
 /** A cell as its words alone, the way the table draws it. */
 const cellWords = (c, v) => { const n = cellInput(c, v, null, true, true); return n.textContent; };
 function drawCards(host, build, b, ctl, only, open) {
@@ -1060,7 +1093,7 @@ function drawWhatIf(host, b, bi, ctl) {
 export function mount(host, build, o) {
   const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null, touched: false, problem: '', question: null, draft: o.changed === true,
     // `wait`: something here is only kept by Save. Without it, what is typed saves itself.
-    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, pick: null, lines: { ...(o.lines || {}) }, more: false, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
+    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, pick: null, lines: { ...(o.lines || {}) }, more: false, arranging: false, phone: false, moved: false, auto: false, before: null, away: [], toBlock: null, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
   delete st.build.did; delete st.build.edited; delete st.build.undone;
   // A change made from the instructions is shown where it was written, and
   // words whose change did not come back are still there to try again.
@@ -1238,23 +1271,29 @@ export function mount(host, build, o) {
   const notSaved = (m) => { st.problem = m; say(m, 'error'); };
   const whySaved = (e) => (/row-level security|permission|42501/i.test(String(e && e.message)) ? 'Not saved: your access does not allow this change.' : 'Not saved: ' + String(e && e.message || e));
   const kept = (row) => { st.saved = clone({ ...st.build, ...row }); delete st.saved.did; };
+  /** Being placed, with something in it that Done or Cancel has yet to save. */
+  const waiting = () => !!st.arranging && !!(st.moved || st.dirty);
   const itself = () => !st.wait && !!st.build.id && mine() && !!o.companyId;
   function soon() {
     clearTimeout(st.timer);
     if (itself() && st.dirty) st.timer = setTimeout(() => { void keep(); }, KEEP_AFTER_MS);
   }
-  /** What was typed on a saved build, saved. Where the build was saved again
+  /** What was typed on a saved build, saved; not while blocks are being placed,
+   *  which is no build yet. Where the build was saved again
    *  meanwhile (a run, another tab), it is laid over that. */
   function keep() {
     clearTimeout(st.timer);
-    if (!itself() || !st.dirty || st.saving) return keeping.get(st.build.id) || Promise.resolve();
+    // Left with nothing placed, and a row read for it has come in since.
+    if (st.arranging && !st.moved && st.dirty && !root.isConnected) void placedNow(false);
+    if (!itself() || !st.dirty || st.saving || st.arranging) return keeping.get(st.build.id) || Promise.resolve();
     const id = st.build.id, going = keepNow().finally(() => { if (keeping.get(id) === going) keeping.delete(id); });
     keeping.set(id, going);
     return going;
   }
   async function keepNow() {
     // A redraw only where something on it changed: nobody's typing is interrupted.
-    let over = !!st.problem;
+    let over = !!st.problem, redrawn = false;
+    st.lost = [];
     st.saving = true; st.problem = ''; flagHead();
     try {
       for (let tries = 0; ; tries++) {
@@ -1276,11 +1315,14 @@ export function mount(host, build, o) {
         if (tries >= 3) throw new Error('it keeps changing. Try again.');
         // Whatever is half typed counts as typed.
         const at = document.activeElement; if (at && root.contains(at) && at.blur) at.blur();
-        st.build = laidOver(st.saved, st.build, there); st.saved = clone(there); over = true;
+        const drawn = JSON.stringify(st.build.spec);
+        st.build = laidOver(st.saved, st.build, there, st.lost); st.saved = clone(there); over = true;
+        if (JSON.stringify(st.build.spec) !== drawn) redrawn = true;
       }
       if (o.onSaved) o.onSaved(clone(st.build));
     } catch (e) { notSaved(whySaved(e)); over = true; } finally {
       st.saving = false; if (over) draw(); else flagHead();
+      if (redrawn) showFigures();
       if (st.dirty && !st.problem) soon();
     }
   }
@@ -1385,10 +1427,13 @@ export function mount(host, build, o) {
 
   /** A redraw that waits for the cell being typed in. */
   function quietDraw() {
+    if (st.arranging) return;   // drawn when that is over
     const at = document.activeElement;
     if (!at || !root.contains(at) || !at.matches('.sb-cell, textarea, .sb-revise input, .sb-col-menu input')) { draw(); return; }
     at.addEventListener('blur', () => setTimeout(() => { if (root.isConnected) quietDraw(); }, 250), { once: true });
   }
+  /** The cell being typed in, if any. */
+  const typing = () => { const at = document.activeElement; return at && root.contains(at) && at.matches('.sb-body input, .sb-body textarea, .sb-body select, .sb-body [contenteditable]') ? at : null; };
   /** Another build takes this one's place: what is still being read for it goes nowhere. */
   const letGo = () => { st.turn = null; st.filling = 0; st.filled = null; st.reads = {}; };
   /** The rows waiting for SILO, a run's worth at a time. */
@@ -1577,7 +1622,7 @@ export function mount(host, build, o) {
   const gridRows = (g) => (st.build.rows || []).map((r) => ({
     ...Object.fromEntries(g.columns.filter((c) => c.field).map((c) => [c.field, r[c.name]])), ...(g.key && !r._manual ? { [g.key]: r._key } : {}) }));
   // Rows are worked on in one place for the whole build, tiles and grid alike.
-  const body = el('div', 'sb-body');
+  const body = el('div', 'sb-body'), page = body;
   let figures = null, work = null;
   const still = { refresh() {}, redraw() {}, whatIf() {}, view() {}, filters: () => [], filter() {} };
   const hasGrid = () => { const g = grid(); return !!(g && g.source); };
@@ -1591,17 +1636,135 @@ export function mount(host, build, o) {
    *  read as this person. */
   function showFigures() {
     const B = global().SiloBoards;
-    if (!B || !st.build.spec.blocks.some((b) => CHART[b.type])) { if (figures) { figures.tiles.destroy(); figures.node.remove(); figures = null; } return; }
+    if (!B || !arranged() && !st.build.spec.blocks.some((b) => CHART[b.type])) { if (figures) { figures.tiles.destroy(); figures.node.remove(); figures = null; } return; }
+    const fresh = !figures;
     if (!figures) {
       const node = el('div', 'sb-charts');
       node.setAttribute('data-build-figures', '');
       figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look,
+        own: (id) => slots.get(id), fixed: (id) => (st.build.spec.blocks.find((b) => b.id === id) || {}).type === 'grid',
         figure: (b, block) => (rowsHere() ? figure(b, block) : null), onPick: (id, value) => ctl.pick(id, value) }) };
     }
-    figures.tiles.show(clone(st.build), st.data).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });
+    // The tracker stands in one of these tiles, so nothing is drawn over a cell
+    // that is being typed in.
+    const at = !fresh && !st.arranging && arranged() && typing();
+    if (at) { if (!st.figuresLater) { st.figuresLater = true; at.addEventListener('blur', () => setTimeout(() => { if (st.figuresLater && root.isConnected) { st.figuresLater = false; showFigures(); } }, 250), { once: true }); } return; }
+    figures.node.classList.toggle('sb-phone', !!st.phone);
+    figures.tiles.arrange(st.arranging && !st.phone ? placing : null);
+    figures.tiles.show(clone(st.build), st.data).then(() => { if (st.toBlock) { const b = root.querySelector('.dw[data-widget-id="' + st.toBlock + '"]'); st.toBlock = null; if (b) { b.scrollIntoView({ block: 'nearest' }); const m = b.querySelector('[data-tile-do="move"]'); if (m) m.focus({ preventScroll: true }); } } }).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });
   }
 
-  let headEl = null;
+  /* ---------------------------------------------- its blocks, placed by hand */
+  const arranged = () => V.isArranged(st.build);
+  /** What this page draws itself, a holder for each block: in its tile once the
+   *  tiles are drawn, and under them until then. */
+  const slots = new Map();
+  const blocksNow = () => st.build.spec.blocks;
+  /** Where SILO puts everything when nobody has placed it. */
+  function automatic() {
+    const bare = blocksNow().map(({ at: _at, ...b }) => b), B = global().SiloBoards;
+    const drawn = B.widgetsOf({ ...st.build, spec: { ...st.build.spec, blocks: bare } }, st.data, (b) => (rowsHere() ? figure(st.build, b) : null));
+    // A total drawn over a chart is a block like any other from here on.
+    let n = Math.max(0, ...bare.map((b) => Number(b.id.slice(1)) || 0));
+    for (const w of drawn) {
+      const own = bare.find((b) => b.id === w.id);
+      if (own) { own.at = w.layout; continue; }
+      const src = st.build.spec.sources.find((s) => s.sql === w.query_sql);
+      if (src && bare.length >= BLOCKS_MOST) say(w.title + ' is left out: a build holds ' + BLOCKS_MOST + ' blocks.', 'warn');
+      else if (src) bare.push({ type: 'kpi', id: 'b' + (n += 1), title: w.title, source: src.id, value: w.visual_config.y_field, sum: true, at: w.layout });
+    }
+    const order = { cards: 0, grid: 1 }, at = V.placed([...bare].sort((a, b) => (order[a.type] ?? 0.5) - (order[b.type] ?? 0.5)));
+    return bare.map((b) => ({ ...b, at: at.get(b.id) }));
+  }
+  const placing = {
+    moved(at) {
+      for (const b of blocksNow()) { const now = at.get(b.id); if (now && JSON.stringify(now) !== JSON.stringify(b.at)) { b.at = V.cleanAt(now) || b.at; st.moved = true; st.auto = false; } }
+    },
+    said(id, at) { const b = blocksNow().find((x) => x.id === id); if (b && voice) voice.textContent = (b.title || b.type) + ': column ' + (at.x + 1) + ', row ' + (at.y + 1) + ', ' + at.w + ' wide, ' + at.h + ' high'; },
+    act(what, id) {
+      const b = blocksNow().find((x) => x.id === id); if (!b) return;
+      if (what === 'remove') {
+        if (blocksNow().length < 2) { say('A build keeps at least one block.', 'error'); return; }
+        st.build.spec.blocks = blocksNow().filter((x) => x !== b); st.away.push(b);
+        if (st.pick && st.pick.id === id) st.pick = null;
+        say((b.title || 'Block') + ' removed', 'info');
+        redrawPlaces();
+      } else addBlock({ ...clone(b), title: ((b.title || b.type.replace(/_/g, ' ')) + ' copy').slice(0, 80) });
+    },
+  };
+  function redrawPlaces(to) { st.moved = true; st.auto = false; st.toBlock = to || null; draw(); showFigures(); }
+  function addBlock(b) {
+    const all = blocksNow();
+    if (all.length >= BLOCKS_MOST) { say('A build holds ' + BLOCKS_MOST + ' blocks. Remove one first.', 'error'); return; }
+    if (b.type === 'kpi' && all.filter((x) => x.type === 'kpi').length >= KPIS_MOST) { say('A build holds ' + KPIS_MOST + ' figures. Remove one first.', 'error'); return; }
+    const back = st.away.indexOf(b); if (back >= 0) st.away.splice(back, 1);
+    const { at: was, ...made } = clone(b), most = Math.max(0, ...[...all, ...st.away].map((x) => Number(String(x.id).slice(1)) || 0));
+    if (back < 0) made.id = 'b' + (most + 1);
+    const at = V.placed([...all, made]).get(made.id);
+    made.at = was ? { ...at, w: was.w, h: was.h, x: Math.min(at.x, 12 - was.w) } : at;
+    st.build.spec.blocks = [...all, made];
+    say((made.title || 'Block') + (back < 0 ? ' added' : ' is back'), 'info');
+    redrawPlaces(made.id);
+  }
+  /** What can be added without asking SILO: [label, block]. */
+  function addable() {
+    const g = grid(), has = (b) => blocksNow().some((x) => x.type === b.type && JSON.stringify(x.view || null) === JSON.stringify(b.view || null));
+    const cols = g ? g.columns : [], title = (n, x) => (x + ' ' + n.toLowerCase()).slice(0, 80);
+    const views = !g ? [] : [['Open rows', { type: 'kpi', title: 'Open', view: { of: 'count', open: true } }],
+      ...cols.filter((c) => c.type === 'money').map((c) => ['Total ' + c.name, { type: 'kpi', title: title(c.name, 'Open'), view: { of: 'sum', column: c.name, open: true } }]),
+      ...cols.filter((c) => ['choice', 'person'].includes(c.type)).map((c) => ['By ' + c.name, { type: 'bars', title: title(c.name, 'By'), view: { of: 'count', by: c.name } }]),
+      ['Cards', { type: 'cards', title: 'Open', view: { open: true }, show: cols.slice(1, 4).map((c) => c.name) }]];
+    const made = views.flatMap(([l, b]) => { const v = V.cleanView(b, cols, b.type); return v.view && !has({ ...b, view: v.view }) ? [[l, { ...b, view: v.view, ...(v.show ? { show: v.show } : {}) }]] : []; });
+    return [...st.away.map((b) => ['Put back ' + (b.title || b.type), b]), ...made, ['Notes', { type: 'notes', title: 'Notes', text: '' }], ['Checklist', { type: 'checklist', title: 'Checklist', items: [] }]];
+  }
+  async function arrange() {
+    // What was just typed is saved first, on its own.
+    if (itself() && (st.dirty || st.saving)) { await keep(); if (st.problem) return; }
+    if (!global().SiloBoards) return;
+    await global().SiloBoards.parts();
+    if (st.arranging) return;
+    if (st.reading || st.saving) { say('Still ' + (st.reading ? 'reading' : 'saving') + '. Try again.', 'info'); return; }
+    if (!arranged()) {
+      const out = blocksNow().find((b) => CHART[b.type] && b.source && !((st.data || {})[b.source] || {}).rows);
+      if (out) { say((out.title || 'A figure') + ' could not be read. Refresh, then arrange.', 'error'); return; }
+    }
+    st.before = clone(blocksNow()); st.away = []; st.moved = st.phone = false; st.panel = null; st.question = null; st.open = null;
+    if (!arranged()) st.build.spec.blocks = automatic();
+    st.arranging = true; draw(); showFigures();
+    const d = root.querySelector('[data-arrange-done]'); if (d) d.focus();
+  }
+  /** Kept as placed, or put back as it was. */
+  async function placedNow(keepIt) {
+    if (!st.arranging) return;
+    const moved = keepIt && st.moved;
+    st.arranging = st.phone = false; if (!moved) st.build.spec.blocks = st.before;
+    // Reset and left at that: SILO places it again, and what comes later too.
+    else if (st.auto) st.build.spec.blocks = blocksNow().map(({ at: _at, ...b }) => b);
+    st.before = null; st.away = []; st.auto = false;
+    if (moved) { st.dirty = st.touched = true; st.seq++; }
+    st.moved = false; draw(); showFigures();
+    const a = root.querySelector('[data-build-arrange]'); if (a) a.focus();
+    if (!moved) { soon(); return; }
+    if (!itself()) { say('Save to keep it', 'info'); return; }
+    await keep();
+    if (st.problem) return;
+    if (st.lost && st.lost.length) say('Saved without ' + st.lost.join(', ') + ': this build was changed elsewhere.', 'warn'); else say('Arrangement saved', 'pos');
+  }
+  function placingBar(acts) {
+    const done = btn('Done', 'bcn-btn--primary', () => { void placedNow(true); }); done.setAttribute('data-arrange-done', '');
+    const add = el('select', 'bcn-field'); add.setAttribute('aria-label', 'Add a block'); add.setAttribute('data-arrange-add', '');
+    const list = addable(); add.append(el('option', null, '+ Add block'), ...list.map(([l], i) => { const op = el('option', null, l); op.value = String(i); return op; }));
+    add.firstChild.value = '';
+    add.addEventListener('change', () => { const b = list[Number(add.value)]; add.value = ''; if (b) addBlock(b[1]); });
+    const reset = btn('Reset', 'bcn-btn--ghost', () => { st.build.spec.blocks = automatic(); redrawPlaces(); st.auto = true; }); reset.setAttribute('data-arrange-reset', '');
+    const ph = btn('Phone', 'bcn-btn--ghost', () => { st.phone = !st.phone; draw(); showFigures(); }); ph.setAttribute('data-arrange-phone', ''); ph.setAttribute('aria-pressed', String(!!st.phone));
+    const back = btn('Cancel', 'bcn-btn--ghost', () => { void placedNow(false); }); back.setAttribute('data-arrange-cancel', '');
+    add.disabled = reset.disabled = !!st.phone;
+    voice = el('span', 'sb-voice'); voice.setAttribute('role', 'status');
+    acts.append(done, add, reset, ph, back, voice);
+  }
+
+  let headEl = null, voice = null;
   // An edit marks the build unsaved IN PLACE: a cell's change fires on blur,
   // which is the mousedown of whatever is pressed next, so rebuilding the
   // header there swallowed that press (edit a cell, then Refresh: nothing).
@@ -1668,6 +1831,7 @@ export function mount(host, build, o) {
     top.appendChild(pills);
     headEl.appendChild(top);
     const acts = el('div', 'sb-actions');
+    if (st.arranging) { placingBar(acts); headEl.appendChild(acts); return; }
     if (mine()) {
       if (!st.did) {
         const sv = btn(saveWords(), 'bcn-btn--primary', () => { void save(); });
@@ -1695,6 +1859,7 @@ export function mount(host, build, o) {
     if (mine()) {
       const sc = btn(b.schedule ? 'Schedule ✓' : 'Schedule', 'bcn-btn--ghost', () => { st.panel = st.panel === 'schedule' ? null : 'schedule'; draw(); });
       sc.setAttribute('data-build-schedule', ''); acts.appendChild(sc);
+      if (o.arrange && o.arrange() && global().SiloBoards) { const ar = btn('Arrange', 'bcn-btn--ghost sb-arrange', () => { void arrange(); }); ar.setAttribute('data-build-arrange', ''); acts.appendChild(ar); }
     }
     // What is pressed now and then, behind one button.
     let less = acts;
@@ -1727,6 +1892,7 @@ export function mount(host, build, o) {
   }
 
   async function change(t, edited) {
+    if (st.arranging) await placedNow(true);
     // What was just typed is saved first, so the change starts from it.
     if (itself() && st.dirty) await keep();
     const mode = mine() ? 'revise' : 'fork';
@@ -1744,6 +1910,11 @@ export function mount(host, build, o) {
     return true;
   }
 
+  /** Where a list was scrolled to, put back once it is drawn again. */
+  function scrolled(node) {
+    const at = ['.sb-grid-scroll', '.sv-list', '.sb-side'].map((q) => { const n = node.querySelector(q); return n && (n.scrollTop || n.scrollLeft) ? [q, n.scrollTop, n.scrollLeft] : null; }).filter(Boolean);
+    return () => at.forEach(([q, top, left]) => { const n = node.querySelector(q); if (n) { n.scrollTop = top; n.scrollLeft = left; } });
+  }
   /** The rows and cards alone, for a changed filter: what is being typed
    *  anywhere else in the build is not touched. */
   function drawRows() {
@@ -1793,7 +1964,17 @@ export function mount(host, build, o) {
     const canEdit = mine(), filter = filterNow();
     if (figures) { figures.tiles.pick(st.pick); figures.tiles.rows(st.build); }
     if (st.build.spec.blocks.some((b) => b.view && !newer(b)) && !st.reading && !rowsHere()) { const p = el('p', 'sb-muted', 'Its figures need rows only its owner can see'); p.setAttribute('data-build-unshown', ''); body.appendChild(p); }
+    const inPlaces = arranged();
+    body.classList.toggle('sb-arranged', inPlaces); root.classList.toggle('is-arranging', !!st.arranging);
+    for (const id of [...slots.keys()]) if (!inPlaces || !st.build.spec.blocks.some((b) => b.id === id && !CHART[b.type])) { slots.get(id).remove(); slots.delete(id); }
     st.build.spec.blocks.forEach((b, bi) => {
+      let body = page;
+      if (inPlaces && !CHART[b.type]) {
+        const was = slots.get(b.id), slot = was || el('div', 'sb-slot'), at = scrolled(slot);
+        body = slot; slot.textContent = ''; slot.inert = !!st.arranging; slots.set(b.id, slot);
+        if (!figures || !figures.node.contains(slot)) page.appendChild(slot);
+        queueMicrotask(at);
+      }
       if (b.type === 'grid') drawGrid(body, st.build, ctl, canEdit, st.readError, st.editing, st.open, filter);
       else if (b.type === 'cards') { if (rowsHere()) drawCards(body, st.build, b, ctl, filter && filter.keys, st.open); }
       else if (newer(b)) drawNewer(body, b);
@@ -1803,6 +1984,9 @@ export function mount(host, build, o) {
     });
     if (records && !root.querySelector('[data-row-links]') && st.open == null) records.left();
     wireGrid();
+    // The cell the figures waited for went with this redraw.
+    if (st.figuresLater && !typing()) setTimeout(() => { if (st.figuresLater && root.isConnected) { st.figuresLater = false; showFigures(); } }, 250);
+    if (st.arranging) return;
     const next = st.build.spec.next || [];
     const form = el('form', 'sb-revise');
     form.setAttribute('data-build-revise', '');
@@ -1841,9 +2025,10 @@ export function mount(host, build, o) {
   }
   return { root, get build() { return clone(st.build); }, get dirty() { return st.dirty; },
     /** Edited here, or a change to a saved build: not to be lost by leaving. */
-    get unsaved() { return mine() && loose() && (!!st.build.id || st.touched); },
+    get unsaved() { return mine() && (loose() && (!!st.build.id || st.touched) || waiting()); },
+    get placing() { return waiting(); },
     /** Typed and on its way to being saved by itself; `settle` does it now. */
-    get saving() { return st.dirty && !loose(); }, settle: keep, asked, save, refresh: run,
+    get saving() { return st.dirty && !loose() && !st.arranging; }, settle: keep, asked, save, refresh: run,
     /** One figure as drawn, for a question about something on it. */
     tile: (id) => (figures ? figures.tiles.tile(id) : null),
     /** An email not opened yet, read in full. */
@@ -1870,7 +2055,7 @@ export function mount(host, build, o) {
           (now.rows || []).forEach((r) => { if (!r._full && full.has(String(r._key))) r._full = full.get(String(r._key)); });
           // Saved again since it was opened, with nothing typed here: the page
           // shows what the question is about, not what it was.
-          if (now.version !== was && still() && !st.saving && !st.reading && !root.contains(document.activeElement)) {
+          if (now.version !== was && still() && !st.arranging && !st.saving && !st.reading && !root.contains(document.activeElement)) {
             letGo(); st.build = clone(now); st.did = st.base = st.offer = null; kept();
             const typed = root.querySelector('.sb-revise input').value; draw(); root.querySelector('.sb-revise input').value = typed;
             seq = st.seq; at = st.build; version = at.version; shown = st.data;
@@ -1886,7 +2071,7 @@ export function mount(host, build, o) {
       if (st.asking === turn && st.data === shown && same(now.spec.sources, st.build.spec.sources)) {
         const had = st.data || {}, failed = Object.keys(out.data).filter((k) => out.data[k].error);
         const next = { ...out.data, ...Object.fromEntries(failed.filter((k) => had[k]).map((k) => [k, had[k]])) };
-        if (Object.keys(next).some((k) => !same(next[k], had[k]))) { st.data = next; showFigures(); }
+        if (Object.keys(next).some((k) => !same(next[k], had[k]))) { st.data = next; if (!st.arranging) showFigures(); }
         const old = now.spec.blocks.filter((b) => CHART[b.type] && failed.includes(b.source) && (had[b.source] || {}).rows).map((b) => b.title);
         if (out.gridError && (st.build.rows || []).length) old.push(grid().title || st.build.title);
         if (old.length) say(old.filter(Boolean).join(', ') + ' could not be read just now and may be out of date.', 'warn');
@@ -1902,8 +2087,10 @@ export function mount(host, build, o) {
       return { build: now, asSaved: byPlace || fromApp(now), data: out.data, gridError: out.gridError };
     },
     /** Drawn again where nobody is typing. */
-    redraw() { if (!root.contains(document.activeElement)) draw(); },
-    schedule() { st.panel = 'schedule'; draw(); } };
+    redraw() { if (!st.arranging && !root.contains(document.activeElement)) draw(); },
+    schedule() { st.panel = 'schedule'; draw(); },
+    /** The header again, once a switch it depends on is known. */
+    head() { if (!st.arranging) paintHead(); } };
 }
 
 /* ------------------------------------------------------------ the list */
