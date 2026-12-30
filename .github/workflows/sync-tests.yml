@@ -373,6 +373,12 @@ on:
       # A tracker's findings and handing a record over.
       - 'scripts/tests/tracker-findings-handoffs-database.test.mjs'
       - 'supabase/migrations/20261229190000_tracker_findings_and_handoffs.sql'
+      - 'supabase/migrations/20261230060000_tracker_reply_notice.sql'
+      - 'supabase/verify_v2_schema.d/tracker_reply_notice.sql'
+      # A stale change is refused once (stale-change-refused-once-database.test.mjs).
+      - 'scripts/tests/stale-change-refused-once-database.test.mjs'
+      - 'supabase/migrations/20261230070000_stale_change_is_refused_once.sql'
+      - 'supabase/verify_v2_schema.d/stale_change_refused_once.sql'
       # What a board's row is and does (work-on-board-rows-database.test.mjs).
       - 'scripts/tests/work-on-board-rows-database.test.mjs'
       - 'supabase/migrations/20261223020000_work_on_board_rows.sql'
@@ -4428,6 +4434,14 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+
+      # Refused at once: 40001 is retried by the API layer without end.
+      - name: Execute stale-change refusal regressions
+        run: |
+          node --test scripts/tests/stale-change-refused-once-database.test.mjs
+          if STALE_ONCE_MUTATION=nothing node --test scripts/tests/stale-change-refused-once-database.test.mjs >/dev/null 2>&1; then
+            echo "::error::the suite passes with the retried code left in place"; exit 1
+          fi
 
       # What SILO is waiting on is read from the records, never stored; a PO goes
       # only to someone who can open it, against what the person saw.

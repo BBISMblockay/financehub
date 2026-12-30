@@ -10,6 +10,8 @@
   const cfg = window.__SILO_CONFIG__ || {};
   const cycle = new URLSearchParams(window.location.search).get('cycle');
   const text = (idName, value) => { id(idName).textContent = value; };
+  // Somebody saved first. The older code is what a database one step behind still says.
+  const stale = error => ['PT409','40001'].includes(error?.code);
   const labels = { hold:'Hold current pay', cpi:'Cost-of-living only', floor:'Market floor', option:'Market option',
     existing:'Confirm workbook entry', custom:'Custom base', defer:'Defer' };
   let db, review, personIndex = 0, summary = true, letterTab = false, letterDraft = null, life = 0, busy = false;
@@ -537,7 +539,7 @@
           const {data,error}=await db.rpc('owner_pay_review_save_letter',{p_cycle:cycle,p_expected:version,p_letter:content});
           if(session!==life)return;
           if(error?.code==='42501'){wipe('This review is no longer available for your session.');return;}
-          if(error?.code==='40001')return 'Someone else saved this letter. Copy your changes and reload.';
+          if(stale(error))return 'Someone else saved this letter. Copy your changes and reload.';
           if(error || !(data?.version>0))return 'Letter not saved. Try again.';
           review.letter=data;letterDraft=null;
           show();text('notice','Letter saved.');
@@ -676,7 +678,7 @@
           if(ticket!==life)return;
           if(result.error){
             if(result.error.code==='42501'){wipe('This review is no longer available for your session.');return;}
-            text('notice',result.error.code==='40001'?'Someone updated this decision. Reopen the review before saving again.':'Decision not saved. Check the selection, note, and active-status confirmation.');
+            text('notice',stale(result.error)?'Someone updated this decision. Reopen the review before saving again.':'Decision not saved. Check the selection, note, and active-status confirmation.');
             return;
           }
           p.decision=result.data;
@@ -701,7 +703,7 @@
         try {
           const result=await db.rpc('owner_pay_review_save_benefit_participation',{p_cycle:cycle,p_person:p.id,...args});
           if(session!==life)return;
-          if(result.error?.code==='40001')return 'Someone else updated these benefits. Reload before trying again.';
+          if(stale(result.error))return 'Someone else updated these benefits. Reload before trying again.';
           if(result.error?.code==='42501')return 'You no longer have access to edit benefits in this review.';
           if(result.error || typeof result.data?.support!=='string')return 'Benefit details were not saved. Check the selected plan and months, or reload the review.';
           p.support=result.data.support;
@@ -744,7 +746,7 @@
           {p_cycle:cycle,p_year:planYear,p_expected:review.benefits_import?.id||0,p_covered:covered,p_people:rows});
         if(session!==life)return 'Your session changed.';
         if(error?.code==='42501'){wipe('This review is no longer available for your session.');return;}
-        if(error?.code==='40001')return 'Someone else imported benefits. Reload before trying again.';
+        if(stale(error))return 'Someone else imported benefits. Reload before trying again.';
         if(error)return 'Benefits were not saved. Check the file and try again.';
         const done='Benefits saved for '+data.people+(data.people===1?' person':' people')+'. Letters updated: '+data.letters+
           (data.letters_kept?'. Left as they were: '+data.letters_kept:'')+'.';

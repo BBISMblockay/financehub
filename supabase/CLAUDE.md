@@ -78,6 +78,8 @@ most carry a decision that looks like a bug and is not.
 - **Ratios are pooled from their parts, never averaged.**
 - **Storage:** private bucket paths start with the PARENT row's id, and the policy is an `EXISTS` on the
   parent table. Do not copy another bucket's policy body.
+- **Refuse a stale change with `errcode = 'PT409'`, never `40001`**: PostgREST retries `40001` forever, so the page
+  hangs and the call keeps running after the person has gone (2026-12-30). `no-retried-refusals.test.mjs` holds it.
 - **A PostgREST embed over a pair with TWO foreign keys is refused outright** (PGRST201), before the
   query reaches Postgres. SILO's company-scoped twins make that pair ordinary: a child usually has
   both `parent_id` and a `(parent_id, company_entity_id)` twin to the same parent. So an embed
