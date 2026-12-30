@@ -71,7 +71,9 @@ if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.
 const transform = (rel, source) => {
   // With &hold in the address, finding the saved progress waits for the test.
   if (rel.endsWith('/v2' + CS)) source = source.replace("const saved = await o.db.from('onboarding_sessions')", "if (window.__HOLD_SETUP__) await window.__HOLD_SETUP__;\n      const saved = await o.db.from('onboarding_sessions')")
-    .replace("'use strict';", "'use strict'; if (location.search.includes('hold')) window.__HOLD_SETUP__ = new Promise((ok) => { window.__RELEASE_SETUP__ = ok; });");
+    .replace("'use strict';", "'use strict'; if (location.search.includes('hold')) window.__HOLD_SETUP__ = new Promise((ok) => { window.__RELEASE_SETUP__ = ok; });")
+    // Whether setup opens is decided once, here: the tests wait for that decision itself.
+    .replace('host, row, start, open,', 'host, row, open, start: () => (window.__SETUP_DECIDED__ = start()),');
   // The sign-in page wants a real project address and the two-step module's
   // answer; neither is under test here.
   if (rel.endsWith('pages/login.html')) source = source.replace('<script src="./mfa.js"></script>', `<script src="./mfa.js"></script><script>
@@ -150,12 +152,25 @@ const thread = (page) => page.$eval('#thread', (n) => n.textContent);
 const status = (page) => page.$eval('#status', (n) => (n.hidden ? '' : n.textContent));
 const inSetup = (page) => page.evaluate(() => !!document.querySelector('[data-head] [data-canvas-setup]'));
 const row = (page) => page.evaluate(() => { const r = document.querySelector('[data-head] [data-continue-setup]'); return r && !r.hidden ? r.textContent : ''; });
-/** Drawn when the session has been read, however long that takes here. */
-const offers = (page, words) => until(page, (w) => { const r = document.querySelector('[data-head] [data-continue-setup]'); return !!r && !r.hidden && r.textContent.includes(w); }, words);
 const sessionOps = (page) => page.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'onboarding_sessions').map((q) => q._op));
 const asks = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.name === 'silo-chat').length);
 const type = async (page, q) => { await page.fill('.tc-cmd input', q); await page.press('.tc-cmd input', 'Enter'); };
-const settled = (page) => page.waitForTimeout(900);
+/** Today has decided whether setup opens, and nothing more is being read. */
+const settled = async (page) => {
+  await page.waitForFunction(() => location.pathname !== '/v2/today.html' || !!window.__SETUP_DECIDED__, null, { timeout: 20000 });
+  await page.waitForFunction(() => Promise.resolve(window.__SETUP_DECIDED__).then(() => true), null, { timeout: 20000 });
+  await page.waitForTimeout(900);
+  const reads = () => page.evaluate(() => location.pathname + (window.__QUERIES__ || []).length + ':' + (window.__EDGE_CALLS__ || []).length);
+  let was = await reads();
+  for (let quiet = 0, left = 60; quiet < 4; left -= 1) {
+    if (!left) throw new Error('the page never stopped reading');
+    await page.waitForTimeout(150);
+    const now = await reads();
+    quiet = now === was ? quiet + 1 : 0;
+    was = now;
+  }
+};
+const rowSays = (page, t) => until(page, (x) => { const r = document.querySelector('[data-head] [data-continue-setup]'); return !!r && !r.hidden && r.textContent.includes(x); }, t);
 /** Saves land in the fixture, as they do in a database. */
 const remember = (page) => page.evaluate(() => {
   window.__FIXTURE_UPDATE_RETURNS__ = (table, patch) => {
@@ -282,9 +297,13 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
       await page.evaluate(() => { window.__SILO_CONFIG__.ensureActiveCompany = async () => ({ id: 'other', title: 'Other Co' }); });
       const saves = async () => (await sessionOps(page)).filter((o) => o === 'update').length;
       const before = await saves();
-      await press(page, '#chips', 'These look right'); await settled(page);
-      await press(page, '#chips', 'These look right'); await settled(page);
-      yes((await status(page)).includes('changed in another tab'));
+      // The message leaves by itself after a few seconds, so it is read as each press lands.
+      for (let n = 0; n < 2; n += 1) {
+        await page.evaluate(() => { document.querySelector('#status').hidden = true; });
+        await press(page, '#chips', 'These look right');
+        await until(page, () => { const n = document.querySelector('#status'); return !n.hidden && n.textContent.includes('changed in another tab'); });
+      }
+      await settled(page);
       same(await saves(), before);
     });
     await page.close();
@@ -319,8 +338,8 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     let page = await on({ onboarding_sessions: session({ status: 'deferred', step: 'dashboard' }) });
     await settled(page);
     await check('one who put it off is not pulled in, and can pick it up', async () => {
+      await rowSays(page, 'Continue setup');
       same(await inSetup(page), false);
-      await offers(page, 'Continue setup');
       await page.$eval('[data-continue-setup]', (n) => n.click());
       await talking(page);
       yes((await thread(page)).includes('I will finish this later.'));
@@ -370,8 +389,8 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
     let page = await on({ entities: company(NEW, { created_by: 'the-founder' }), ...IMPORTED });
     await settled(page);
     await check('a second owner is not sent back through a setup with a store in it', async () => {
+      await rowSays(page, 'Set up your workspace');
       same(await inSetup(page), false);
-      await offers(page, 'Set up your workspace');
       yes(!(await sessionOps(page)).includes('insert'));
     });
     await page.close();
@@ -389,8 +408,8 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
       await page.fill('.tc-cmd input', 'What did we');
       await page.evaluate(() => window.__RELEASE_SETUP__());
       await settled(page);
+      await rowSays(page, 'Continue setup');
       same(await inSetup(page), false);
-      await offers(page, 'Continue setup');
     });
     await page.close();
     });

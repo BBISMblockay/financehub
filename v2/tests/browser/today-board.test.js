@@ -930,11 +930,37 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
 
     R.test('switching audience recomposes the loop instead of reloading it', async () => {});
     const apBefore = (await where()).find((n) => n.travel === 'ap');
+    // A move is over in under a second, so each is written down as it starts, and
+    // the page's own clock stands still but for a small step at each redraw: every
+    // redraw while the checks answer then lands mid-move, however long it took.
+    await loops.evaluate(() => {
+      window.__MOVES__ = []; window.__DRAWN__ = [];
+      const animate = Element.prototype.animate;
+      let clock = performance.now();
+      performance.now = () => clock;
+      Element.prototype.animate = function (frames, opts) {
+        const run = animate.call(this, frames, opts);
+        this.__run = run;
+        window.__MOVES__.push({ travel: this.getAttribute('data-travel'), key: this.getAttribute('data-node'),
+          frames: run.effect.getKeyframes().map((k) => String(k.transform)) });
+        return run;
+      };
+      const seen = new WeakSet();
+      const watch = new MutationObserver(() => {
+        const n = document.querySelector('.tc-node[data-node="m.owed"]');
+        if (!n || seen.has(n)) return;
+        seen.add(n);
+        clock += 20;
+        window.__DRAWN__.push(n.__run ? Number(n.__run.currentTime) : null);
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+      window.__REAL_TIME__ = () => { watch.disconnect(); Element.prototype.animate = animate; delete performance.now; };
+    });
     await loops.click('.tb-segbtn[data-audience="executive"]');
     await loops.waitForFunction(() => {
       const h = document.querySelector('.tb-decision-head');
       return !!h && h.textContent.indexOf('is owed against') >= 0
-        && document.querySelectorAll('.tc-node[data-node^="m."]').length >= 4;
+        && document.querySelectorAll('.tc-node[data-node^="m."]').length >= 4 && window.__DRAWN__.length > 1;
     });
     R.eq(await loops.$$eval('.tb-segbtn', (ns) => ns.map((n) => n.getAttribute('aria-pressed')).join(',')),
       'false,true', 'the pill moves with the press');
@@ -945,28 +971,30 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     // was rather than simply appear in its new slot.
     const moved = await loops.evaluate(() => {
       const n = document.querySelector('.tc-node[data-travel="ap"]');
-      const a = (n.getAnimations && n.getAnimations()) || [];
-      const k = a.length ? a[0].effect.getKeyframes() : [];
-      return { key: n.getAttribute('data-node'), at: n.getAttribute('transform'),
-        running: a.length, first: k.length ? String(k[0].transform) : '' };
+      return { key: n.getAttribute('data-node'), at: n.getAttribute('transform') };
     });
+    const moves = await loops.evaluate(() => window.__MOVES__);
+    const travelled = moves.filter((m) => m.travel === 'ap' && m.key === 'm.owed');
     R.eq(moved.key, 'm.owed', 'the node on the new loop is the new loop\'s own check');
     R.ok('it was moved to a new slot', moved.at !== apBefore.at);
-    R.ok('and it travels there, rather than reappearing', moved.running > 0);
-    const was = (apBefore.at.match(/translate\(([-\d.]+),([-\d.]+)\)/) || []).slice(1).map(Number);
+    R.ok('and it travels there, rather than reappearing', travelled.length > 0);
     // The browser normalises the keyframe ("438.0px" reads back as "438px"),
-    // so the two points are compared as numbers.
-    const from = (moved.first.match(/translate\(\s*([-\d.]+)px,\s*([-\d.]+)px\)/) || []).slice(1).map(Number);
+    // so the points are compared as numbers.
+    const point = (t) => (String(t).match(/translate\(\s*([-\d.]+)(?:px)?,\s*([-\d.]+)(?:px)?\)/) || []).slice(1).map(Number);
+    const near = (a, b) => a.length === 2 && b.length === 2 && Math.abs(a[0] - b[0]) < 0.2 && Math.abs(a[1] - b[1]) < 0.2;
+    const [first, last] = [travelled[0]?.frames[0], travelled[0]?.frames.slice(-1)[0]].map(point);
     R.ok('from exactly where it was drawn before, not from the middle of the ring',
-      was.length === 2 && from.length === 2
-      && Math.abs(from[0] - was[0]) < 0.2 && Math.abs(from[1] - was[1]) < 0.2,
-      JSON.stringify({ was, from }));
+      near(first, point(apBefore.at)), JSON.stringify({ was: apBefore.at, first }));
+    R.ok('to where it now belongs', near(last, point(moved.at)), JSON.stringify({ at: moved.at, last }));
+    // The ring is drawn again as each check answers: the move goes on from where it had got to.
+    const redraws = await loops.evaluate(() => { window.__REAL_TIME__(); return window.__DRAWN__; });
+    R.ok('the ring was drawn again mid-move', redraws.length > 1, JSON.stringify(redraws));
+    R.ok('and each time the move carries on, never landing early or starting over',
+      redraws.every((t, i) => t !== null && (i === 0 || t > redraws[i - 1])), JSON.stringify(redraws));
     // An area that was not on the last ring has nowhere to travel from.
-    const fresh = await loops.evaluate(() => {
-      const n = document.querySelector('.tc-node[data-travel="cash"]');
-      return n ? ((n.getAnimations && n.getAnimations()) || []).length : -1;
-    });
-    R.eq(fresh, 0, 'a node new to this loop is drawn where it belongs, with no travel invented for it');
+    R.eq(await loops.locator('.tc-node[data-travel="cash"]').count(), 1, 'the new loop has an area the old one did not');
+    const fresh = moves.filter((m) => m.travel === 'cash').length;
+    R.eq(fresh, 0, 'a node new to this loop is redraws where it belongs, with no travel invented for it');
 
     // An audience is a VIEW. Switching it changes which checks run and never
     // how they are scoped: every query still carries this workspace, and no
