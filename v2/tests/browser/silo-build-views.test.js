@@ -249,7 +249,7 @@ async function page0(suite) {
     await n.click('[data-build-save]');
     await until(n, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'), null, 12000).catch(() => {});
     const saved = await n.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'silo_builds' && q._op === 'update').map((q) => JSON.stringify(q)).pop() || '');
-    R.ok('and saved as it was', saved.includes('"links":["m1"]') && saved.includes('"brief"'), saved.slice(0, 400));
+    R.ok('and saved as it was', saved.includes('"links":["m1"]') && saved.includes('"gauge"'), saved.slice(0, 400));
     await n.close();
 
     R.test('7. somebody else\'s rows, not here', async () => {});

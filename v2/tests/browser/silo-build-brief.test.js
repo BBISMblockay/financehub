@@ -38,6 +38,10 @@ const MUTATIONS = {
   moneyopens: ['/silo-builds.mjs', "if (refuses(a.skill)) {", 'if (false) {'],
   // A catalog that could not be read lets everything through.
   blindok: ['/silo-builds.mjs', 'if (!catalog) { void learn(); return true; }', 'if (!catalog) { void learn(); return false; }'],
+  // A task from a build has no way back.
+  taskalone: ['/silo-builds.mjs', "'/v2/today.html?canvas=beacon&build=' + st.build.id", "'/v2/today.html'"],
+  // Everybody sees it.
+  taskopen: ['/silo-builds.mjs', 'created_by: o.userId, is_private: true })', 'created_by: o.userId })'],
   // The checks are not asked for.
   nochecks: ['/silo-builds.mjs', 'const pay = B.checksOf(row, grid.pay);', 'const pay = null;'],
   // A tick is not kept by another tab's save.
@@ -62,16 +66,16 @@ const GRID = { type: 'grid', id: 'b1', title: 'Messages', source: 'C1', key: 'id
   { name: 'Subject', type: 'text', field: 'subject' }, { name: 'From', type: 'text', field: 'from' }, { name: 'Kind', type: 'choice', options: ['Reply', 'Bill', 'Info'] }, { name: 'Amount', type: 'money' }, { name: 'Due', type: 'date' },
   { name: 'Bank changed', type: 'checkbox' }, { name: 'Status', type: 'choice', options: ['New', 'Done'], default: 'New' }] };
 const BLOCKS = [{ type: 'filters', id: 'b2', columns: ['Kind', 'Due'] }, { type: 'brief', id: 'b3', title: 'Today', view: { open: true } }, { type: 'kpi', id: 'b4', title: 'Open items', view: { of: 'count', open: true } },
-  { type: 'cards', id: 'b5', title: 'Open', view: { open: true }, show: ['From'] }, { type: 'actions', id: 'b6', title: 'Do', items: [{ skill: 'create_task', label: 'Create a task' }, { skill: 'approve_payment_request', label: 'Approve a bill' }, { skill: 'file_invoice_as_payment_request', label: 'File it' }] }, GRID];
+  { type: 'cards', id: 'b5', title: 'Open', view: { open: true }, show: ['From'] }, { type: 'actions', id: 'b6', title: 'Do', items: [{ skill: 'create_silo_task', label: 'Create a task' }, { skill: 'approve_payment_request', label: 'Approve a bill' }, { skill: 'file_invoice_as_payment_request', label: 'File it' }] }, GRID];
 const BUILD = (more = {}) => ({ id: B1, title: 'Executive watch', company_entity_id: CO.id, created_by: USER, version: 3, shared: false, updated_at: '2026-12-29T10:00:00Z', schedule: null,
   spec: { kind: 'tracker', sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 'search_threads', arguments: { query: 'newer_than:2d' } }], blocks: JSON.parse(JSON.stringify(BLOCKS)), ...more }, rows: ROWS() });
-const CATALOG = [{ capability: 'create_task', money: false }, { capability: 'approve_payment_request', money: true }, { capability: 'file_invoice_as_payment_request', money: false }];
+const CATALOG = [{ capability: 'create_silo_task', money: false }, { capability: 'approve_payment_request', money: true }, { capability: 'file_invoice_as_payment_request', money: false }];
 const TABLES = (build = BUILD(), meta = { build_briefs: 'on' }) => ({ entities: [{ id: CO.id, title: 'Acme', entity_key: 'acme', meta }],
   profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin', is_active: true, active_company_id: CO.id }], entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }],
   silo_today_checks: [], silo_board_areas: [], silo_today_record_sources: [], silo_today_watch_offers: [], silo_today_watch_mutes: [], company_settings: [{ company_entity_id: CO.id, logo_url: null }],
   silo_today_kept: [], silo_chat_saved_reports: [], silo_chat_responses: [], report_email_schedules: [], supported_business_timezones: [], silo_action_capabilities: CATALOG,
   silo_build_versions: [], dashboard_filter_views: [], beacon_chats: [], dashboards_v: [], dashboard_widgets_v: [], silo_builds: [build] });
-const RPC = { chat_run_readonly_query: () => [], silo_business_timezone: () => 'America/Los_Angeles' };
+const RPC = { silo_operation_on_for_me: () => true, chat_run_readonly_query: () => [], silo_business_timezone: () => 'America/Los_Angeles' };
 const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms || 8000 });
 const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700); await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true }); } };
 const kpi = (page, want) => until(page, (w) => ((document.querySelector('.dw[data-widget-id="b4"] .dw-kpi-value') || {}).textContent || '').trim() === w, want).then(() => true, () => false);
@@ -138,23 +142,41 @@ const brief = (page) => page.evaluate(() => window.__FIXTURE_TABLES__.silo_build
     await p.locator('[data-build-grid] tr[data-row="m4"] [aria-label="Amount"]').fill('900'); await p.locator('[data-build-grid] tr[data-row="m4"] [aria-label="Amount"]').press('Tab'); await until(p, () => !!document.querySelector('[data-brief-old]'));
     await p.click('[data-brief-all="1"]'); R.eq(await subjects(p), 'm1 m2 m4 m5', 'all of a line\'s rows at once'); R.has(await text(p, '[data-build-filter]'), 'Today');
 
+    R.test('7. a task that leads back to the build', async () => {});
+    await p.click('[data-build-action="create_silo_task"]'); await shot(p, 'brief-6-task'); await p.fill('[data-build-task] [aria-label="Task"]', 'Ask the mill about 2041'); await p.click('[data-task-create]'); await until(p, () => !!document.querySelector('[data-task-open]'));
+    const t = await p.evaluate(() => window.__QUERIES__.filter((q) => q._op === 'insert' && q.table === 'launch_tasks').map((q) => q.rows)[0]);
+    R.eq([t.task_title, t.is_private, t.assigned_to_user_id, t.company_entity_id, t.notes.split('\n')[0]], ['Ask the mill about 2041', true, USER, CO.id, 'Build: Executive watch']); R.has(t.notes, '/v2/today.html?canvas=beacon&build=' + B1);
+    R.eq(await p.evaluate(() => window.__QUERIES__.filter((q) => q._op === 'insert' && q.table === 'launch_tasks').length), 1); await p.click('[data-build-task] button:has-text("Close")'); R.eq(await p.locator('[data-build-task]').count(), 0);
+
     R.test('4. no money actions', async () => {});
-    R.eq(await p.$$eval('[data-build-action]', (l) => l.map((x) => x.dataset.buildAction)), ['create_task', 'approve_payment_request', 'file_invoice_as_payment_request']);
+    R.eq(await p.$$eval('[data-build-action]', (l) => l.map((x) => x.dataset.buildAction)), ['create_silo_task', 'approve_payment_request', 'file_invoice_as_payment_request']);
     await p.click('[data-build-more]'); await p.click('[data-build-money]'); await until(p, () => document.querySelectorAll('[data-build-action]').length === 1);
-    R.eq(await p.$$eval('[data-build-action]', (l) => l.map((x) => x.dataset.buildAction)), ['create_task'], 'the marked one, and the one the catalog does not mark'); await p.waitForTimeout(1200);
+    R.eq(await p.$$eval('[data-build-action]', (l) => l.map((x) => x.dataset.buildAction)), ['create_silo_task'], 'the marked one, and the one the catalog does not mark'); await p.waitForTimeout(1200);
     R.eq(await p.evaluate(() => window.__FIXTURE_TABLES__.silo_builds[0].spec.money), 'off'); await shot(p, 'brief-4-nomoney'); R.eq(p.errors, []); await p.close();
     // A press that got through anyway is refused too, and so is anything while the catalog is not known.
-    const g = GRID.columns, act = { ...BUILD({ money: 'off' }) }; act.spec.blocks.find((b) => b.type === 'grid').actions = [{ skill: 'create_task', label: 'Task', name_column: 'Subject' }, { skill: 'approve_payment_request', label: 'Approve', name_column: 'Subject' }]; void g;
+    const g = GRID.columns, act = { ...BUILD({ money: 'off' }) }; act.spec.blocks.find((b) => b.type === 'grid').actions = [{ skill: 'create_silo_task', label: 'Task', name_column: 'Subject' }, { skill: 'approve_payment_request', label: 'Approve', name_column: 'Subject' }]; void g;
     const m = await open(TABLES(act)); await until(m, () => !!document.querySelector('[data-build-action]'));
-    R.eq(await m.$$eval('tr[data-row="m2"] [data-row-action]', (l) => l.map((x) => x.dataset.rowAction)), ['create_task'], 'on a row too');
+    R.eq(await m.$$eval('tr[data-row="m2"] [data-row-action]', (l) => l.map((x) => x.dataset.rowAction)), ['create_silo_task'], 'on a row too');
     const tried = await m.evaluate(async (b) => { const host = document.createElement('div'); document.body.append(host); const opened = [], db = { from: () => ({ select: () => ({ limit: async () => ({ data: null, error: { message: 'down' } }) }) }) };
       const c = window.SiloBuilds.mount(host, b, { db, companyId: 'x', userId: 'test-user', openReview: (s) => opened.push(s), setStatus() {} }); await new Promise((r) => setTimeout(r, 200));
-      const n = host.querySelectorAll('[data-build-action]').length, refused = [c.refuses('create_task'), c.refuses('approve_payment_request')]; host.remove(); return [n, refused, opened]; }, act);
+      const n = host.querySelectorAll('[data-build-action]').length, refused = [c.refuses('create_silo_task'), c.refuses('approve_payment_request')]; host.remove(); return [n, refused, opened]; }, act);
     R.eq(tried, [0, [true, true], []], 'where the catalog cannot be read, nothing is offered');
-    const late = await m.evaluate(async (b) => { const host = document.createElement('div'); document.body.append(host); const opened = [], said = [], db = { from: () => ({ select: () => ({ limit: async () => ({ data: [{ capability: 'approve_payment_request', money: true }, { capability: 'create_task', money: false }], error: null }) }) }) };
+    const late = await m.evaluate(async (b) => { const host = document.createElement('div'); document.body.append(host); const opened = [], said = [], db = { from: () => ({ select: () => ({ limit: async () => ({ data: [{ capability: 'approve_payment_request', money: true }, { capability: 'create_silo_task', money: false }], error: null }) }) }) };
       const free = JSON.parse(JSON.stringify(b)); delete free.spec.money; const c = window.SiloBuilds.mount(host, free, { db, companyId: 'x', userId: 'test-user', briefs: () => true, openReview: (s) => opened.push(s), setStatus: (t) => said.push(t) });
       const old = host.querySelector('[data-build-action="approve_payment_request"]'); host.querySelector('[data-build-money]').click(); await new Promise((r) => setTimeout(r, 200)); old.click(); void c; host.remove(); return [opened, said.at(-1)]; }, act);
     R.eq(late, [[], 'This build has no money actions.'], 'a button drawn before is refused'); R.eq(m.errors, []); await m.close();
+
+    R.test('8. added and placed without asking SILO', async () => {});
+    const bare = BUILD(); bare.spec.blocks = bare.spec.blocks.filter((b) => !['filters', 'brief', 'actions'].includes(b.type));
+    const ar = await open(TABLES(bare, { build_briefs: 'on', build_arrange: 'on' })); await ar.click('[data-build-arrange]'); await until(ar, () => !!document.querySelector('[data-arrange-add]'));
+    for (const l of ['Filters', 'Brief', 'Create a task']) { await ar.selectOption('[data-arrange-add]', { label: l }); await ar.waitForTimeout(300); }
+    R.eq(await ar.$$eval('[data-arrange-add] option', (o) => o.map((x) => x.textContent).filter((x) => ['Filters', 'Brief', 'Create a task'].includes(x))), [], 'one of each');
+    await shot(ar, 'brief-7-arranging'); await ar.click('[data-arrange-done]'); await until(ar, () => window.__SAVES__ === 1);
+    const placed = await ar.evaluate(() => window.__FIXTURE_TABLES__.silo_builds[0].spec.blocks.filter((b) => ['filters', 'brief', 'actions'].includes(b.type)).map((b) => [b.type, !!b.at, b.columns || b.view || b.items[0].skill]));
+    R.eq(placed, [['filters', true, ['Kind', 'Due', 'Bank changed', 'Status'].slice(0, placed[0][2].length)], ['brief', true, { open: true }], ['actions', true, 'create_silo_task']]);
+    await ar.click('[data-brief-write]'); await until(ar, () => document.querySelectorAll('.sb-brief-line').length === 2); await ar.selectOption('[data-filter="Kind"]', '=Bill'); R.eq(await cards(ar), 'm2');
+    await ar.waitForTimeout(500); await shot(ar, 'brief-8-arranged');
+    R.eq(await ar.$$eval('[data-build-brief], [data-build-filters], [data-build-actions]', (l) => l.filter((x) => x.scrollWidth > x.clientWidth + 1).length), 0, 'nothing is cut off at the side'); R.eq(ar.errors, []); await ar.close();
 
     R.test('3 and 6. nothing to take, and off', async () => {});
     const e = await open(TABLES(), { body: { ok: true, lines: [{ t: 'Trust me.', rows: ['zz'] }], stopped: null } }); await e.click('[data-brief-write]'); await until(e, () => /Not written/.test((document.querySelector('#status') || {}).innerText || ''));

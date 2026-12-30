@@ -1,6 +1,6 @@
 import { TILES_TOOL, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
 import { cleanAbout, aboutMessage, aboutWords, aboutLog, holdsPrivate, withheldAudit } from './about-lib.mjs';
-import { BUILD_TOOL, buildToolFor, viewsOn, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
+import { BUILD_TOOL, buildToolFor, viewsOn, briefsOn, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, beaconSkillUnfilled, readBeaconSkillChoice, scrubInternalNames } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
 import { TRACKER_TOOL, ARTIFACT_KINDS, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
@@ -2452,7 +2452,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const trackerReads = new Set(['run_sql', 'run_silo_report', 'describe_relations']);
     // Blocks made from a tracker's own rows, where the workspace has them on.
     const trackerViews = viewsOn(workspaceMeta, buildContext);
-    const buildTool = buildToolFor(trackerViews);
+    const buildBriefs = briefsOn(workspaceMeta, buildContext);
+    // A build's button may also make a task: the build has its own card for it.
+    if (buildBriefs && beaconSkillOffer(nativeSkillRows)?.eligible?.has('task_create')) buildSkills.add('create_silo_task');
+    const buildTool = buildToolFor(trackerViews, buildBriefs);
     const tools = trackerRequest ? [...baseTools.filter(t => trackerReads.has(t.name)), buildTool,
         ...(buildMayReadApps ? CONNECTION_TOOLS.filter(t => t.name === 'call_connected_tool') : [])]
       : actionMode && connectionsSection ? [...CONNECTION_TOOLS]
@@ -3596,7 +3599,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }
         if (use.name === BUILD_TOOL.name && (trackerRequest || tilesOffered)) {
           const leftOut: Array<{ title: string; type: string; why: string }> = [];
-          let cleaned = cleanBuild(use.input, { queryLog, queriesRun, appReads, context: buildContext, skills: buildSkills, leftOut: leftOut as never[], views: trackerViews });
+          let cleaned = cleanBuild(use.input, { queryLog, queriesRun, appReads, context: buildContext, skills: buildSkills, leftOut: leftOut as never[], views: trackerViews, briefs: buildBriefs });
           // The route decided the kind (tech pack, plan, what-if…), not the model;
           // a what-if build without its calculation is no what-if at all.
           if (cleaned && trackerRequest && ARTIFACT_KINDS.includes(artifactKind as string)) cleaned = { ...cleaned, spec: { ...cleaned.spec, kind: artifactKind as string } };

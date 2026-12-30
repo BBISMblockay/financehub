@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { BUILD_TOOL, buildToolFor, viewsOn, BUILD_RULE, RECORD_KEYS, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
+import { BUILD_TOOL, buildToolFor, viewsOn, briefsOn, BUILD_RULE, RECORD_KEYS, cleanBuild, cleanBuildContext, buildContextMessage, revisionOf, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 
 const SALES = 'select sum(net_sales) as net_sales from sales_by_day';
 const log = [{ result_id: 'R1', ok: true }, { result_id: 'R2', ok: false }, { result_id: 'R3', ok: true }];
@@ -306,4 +306,40 @@ test('a change keeps every block where the person put it, and never tells the mo
   const by = Object.fromEntries(made.spec.blocks.map((b) => [b.title, b]));
   assert.deepEqual([by['All net'].at, by['All net'].sum], [{ x: 0, y: 0, w: 4, h: 2 }, true], 'renamed, it stays, and stays a total');
   assert.equal(by.Notes.at, undefined, 'a place off the grid is none'); assert.equal(by.Next.at, undefined, 'a new block has no place of its own');
+});
+
+const WITH = (blocks, more = {}, grid = {}) => ({ title: 'Executive watch', ...more, blocks: [...blocks, { type: 'grid', title: 'Messages', source: 'C1', key: 'id',
+  columns: [{ name: 'Subject', field: 'subject' }, { name: 'Kind', type: 'choice', options: ['Reply', 'Bill'] }, { name: 'Due', type: 'date' }, { name: 'Changed', type: 'checkbox', fill: 'bank details changed' }], ...grid }] });
+const PARTS = [{ type: 'filters', filter_by: ['Kind', 'Due'] }, { type: 'brief', title: 'Today' }, { type: 'actions', title: 'Do', actions: [{ skill: 'create_task', label: 'Create a task' }, { skill: 'made_up' }] }];
+
+test('off, filters, a brief and buttons are not offered or made', () => {
+  assert.equal(briefsOn({}, null), false); assert.equal(briefsOn({ build_briefs: 'on' }, null), true);
+  assert.equal(briefsOn({}, { spec: { blocks: [{ type: 'brief' }] } }), true, 'a build that has some is still changed whole');
+  for (const views of [false, true]) { const said = JSON.stringify(buildToolFor(views)); assert.ok(!/filter_by|no_money|"brief"|"filters"/.test(said.replace('"kind"', '')) || /enum/.test(said)); assert.ok(!buildToolFor(views).input_schema.properties.blocks.items.properties.type.enum.includes('brief')); }
+  const leftOut = []; const b = cleanBuild(WITH(PARTS, { no_money: true }, { pay: { column: 'Kind', is: ['Bill'] } }), { appReads: [gmail], leftOut, views: true, skills: new Set(['create_task']) });
+  assert.deepEqual(b.spec.blocks.map((x) => x.type), ['grid']); assert.equal(leftOut.length, 3); assert.equal(b.spec.money, undefined); assert.equal(b.spec.blocks[0].pay, undefined);
+});
+
+test('on, they stand on the grid, and SILO never hands over a brief\'s words', () => {
+  const leftOut = [];
+  const b = cleanBuild(WITH([PARTS[0], { ...PARTS[1], lines: [{ t: 'All paid.', rows: ['1'] }], of: 'x' }, PARTS[2]], { no_money: true }, { pay: { column: 'Kind', is: ['Bill'], changed: 'Changed' } }), { appReads: [gmail], leftOut, briefs: true, skills: new Set(['create_task']) });
+  const by = Object.fromEntries(b.spec.blocks.map((x) => [x.type, x]));
+  assert.deepEqual([leftOut, by.filters.columns, by.brief.view, by.brief.lines, by.actions.items, by.grid.pay, b.spec.money],
+    [[], ['Kind', 'Due'], { open: true }, undefined, [{ skill: 'create_task', label: 'Create a task' }], { column: 'Kind', is: ['Bill'], changed: 'Changed' }, 'off']);
+  const why = (blocks) => { const out = []; cleanBuild(WITH(blocks), { appReads: [gmail], leftOut: out, briefs: true }); return out.map((x) => x.why).join(' | '); };
+  assert.match(why([{ type: 'filters', filter_by: ['Owner'] }]), /no column "Owner"/); assert.match(why([PARTS[2]]), /listed review skills/);
+  assert.ok(buildToolFor(true, true).input_schema.properties.blocks.items.properties.type.enum.includes('brief'));
+  assert.ok(JSON.stringify(buildToolFor(true, true)).includes('never call one verified'));
+});
+
+test('a change keeps the brief\'s words, the checks and "no money actions", which only a person lifts', () => {
+  const made = cleanBuild(WITH(PARTS, { no_money: true }, { pay: { column: 'Kind', is: ['Bill'] } }), { appReads: [gmail], briefs: true, skills: new Set(['create_task']) });
+  Object.assign(made.spec.blocks.find((x) => x.type === 'brief'), { lines: [{ t: 'Mill asks for a reply.', rows: ['1'] }], of: '1-abc' });
+  const context = cleanBuildContext({ title: made.title, mode: 'revise', spec: made.spec, rows: [{ _key: '1', _checks: { bill: { by: 'u' } } }] });
+  const shown = buildContextMessage(context); assert.ok(!/Mill asks|1-abc|_checks/.test(shown), 'neither the words nor the ticks are shown to the model');
+  const again = cleanBuild({ title: 'Executive watch', no_money: false, blocks: [{ type: 'brief', title: 'Today' }, { type: 'filters' }, { type: 'grid', source: 'S1', key: 'id', columns: [{ name: 'Subject', field: 'subject' }, { name: 'Sort', from: 'Kind', type: 'choice', options: ['Reply', 'Bill'] }, { name: 'Due', type: 'date' }] }] }, { context, briefs: true });
+  const by = Object.fromEntries(again.spec.blocks.map((x) => [x.type, x]));
+  assert.deepEqual([again.spec.money, by.brief.lines, by.brief.of, by.filters.columns, by.grid.pay], ['off', [{ t: 'Mill asks for a reply.', rows: ['1'] }], '1-abc', ['Sort', 'Due'], { column: 'Sort', is: ['Bill'] }]);
+  const other = cleanBuild({ title: 'Executive watch', blocks: [{ type: 'brief', title: 'Today', view: { where: [{ column: 'Kind', is: ['Bill'] }] } }, { type: 'grid', source: 'S1', key: 'id', columns: made.spec.blocks.find((x) => x.type === 'grid').columns }] }, { context, briefs: true });
+  assert.equal(other.spec.blocks.find((x) => x.type === 'brief').lines, undefined, 'about other rows, it is written again');
 });

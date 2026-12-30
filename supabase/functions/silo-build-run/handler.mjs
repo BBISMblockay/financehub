@@ -180,7 +180,7 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
     const stored = check(await store(merged.rows, outcome, note, merged.added, current.version));
     if (stored === true) {
       // Stored as the next version, unless nothing in it changed.
-      try {
+      if ((spec.blocks || []).some((b) => b?.type === 'brief')) try {
         const held = check(await db.from('silo_builds').select('version,spec').eq('id', build.id).maybeSingle());
         if (held && [current.version, current.version + 1].includes(held.version)) await briefsFor({ db, build: { ...build, spec: held.spec }, version: held.version, grid, rows: merged.rows, fetchImpl, ai, deadline, clock });
       } catch { /* the old brief stays, and says so */ }

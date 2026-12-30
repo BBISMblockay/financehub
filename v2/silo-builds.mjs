@@ -333,6 +333,8 @@ export function applyRevision(base, result, mode) {
   // SILO did not see what this page cannot draw, so it was not asked to go.
   for (const b of base.spec.blocks) if (newer(b) && !out.spec.blocks.some((x) => x.id === b.id && x.type === b.type)) out.spec.blocks.push(clone(b));
   out.spec.blocks = V.withIds(out.spec.blocks);
+  // Only a person allows money actions again.
+  if (base.spec.money === 'off') out.spec.money = 'off';
   // A change by SILO leaves every block where the person put it.
   for (const b of out.spec.blocks) {
     delete b.at;
@@ -1315,6 +1317,8 @@ export function mount(host, build, o) {
     setCalculation(bi, calc) { st.build.spec.blocks[bi].calculation = calc; typedNow(); },
     openReview(a, r) {
       if (refuses(a.skill)) { say('This build has no money actions.', 'error'); return; }
+      // SILO's own task has a card here, so it can say which build it is from.
+      if (a.skill === 'create_silo_task') { newTask(a, r); return; }
       if (o.openReview) o.openReview(a.skill, r ? String(r[a.name_column] ?? '').slice(0, 150) : '');
     },
   };
@@ -1585,6 +1589,35 @@ export function mount(host, build, o) {
     draw();
   }
 
+  /** A task from this build, or one of its rows: private to the person, with
+   *  the way back to the build in its notes. */
+  function newTask(a, r) {
+    if (!st.build.id) { say('Save the build first.', 'error'); return; }
+    const about = r ? String(r[a.name_column] ?? '').replace(/\s+/g, ' ').trim() : '', from = document.activeElement;
+    const box = el('div', 'bcn-card sb-panel sb-new-task'); box.setAttribute('data-build-task', ''); box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'New task');
+    const title = el('input', 'bcn-field'), due = el('input', 'bcn-field');
+    title.maxLength = 200; title.value = about.slice(0, 200); title.setAttribute('aria-label', 'Task'); title.placeholder = 'Task'; due.type = 'date'; due.setAttribute('aria-label', 'Due');
+    const shut = () => { st.panel = st.task = null; draw(); if (from && from.isConnected) from.focus(); };
+    const go = btn('Create task', 'bcn-btn--primary', async () => {
+      const name = title.value.trim(); if (!name || go.disabled) return;
+      go.disabled = true;
+      try {
+        const may = await o.db.rpc('silo_operation_on_for_me', { p_capability: 'create_silo_task' });
+        if (may.error || may.data !== true) throw new Error('This is turned off for you in this workspace.');
+        const notes = 'Build: ' + (st.build.title || 'Build') + (about ? ' · ' + about : '') + '\n' + location.origin + '/v2/today.html?canvas=beacon&build=' + st.build.id;
+        const made = await o.db.from('launch_tasks').insert({ company_entity_id: o.companyId, task_title: name, status: 'open', assigned_to_user_id: o.userId, due_date: due.value || null, notes, created_by: o.userId, is_private: true }).select('id').single();
+        if (made.error) throw new Error('The task was not created. ' + made.error.message);
+        const open = el('a', 'bcn-btn bcn-btn--ghost', 'Open task'); open.href = '/v2/tasks.html?task=' + encodeURIComponent(made.data.id); open.setAttribute('data-task-open', '');
+        const x = btn('Close', 'bcn-btn--ghost', shut);
+        box.replaceChildren(el('span', null, 'Task created: ' + name), open, x); x.focus(); say('Task created', 'pos');
+      } catch (e) { go.disabled = false; say(String((e && e.message) || e), 'error'); }
+    });
+    go.setAttribute('data-task-create', '');
+    title.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+    box.append(title, due, go, btn('Cancel', 'bcn-btn--ghost', shut));
+    st.panel = 'task'; st.task = box; draw(); title.focus();
+  }
+
   function schedulePanel() {
     const box = el('div', 'bcn-card sb-panel');
     box.setAttribute('data-build-schedule-panel', '');
@@ -1766,6 +1799,12 @@ export function mount(host, build, o) {
       ...cols.filter((c) => ['choice', 'person'].includes(c.type)).map((c) => ['By ' + c.name, { type: 'bars', title: title(c.name, 'By'), view: { of: 'count', by: c.name } }]),
       ['Cards', { type: 'cards', title: 'Open', view: { open: true }, show: cols.slice(1, 4).map((c) => c.name) }]];
     const made = views.flatMap(([l, b]) => { const v = V.cleanView(b, cols, b.type); return v.view && !has({ ...b, view: v.view }) ? [[l, { ...b, view: v.view, ...(v.show ? { show: v.show } : {}) }]] : []; });
+    const one = (t) => blocksNow().some((x) => x.type === t), by = cols.filter((c) => ['choice', 'checkbox', 'date'].includes(c.type)).slice(0, B.FILTERS_MAX).map((c) => c.name);
+    if (g && o.briefs && o.briefs()) {
+      if (by.length && !one('filters')) made.push(['Filters', { type: 'filters', title: 'Filters', columns: by }]);
+      if (!one('brief')) made.push(['Brief', { type: 'brief', title: 'Brief', view: { open: true } }]);
+      if (!one('actions')) made.push(['Create a task', { type: 'actions', title: 'Actions', items: [{ skill: 'create_silo_task', label: 'Create a task' }] }]);
+    }
     return [...st.away.map((b) => ['Put back ' + (b.title || b.type), b]), ...made, ['Notes', { type: 'notes', title: 'Notes', text: '' }], ['Checklist', { type: 'checklist', title: 'Checklist', items: [] }]];
   }
   async function arrange() {
@@ -1954,7 +1993,7 @@ export function mount(host, build, o) {
       sh.setAttribute('data-build-share', '');
       const vs = btn('Versions', 'bcn-btn--ghost', () => { shut(); st.panel = st.panel === 'versions' ? null : 'versions'; draw(); if (st.panel && !st.versions) loadVersions(); });
       vs.setAttribute('data-build-versions', '');
-      const mo = btn(b.spec.money === 'off' ? 'Allow money actions' : 'No money actions', 'bcn-btn--ghost', () => { shut(); if (st.build.spec.money === 'off') delete st.build.spec.money; else st.build.spec.money = 'off'; typedNow(true); say(st.build.spec.money === 'off' ? 'Money actions are off in this build' : 'Money actions are allowed in this build', 'info'); });
+      const mo = btn(b.spec.money === 'off' ? 'Allow money actions' : 'No money actions', 'bcn-btn--ghost', () => { shut(); if (st.build.spec.money === 'off') delete st.build.spec.money; else st.build.spec.money = 'off'; if (o.onMoney) o.onMoney(); typedNow(true); say(st.build.spec.money === 'off' ? 'Money actions are off in this build' : 'Money actions are allowed in this build', 'info'); });
       mo.setAttribute('data-build-money', ''); if (o.briefs && o.briefs()) menu.append(sh, vs, mo); else menu.append(sh, vs); more.append(open, menu); acts.appendChild(more);
     }
     if (b.id) {
@@ -2032,6 +2071,7 @@ export function mount(host, build, o) {
     const line = changeLine();
     if (line) root.appendChild(line);
     if (st.panel === 'schedule') root.appendChild(schedulePanel());
+    if (st.panel === 'task' && st.task) root.appendChild(st.task);
     if (st.panel === 'lines') root.appendChild(linesPanel());
     if (st.panel === 'versions') root.appendChild(versionsPanel());
     const told = mine() && o.noticeLine && o.noticeLine(st.build);

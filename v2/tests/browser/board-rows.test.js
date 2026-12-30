@@ -101,7 +101,7 @@ const MUTATIONS = {
   // Its button opens the record and leaves the person to find the review.
   needsopen: [W, 'if (want) go(want);', ''],
   // The record's own actions wait for the catalog to be read.
-  holdsback: [W, '    const mine = type.row_actions || [];', '    await catalog(); const mine = type.row_actions || [];'],
+  holdsback: [W, '    const mine = (type.row_actions || []).filter(may);', '    await catalog(); const mine = (type.row_actions || []).filter(may);'],
   // What Today found about a record here goes unsaid.
   nostories: [W, 'for (const s of o.stories()) {', 'for (const s of []) {'],
   // "Not now" is forgotten.
@@ -134,6 +134,8 @@ const MUTATIONS = {
   fullscreen: [W, 'seen.get(id)?.[2];', "o.root.querySelector('.dw[data-widget-id=\"' + CSS.escape(id) + '\"] [data-role=\"body\"]');"],
   // Full screen, the tile is never read again.
   fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
+  // "No money actions" stops at the build's own buttons.
+  moneyrows: [W, "const may = (a) => !a || !(o.refuses && o.refuses(a));", 'const may = () => true;'],
   // A build's rows are words only.
   buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look,', 'setStatus: say, onPoint: o.onPoint, look: o.look,'],
   // The rows of a list SILO made are words only.
@@ -616,6 +618,14 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await until(build, () => !!document.querySelector('[data-build-figures] tbody tr') && !document.querySelector('[data-build-figures] [data-old]'));
     R.eq(await build.evaluate(() => [/2027-04-04/.test(document.querySelector('[data-build-figures]').innerText), !!document.querySelector('[data-what-if]')].join()), 'true,true', '14. a refresh keeps the date being tried');
     await build.close();
+    // Set to "no money actions", its records offer none either.
+    const N = TABLES(); N.silo_builds[0].spec.money = 'off'; N.silo_action_capabilities = [...(N.silo_action_capabilities || []), { capability: 'create_silo_task', money: false, active: true, service_kind: 'runner', inputs: { type: 'object' } }];
+    const poor = await suite.open(CANVAS, N, opts());
+    await poor.getByRole('button', { name: 'Workflows', exact: true }).click(); await poor.getByRole('button', { name: 'Boards', exact: true }).click(); await poor.getByRole('button', { name: 'Bills build', exact: true }).click();
+    await until(poor, () => document.querySelectorAll('[data-build-figures] .tc-row-open').length === 2);
+    await poor.click('[data-build-figures] .tc-row-open'); await poor.waitForSelector('[data-build-figures] .tc-row-acts button'); await poor.waitForTimeout(400);
+    R.eq(await poor.$$eval('[data-build-figures] .tc-row-acts button, [data-build-figures] .tc-row-rest button', (l) => l.map((x) => x.textContent).filter((t) => t !== 'More')), ['Create a task…'], 'no money actions on its records');
+    await shot(poor, 'row-nomoney'); await poor.close();
 
     R.test('16. so do the rows of a list SILO made, with no tiles beside it', async () => {});
     const G = TABLES();

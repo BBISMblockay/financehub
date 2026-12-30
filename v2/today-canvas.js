@@ -4149,7 +4149,9 @@
       openReview: openBuildReview, arrange: function () { return !!S.mayArrange; }, briefs: function () { return !!S.mayBrief; },
       openBuild: function (model) { openSiloBuild(model); },
       ask: function (t) { submitCanvasQuestion(t); },
-      rowWork: function (node, board) { state.work = rowWork(node, board); return pickable(function () { return placeOf(state); }, state.work.table).table; },
+      rowWork: function (node, board) { state.work = rowWork(node, board, function (a) { return state.buildCtl ? state.buildCtl.refuses(a) : (buildOf(state).spec || {}).money === 'off'; }); return pickable(function () { return placeOf(state); }, state.work.table).table; },
+      // A record left open may hold what is no longer allowed here.
+      onMoney: function () { if (state.work) state.work.close(false); },
       onPoint: pick.point, onGrid: pick.grid,
       noticeLine: function (b) { return S.items && S.items.noticeLine(b); }, freshRows: function (id) { return S.items && S.items.freshRows(id); },
       // A change SILO made to a saved build is not saved until the person saves it.
@@ -4265,10 +4267,10 @@
   }
   /** The rows of the boards and builds on screen, as records to work on. */
   function works() { return [S.board && S.board.work, S.siloBuild && S.siloBuild.work].filter(Boolean); }
-  function rowWork(root, board) {
+  function rowWork(root, board, refuses) {
     var companyId = S.company && S.company.id, userId = S.userId;
     var here = function () { return S.company?.id === companyId && S.userId === userId; };
-    return window.SiloBoardWork.createWork({ root: root, board: board, db: S.db, companyId: companyId, userId: userId, isCurrent: here, say: status,
+    return window.SiloBoardWork.createWork({ root: root, board: board, refuses: refuses || null, db: S.db, companyId: companyId, userId: userId, isCurrent: here, say: status,
       types: function () { return S.types; }, handoffs: function () { return S.on.handoffs ? S.items : null; }, run: run, fill: fill, keys: keysLiteral,
       card: function (type, key, row) { S.cards[type + '|' + key] = row; return card({ type: type, key: key }); },
       steps: function (rec, actions, done, fresh) {
