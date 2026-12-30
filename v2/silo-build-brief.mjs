@@ -75,11 +75,13 @@ export function narrowed(rows, columns, picks, { over = () => false, today = und
 export const LINES_MAX = 8;
 export const LINE_ROWS_MAX = 12;
 export const LINE_CHARS = 240;
+/** How many rows one brief is written from, in the order they are shown. */
+export const BRIEF_ROWS = 60;
 /** A brief as stored: { view, lines?, of? } or { why }. */
 export function cleanBrief(raw, columns) {
   const v = cleanView({ view: raw?.view && typeof raw.view === 'object' ? raw.view : {} }, columns, 'cards');
   if (!v.view) return v;
-  const lines = briefLines(raw?.lines, null), of = text(raw?.of, 40);
+  const lines = briefLines(raw?.lines, null), of = text(raw?.of, 40 + 4 * BRIEF_ROWS);
   return { view: v.view, ...(of ? { ...(lines.length ? { lines } : {}), of } : {}) };
 }
 /** Lines that stand on rows. With `keys`, a row it was not given is no ground,
@@ -96,15 +98,23 @@ export function briefLines(raw, keys) {
 /** The rows a brief is about, in the order they are held. */
 export const briefRows = (block, rows, columns, o) => rowsIn(rows, block.view || {}, columns, o).rows;
 /** A mark of what a brief was written from: which rows, and what their cells
- *  say, and which are still to be read: a message never changes, and a text let
- *  go for room was read. SILO's own notes on a row, its ticks and the order are not part of it. */
+ *  say. SILO's own notes on a row, its ticks and the order are not part of it. */
 export function briefMark(rows, columns) {
   const names = (columns || []).map((c) => c.name).sort();
-  const all = (rows || []).map((r) => JSON.stringify([String(r._key), ...names.map((n) => [n, blank(r[n]) ? '' : String(r[n]).trim()]), ...(!r._full && (r._due || r._miss) ? ['unread'] : [])])).sort().join('\n');
+  const all = (rows || []).map((r) => JSON.stringify([String(r._key), ...names.map((n) => [n, blank(r[n]) ? '' : String(r[n]).trim()])])).sort().join('\n');
   // Two of FNV-1a, so an unlucky change is not taken for none.
   let a = 0x811c9dc5, b = 0x9dc5811c;
   for (let i = 0; i < all.length; i += 1) { const c = all.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193) >>> 0; b = Math.imul(b ^ (c + i % 251), 0x01000193) >>> 0; }
   return `${(rows || []).length}-${a.toString(36)}${b.toString(36)}`;
+}
+// Four letters for a row, enough to tell the few a brief lacked from the rest.
+const nick = (r) => { let h = 0x811c9dc5; for (const c of String(r._key)) h = Math.imul(h ^ c.codePointAt(0), 0x01000193) >>> 0; return (h % 1679616).toString(36).padStart(4, '0'); };
+/** What a brief is stored with: that mark, then the rows whose message it was
+ *  written without. One read since makes it out of date; one that was in it and
+ *  let go for room does not. `rows` as they were given to it, in that order. */
+export function briefOf(rows, columns, detail) {
+  const lacked = detail ? rows.slice(0, BRIEF_ROWS).filter((r) => !r._full && !r._manual).map(nick).join('') : '';
+  return briefMark(rows, columns) + (lacked && '.' + lacked);
 }
 /** 'none' nothing to say, 'due' to be written, 'old' its rows changed, 'now'. */
 export function briefState(block, rows, columns, o) {
@@ -112,7 +122,8 @@ export function briefState(block, rows, columns, o) {
   if (!mine.length) return 'none';
   // Written from these rows and nothing came of it: not asked, and paid for, again.
   if (!block.of) return 'due';
-  return block.of === briefMark(mine, columns) ? 'now' : 'old';
+  const [of, lacked = ''] = String(block.of).split('.'), without = new Set(lacked.match(/.{4}/g));
+  return of === briefMark(mine, columns) && !mine.some((r) => r._full && without.has(nick(r))) ? 'now' : 'old';
 }
 
 /* ---------------------------------------------------------------- actions */

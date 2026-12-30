@@ -10,7 +10,7 @@
 // module writes nothing itself: it returns patches by row key, so a build
 // saved meanwhile still gets them on the right rows.
 import { dueRows, needsFill, detailArguments, detailText, rowSender, splitMessage, fillValue, FILL_LIMIT } from './silo-build-core.mjs';
-import { briefLines, LINES_MAX, LINE_CHARS } from './silo-build-brief.mjs';
+import { briefLines, BRIEF_ROWS, LINES_MAX, LINE_CHARS } from './silo-build-brief.mjs';
 import { createCreditMeter, estimateInputTokens, usageFromResponse, addUsage } from '../silo-chat/ai-credit-lib.mjs';
 import { retryDecision } from '../silo-chat/provider-lib.mjs';
 import { modelRequestControls, steerForcedTool } from '../silo-chat/model-request-lib.mjs';
@@ -309,7 +309,7 @@ async function askModel({ rows, columns, purpose, wants, put, failed, ai, deadli
   return stopped;
 }
 
-const BRIEF_ROWS = 60, BRIEF_TEXT = 700, BRIEF_OUTPUT = 1500;
+const BRIEF_TEXT = 700, BRIEF_OUTPUT = 1500;
 const BRIEF_TOOL = { name: 'write_brief', description: 'The brief, most pressing first.',
   input_schema: { type: 'object', additionalProperties: false, required: ['lines'], properties: { lines: { type: 'array', maxItems: LINES_MAX, items: {
     type: 'object', additionalProperties: false, required: ['says', 'rows'], properties: { says: { type: 'string', description: `One plain sentence, under ${LINE_CHARS} characters.` }, rows: { type: 'array', items: { type: 'integer' }, description: 'The numbers of the rows this sentence says it from.' } } } } } } };

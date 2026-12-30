@@ -18,7 +18,7 @@
 import * as C from './silo-build-core.mjs?v=10';
 import { saidBy } from './record-links.mjs?v=4';
 import * as V from './silo-build-views.mjs?v=3';
-import * as B from './silo-build-brief.mjs?v=2';
+import * as B from './silo-build-brief.mjs?v=3';
 import * as R from './silo-reply-match.mjs?v=5';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
@@ -641,7 +641,7 @@ async function post(o, body, failed) {
 export const readApp = (o, source) => post(o, { mode: 'call', connection: source.connection, connection_id: source.connection_id, tool: source.tool, arguments: source.arguments || {} }, source.connection + ' could not be read.');
 /** The rows waiting for SILO, read in full and filled in as this person. */
 function briefFor(o, build, b, rows) {
-  return post(o, { mode: 'brief', build_id: build.id, today: V.dayOf(new Date().toISOString()), title: b.title || '', columns: build.spec.blocks.find((x) => x.type === 'grid').columns, ...(build.spec.words && build.spec.words.purpose ? { purpose: build.spec.words.purpose.t } : {}), rows: rows.slice(0, 60).map(({ _checks, _ai, ...r }) => r) });
+  return post(o, { mode: 'brief', build_id: build.id, today: V.dayOf(new Date().toISOString()), title: b.title || '', columns: build.spec.blocks.find((x) => x.type === 'grid').columns, ...(build.spec.words && build.spec.words.purpose ? { purpose: build.spec.words.purpose.t } : {}), rows: rows.slice(0, B.BRIEF_ROWS).map(({ _checks, _ai, ...r }) => r) });
 }
 function fillFor(o, build, grid, source, due) {
   return post(o, { mode: 'fill', ...(source.kind === 'app' ? { connection: source.connection, detail: grid.detail } : {}), columns: grid.columns, ...(build.spec.words && build.spec.words.purpose ? { purpose: build.spec.words.purpose.t } : {}), rows: due, ...(build.id ? { build_id: build.id } : {}) }, 'The new rows could not be filled in.');
@@ -1986,11 +1986,11 @@ export function mount(host, build, o) {
   /** One brief written over the rows as they are now. */
   async function writeBrief(id) {
     const b = st.build.spec.blocks.find((x) => x.id === id); if (!b || st.writing) return;
-    const g = grid(), cols = g.columns, rows = B.briefRows(b, st.build.rows || [], cols, { over: (r) => settled(r, cols) }), of = B.briefMark(rows, cols), turn = st.briefTurn = {};
+    const g = grid(), cols = g.columns, rows = B.briefRows(b, st.build.rows || [], cols, { over: (r) => settled(r, cols) }), given = C.sortedIndexes(rows, cols, g.sort, (r) => settled(r, cols)).map((i) => rows[i]), of = B.briefOf(given, cols, g.detail), turn = st.briefTurn = {};
     st.writing = id; freshBriefs();
     let failed = '';
     try {
-      const got = await briefFor(o, st.build, b, C.sortedIndexes(rows, cols, g.sort, (r) => settled(r, cols)).map((i) => rows[i]));
+      const got = await briefFor(o, st.build, b, given);
       if (st.briefTurn !== turn) return;
       const lines = B.briefLines(got && got.lines, new Set(rows.map((r) => String(r._key)))), now = st.build.spec.blocks.find((x) => x.id === id && x.type === 'brief');
       if (!lines.length) throw new Error(got && got.stopped === 'credit' ? 'AI credit is used up' : 'nothing came back');

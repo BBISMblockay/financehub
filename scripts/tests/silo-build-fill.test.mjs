@@ -388,3 +388,15 @@ test('a brief that stood on nothing is marked as tried, so the same rows are not
   const b = w.updates[0].spec.blocks[0]; assert.deepEqual([b.lines, typeof b.of], [[], 'string']);
   const again = briefWorld({ block: { of: b.of } }); await again.run(); assert.equal(again.asked.length, 0);
 });
+
+test('a brief written after a text was let go for room is out of date once that message is read again', () => {
+  const cols = [{ name: 'Subject', type: 'text', field: 'subject' }], detail = { tool: 'read' }, b = { view: {} }, over = {};
+  const wait = ['new', 'old'].map((k) => ({ _key: k, Subject: k, _due: { n: 0 } }));
+  const filled = C.applyFill(wait, cols, Object.fromEntries(wait.map((r) => [r._key, { full: r._key + ' message ' + 'x'.repeat(900) }]))).rows;
+  const small = C.fitRows(filled, 1500);
+  assert.deepEqual(small.map((r) => [!!r._full, '_due' in r]), [[true, false], [false, false]], 'the oldest text went');
+  const wrote = (rows) => ({ ...b, of: B.briefOf(B.briefRows(b, rows, cols, over), cols, detail) });
+  assert.equal(B.briefState(wrote(small), small, cols, over), 'now');
+  assert.equal(B.briefState(wrote(small), filled, cols, over), 'old', 'its message was not in it');
+  assert.equal(B.briefState(wrote(filled), small, cols, over), 'now', 'it was in it, and only its room was taken');
+});

@@ -32,10 +32,10 @@ const MUTS = {
   nobody: ['t.by && t.at)', 'true)'],
   // Ticks from before the bank details changed still count.
   staleticks: ['isTick(held[k]) && held[k].of === of', 'isTick(held[k])'],
-  // A message that came after a brief was written changes nothing.
-  textunsaid: ["...(!r._full && (r._due || r._miss) ? ['unread'] : [])", ''],
+  // A message read after a brief was written changes nothing.
+  textunsaid: [" && !mine.some((r) => r._full && without.has(nick(r)))", ''],
   // A text let go for room is taken for a change, and paid for on every run.
-  textlost: ["!r._full && (r._due || r._miss)", '!r._full'],
+  textlost: ["!mine.some((r) => r._full && without.has(nick(r)))", "mine.every((r) => !!r._full !== without.has(nick(r)))"],
   // Only what a source gave is a detail.
   typedloose: ["(!['date', 'checkbox'].includes(c.type) && !NOTES.test(c.name) && !STATUS_NAME.test(plain(c.name)))", "c.type === 'money'"],
   // Details that changed and changed back are still checked.
@@ -105,13 +105,18 @@ test('a brief is written again only where what it was written from changed', () 
   assert.equal(state([...ROWS, { ...ROWS[2], _key: 'e' }], done), 'now', 'nor a finished row it is not about');
   assert.equal(state(ROWS.map((r) => (r._key === 'b' ? { ...r, Amount: 1300 } : r)), done), 'old');
   assert.equal(state(ROWS.map((r) => (r._key === 'b' ? { ...r, Status: 'Done' } : r)), done), 'old');
-  // A message read after the brief was written, with no cell changed.
-  const as = (more) => ROWS.map((r) => (r._key === 'b' ? { ...r, ...more } : r)), from = (rows) => ({ ...done, of: B.briefMark(B.briefRows(b, rows, COLS, O), COLS) });
-  assert.equal(state(as({ _full: 'Pay the new account.' }), from(as({ _due: { n: 0 } }))), 'old');
-  assert.equal(state(as({ _full: 'Pay the new account.' }), from(as({ _miss: 'Could not be read' }))), 'old', 'read on another try');
+  // What each message says is not in the cells: a brief knows which it lacked.
+  const as = (more) => ROWS.map((r) => (r._key === 'b' ? { ...r, ...more } : r)), read = { _full: 'Pay the new account.' };
+  const from = (rows, detail = { tool: 'x' }) => ({ ...done, of: B.cleanBrief({ ...done, of: B.briefOf(B.briefRows(b, rows, COLS, O), COLS, detail) }, COLS).of });
+  assert.equal(state(as(read), from(as({ _due: { n: 0 } }))), 'old', 'read since');
+  assert.equal(state(as(read), from(as({ _miss: 'Could not be read' }))), 'old', 'read on another try');
+  assert.equal(state(as(read), from(ROWS)), 'old', 'let go for room before it was written, and opened again');
   assert.equal(state(as({ _miss: 'Could not be read' }), from(as({ _due: { n: 2 } }))), 'now', 'given up on is still unread');
-  assert.equal(state(ROWS, from(as({ _full: 'Pay the new account.' }))), 'now', 'let go for room, it was read all the same');
-  assert.equal(state(as({ _full: 'Pay the new account.' }), done), 'now', 'and so when it is opened again');
+  assert.equal(state(ROWS, from(as(read))), 'now', 'let go for room after');
+  assert.equal(state(as(read), from(as(read))), 'now');
+  assert.equal(B.briefOf(ROWS, COLS, null), B.briefMark(ROWS, COLS), 'where no message is read, there is none to lack');
+  const many = Array.from({ length: 200 }, (_, i) => ({ _key: 'mail-' + i, Status: 'New' })), of = B.briefOf(many, COLS, {});
+  assert.equal(B.cleanBrief({ view: {}, of }, COLS).of, of, 'kept whole'); assert.ok(of.length < 300);
 });
 
 test('"no money actions" refuses what is marked, what is known, and what is not', () => {
