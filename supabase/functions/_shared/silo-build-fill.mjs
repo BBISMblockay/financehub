@@ -96,7 +96,10 @@ function namesDay(words, date, from) {
   });
 }
 /** Do these words count days or weeks, in any language a date is read in? */
-const digits = (v) => String(v ?? '').toLowerCase().replace(/\p{L}+/gu, (w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w));
+const TENS = 'twenty thirty forty fifty sixty seventy eighty ninety'.split(' ');
+const digits = (v) => String(v ?? '').toLowerCase()
+  .replace(/(?<!\p{L})(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](one|two|three|four|five|six|seven|eight|nine)(?!\p{L}))?(?!\p{L})/gu, (_, t, o) => String((TENS.indexOf(t) + 2) * 10 + Math.max(0, NUMBERS.indexOf(o))))
+  .replace(/\p{L}+/gu, (w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w));
 const COUNTS = / ((\d+|an?) (business |working |calendar )?(day|week|hour)s?|net \d+) /;
 function isCount(words) {
   const said = plain(digits(words));
@@ -105,27 +108,43 @@ function isCount(words) {
 }
 // The day a count leads to is worked out only where the sentence reads as a
 // plain deadline from the message itself. A date once in is not asked again,
-// so any wording not listed here leaves the cell blank: a range, a part of a
-// day, "30 days after delivery", "overdue by 3 days".
-const flat = (v) => digits(String(v ?? '').replace(/[*_>|]+/g, ' ').replace(/\s*\n\s*\n\s*/g, ' ¶ ').replace(/\s+/g, ' ')).replace(/\bnet-(?=\d)/g, 'net ').replace(/(\d)-(?=(business|working|calendar|day|week|hour)s?\b)/g, '$1 ').replace(/(?<![\p{L}\p{N}])an? (?=(day|week|hour)\b)/gu, '1 ').trim();
-const COUNT = /(?<![\p{L}\p{N}])(?:net (\d{1,3})(?: days)?|(\d{1,3})(?: ?\(\d{1,3}\))? (business |working |calendar )?(day|week|hour)s?)(?![\p{L}\p{N}])/gu;
-const THIS = '(?:today|now|(?:receipt of |receiving |the date of )?this (?:email|message|letter|notice)|receipt(?! of))';
-const LEAD = /(?:^|[^\p{L}\p{N}])(?:within|in|within the next|in the next|within a period of|no later than|you have|have)(?: just| only)? $/u;
-const TAIL = new RegExp(`^(?: (?:from|of|after) ${THIS}\\b)?(?:$|[.!?;:,)]| ¶| (?:please|to(?! \\d)|or(?! \\d)|and(?! [\\da])|so|if|otherwise|by|at the latest)\\b)`);
+// so any other wording leaves the cell blank: a range, a part of a day, "30
+// days after delivery", "overdue by 3 days", "we replied in 3 days", another
+// day in the same sentence.
+const flat = (v) => digits(String(v ?? '').replace(/’/g, "'").replace(/[*_|]+/g, ' ').replace(/:\s*\n\s*/g, ': ').replace(/\s*\n\s*\n\s*/g, ' ¶ ').replace(/\s+/g, ' ')).replace(/\bnet-(?=\d)/g, 'net ').replace(/(\d)-(?=(business|working|calendar|day|week|hour)s?\b)/g, '$1 ').replace(/(?<![\p{L}\p{N}])an? (?=(day|week|hour)\b)/gu, '1 ').trim();
+const COUNT = /(?<![\p{L}\p{N}])(?:net (\d{1,3})(?: days)?|(\d{1,3})(?: ?\((\d{1,3})\))? (business |working |calendar )?(day|week|hour)s?)(?![\p{L}\p{N}])/gu;
+const THIS = '(?:today|now|(?:receipt of |receiving |the date of )?this (?:email|message|letter|notice))';
+const LEAD = /(?:(?:^|[^\p{L}\p{N}])(?:within|in|within the next|in the next|within a period of|no later than|you have)(?: just| only)?|(?:^|[^\p{L}\p{N}])(?:due|due in|deadline):) $/u;
+const TAIL = new RegExp(`^(?: (?:from|of|after) ${THIS}\\b)?(?:$|[.!?;:,)"”]| ¶| [–—-] (?!\\d)| (?:please|to(?! \\d)|or(?! (?:\\d|more|less|so|longer)\\b)|and(?! \\d)|so|if|otherwise|by|at the latest)\\b)`);
 const FROM_THIS = new RegExp(`^ (?:from|of|after) ${THIS}\\b`);
-const EVENT = /\b(?:after|upon|once|when|since|following|before|until|till|prior|post|advance|from|delivery|overdue|over due|past|arrears|delinquent|beyond|behind|late(?! (?:fee|charge|payment|penalt))|ago|earlier|last)\b/;
+const OTHER = [
+  // Another day the count could start from, or a day of its own.
+  /\b(?:after|upon|once|when|since|following|before|until|till|prior|post|advance|start(?:s|ing)?|beginning|commencing|effective|as of|as soon as|eom|month[- ]end|end of|invoice date|deliver\w*|ship(?:ment|ped|ping)|arriv\w*|receipt|signing|approval|completion|(?:mon|tues|wednes|thurs|fri|satur|sun)day|january|february|march|april|june|july|august|september|october|november|december)\b/,
+  /(?:^|[,:;(–—-]) ?from\b|\bfrom (?:the|your|date|day|invoice)\b/,
+  // Another number that could belong to it: "3 days, maybe 5".
+  /(?<![\p{L}\p{N}$€£#.,\/-])\d{1,3}(?![\p{L}\p{N}%]|[.,]\d)|\b(?:half|quarter|couple|few|several)\b/u,
+  // Looking back, or telling what was.
+  /\b(?:overdue|over due|past|arrears|delinquent|beyond|behind|late(?! (?:fee|charge|payment|penalt))|ago|earlier|last|no longer|more than|less than|usually|typically)\b/,
+  /(?<!\b(?:be|is|are|being|get) )\b(?:was|were|had|did|been|sold|paid|sent|finished|completed|responded|replied|answered|received|got|took|made|expected)\b/,
+];
+const NOT = /\b(?:not|never|cannot|nobody|no one|unable|without)\b|n't\b/;
+const PASSED_ON = /forwarded message|^\s*>|^\W*(?:from|de|von|da|van)\W*:.*\n(?:.*\n){0,4}?\W*(?:sent|date|enviado|fecha|gesendet|datum|envoyé|data)\W*:/im;
 function countedDay(words, base, row) {
   const w = flat(words), all = flat(row), counts = [...w.matchAll(COUNT)];
   if (counts.length !== 1) return undefined;
-  const [said, net, n, how, unit] = counts[0], business = /^(business|working)/.test(how || '');
+  const [said, net, n, again, how, unit] = counts[0], business = /^(business|working)/.test(how || '');
+  if (again && again !== n) return undefined;
+  // Net terms run from the invoice: only where the row gives no such day.
+  if (net && /\b(?:invoice|ship|shipping|issue|bill|billing|due)? ?date\b|\b(?:shipped|delivered|dated|invoiced|issued)\b|\d[\/.-]\d{1,2}[\/.-]\d|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? \d|\d (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/.test(all)) return undefined;
   let found = 0;
   for (let i = all.indexOf(w); i >= 0; i = all.indexOf(w, i + 1)) {
     const at = i + counts[0].index, before = all.slice(0, at), after = all.slice(at + said.length);
     if (/[\p{L}\p{N}]$/u.test(all.slice(0, i)) && /^[\p{L}\p{N}]/u.test(w)) { if (/\d$/.test(before)) continue; return undefined; }
-    const start = before.split(/[.!?;](?= )|¶/).pop(), rest = after.split(/[.!?;](?= |$)|¶/)[0];
-    const own = FROM_THIS.test(after), told = `${start.replace(/\bfrom\b(?! (?:the |your )?(?:date|day|invoice|shipment|receipt)\b)/g, '')} ${rest.replace(FROM_THIS, '').replace(/\bafter (?:that|which|this)\b/g, '')}`;
-    const led = net ? !/(?:\d|[\/⁄,–—−~-]|\b(?:to|or|and|half)) ?$/.test(before) && !/^ ?[\/⁄,–—−~-] ?\d/.test(after) && !/\bnet \d/.test(rest) : LEAD.test(before) || (own && !/(?:\d|[\/⁄–—−~-]|\b(?:to|or|and|half)) ?$/.test(before));
-    if (!led || !TAIL.test(after) || EVENT.test(told)) return undefined;
+    const start = before.split(/[.!?;](?= )|¶/).pop().trimStart(), rest = after.split(/[.!?;](?= |$)|¶/)[0], own = FROM_THIS.test(after);
+    const around = [start, rest.replace(FROM_THIS, '').replace(/\bafter (?:that|which|this)\b/g, '')];
+    const joined = /(?:\d|[\/⁄–—−~-]|\b(?:to|or|and|half)) ?$/.test(before);
+    const led = net ? !joined && !/^ ?[\/⁄,–—−~-] ?\d/.test(after) : LEAD.test(before) || (own && !joined);
+    if (!led || !TAIL.test(after) || around.some((t) => OTHER.some((o) => o.test(t))) || (NOT.test(start) && !/\b(?:if|unless)\b/.test(start))) return undefined;
     found += 1;
   }
   let left = Number(net ?? n) * (unit === 'week' ? 7 : 1);
@@ -165,7 +184,8 @@ export function dateFromRow(col, date, words, row, columns, today) {
   // A count needs the one day it starts from: when the message was sent, as
   // the source wrote it.
   const sentOn = sent.map(stampDays), base = new Set(sentOn.map((d) => d[0])).size === 1 ? sentOn.find((d) => d.length > 1)?.[1] || sentOn[0][0] : null;
-  if (!base) return undefined;
+  // A message passed on was sent on some other day.
+  if (!base || PASSED_ON.test(told)) return undefined;
   if (date && date < base && namesDay(words, date, [base])) return date;
   if (COUNTS.test(plain(digits(words)))) return countedDay(words, base, told);
   return date && namesDay(words, date, [base]) ? date : undefined;
