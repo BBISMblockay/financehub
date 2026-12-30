@@ -20,6 +20,8 @@
 //   uncounted  a count of days the model got wrong leaves the cell blank
 //   weekendcounts Saturday and Sunday are business days
 //   elsewhere  "30 days after delivery" is counted from the day it was sent
+//   overdueahead "3 days" of "3 days overdue" is counted forward
+//   englishonly "3 días" is counted from today
 //   anystamp   any date in the row is taken for the day it was sent
 //   rownames   a source field called row stands in for the row's number
 import { test } from 'node:test';
@@ -30,7 +32,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_FILL_MUTATION || '';
-const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere', 'anystamp'];
+const MUTS = ['nolimit', 'overwrites', 'unmetered', 'oncredit', 'rowsblamed', 'sources', 'rawmarkup', 'unreadkills', 'notesmute', 'stalefill', 'rownames', 'purposeless', 'runforgets', 'anydate', 'sentday', 'stampwords', 'anyfield', 'fromtoday', 'uncounted', 'weekendcounts', 'elsewhere', 'anystamp', 'overdueahead', 'englishonly'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const dir = await mkdtemp(join(tmpdir(), 'build-fill-'));
 await cp(new URL('../../supabase/functions/', import.meta.url), dir, { recursive: true });
@@ -57,6 +59,8 @@ if (MUT === 'anydate') await swap(FILL, "if (c.type === 'date' && may", "if (fal
 if (MUT === 'uncounted') await swap(FILL, '? countedDay(words, one[0]) :', '? undefined :');
 if (MUT === 'weekendcounts') await swap(FILL, "![0, 6].includes(at.getUTCDay())) left -= 1", 'true) left -= 1');
 if (MUT === 'elsewhere') await swap(FILL, ' && !countsElsewhere(words, told)', '');
+if (MUT === 'overdueahead') await swap(FILL, '|| (LONG_AGO.test(around) && !LONG_AGO.test(w))', '');
+if (MUT === 'englishonly') await swap(FILL, 'counts = isCount(words)', 'counts = COUNTS.test(numbered(words))');
 if (MUT === 'anystamp') await swap(FILL, 'if (stamp && isSent(c?.field, row))', 'if (stamp)');
 if (MUT === 'sentday') await swap(FILL, 'date && namesDay(words, date, days)', 'date');
 if (MUT === 'stampwords') await swap(FILL, 'if (!stamp || asksField(col.fill, name)) tells', 'tells');
@@ -263,14 +267,15 @@ test('a date goes in only on words of the row that name it', async () => {
   assert.equal(await fill('Update it within 3 days.', '2026-12-26', 'within 3 days', { received: '2026-12-22T23:33:14Z' }), '2026-12-25');
   for (const [full, words] of [['Pay by January 4', 'January 4'], ['60 days past due', '60 days past due'], ['Open 3 days, closed 4 days', 'Open 3 days, closed 4 days'], ['Between 5 and 7 hours', '7 hours']]) assert.equal(await fill(full, null, words), '', words);
   // Not a count from the day it was sent, also where the words given leave that out.
-  for (const [full, words] of [['It takes 1.5 days', '1.5 days'], ['In 3-5 days', '5 days'], ['Pay 30 days after delivery', '30 days'], ['Send it 3 days before the event', '3 days'], ['Within 1,000 days', '1,000 days'], ['Within 10 days of the invoice date', 'Within 10 days'], ['Payment terms are net 30 from the invoice date', 'net 30'], ['30 days from receipt of the goods', '30 days']]) for (const date of [null, '2027-01-28', '2027-01-01', '2027-01-08', '2026-12-26']) assert.equal(await fill(full, date, words), '', `${full} (${date})`);
+  for (const [full, words] of [['It takes 1.5 days', '1.5 days'], ['In 3-5 days', '5 days'], ['Pay 30 days after delivery', '30 days'], ['Send it 3 days before the event', '3 days'], ['Within 1,000 days', '1,000 days'], ['Within 10 days of the invoice date', 'Within 10 days'], ['Payment terms are net 30 from the invoice date', 'net 30'], ['30 days from receipt of the goods', '30 days'], ['In three to five days', 'five days'], ['This invoice is 3 days overdue', '3 days'], ['This invoice is three days past due', 'three days'], ['Sent 3 days ago', '3 days']]) for (const date of [null, '2027-01-28', '2027-01-01', '2027-01-08', '2027-01-03']) assert.equal(await fill(full, date, words), '', `${full} (${date})`);
   // Counted only from the day the message was sent: never from today, or from another date in the row.
   const sentless = cols.filter((c) => c.name !== 'Received'), invoiced = (name, field) => [{ name, type: 'date', field }, ...sentless];
-  for (const date of [null, '2027-01-02']) assert.equal(await fill('Reply within 3 days', date, 'within 3 days', { columns: sentless }), '', 'no day it was sent');
+  for (const [full, words] of [['Reply within 3 days', 'within 3 days'], ['En 3 días', '3 días'], ['In 3 Tagen', '3 Tagen'], ['3天内', '3天'], ['En 2 semanas', '2 semanas']]) for (const date of [null, '2027-01-02', '2027-01-13']) assert.equal(await fill(full, date, words, { columns: sentless }), '', `${full}: no day it was sent`);
+  assert.equal(await fill('1月4日までに', '2027-01-04', '1月4日', { columns: sentless }), '2027-01-04', 'a written day needs none');
   assert.equal(await fill('Reply within 3 days', null, 'within 3 days', { columns: invoiced('Received', 'invoice_date') }), '', 'an invoice date is not it');
   assert.equal(await fill('Reply within 3 days', null, 'within 3 days', { columns: [{ name: 'Subject', type: 'date', field: 'invoice_date' }, { name: 'Received', type: 'date', field: 'messages.0.date' }, cols[2]] }), '2027-01-01', 'another date column first');
   assert.equal(await fill('We need it tomorrow', '2026-12-31', 'tomorrow', { columns: sentless }), '2026-12-31', 'words that count nothing go as before');
-  for (const [full, words, day] of [['Update it within 3 days. After that it closes.', 'within 3 days', '2027-01-01'], ['Within 3 days of receipt', 'Within 3 days', '2027-01-01'], ['Reply 2 days from today', '2 days', '2026-12-31']]) assert.equal(await fill(full, null, words), day, full);
+  for (const [full, words, day] of [['Update it within 3 days. After that it closes.', 'within 3 days', '2027-01-01'], ['Within 3 days of receipt', 'Within 3 days', '2027-01-01'], ['Reply within 3 days. It is 60 days past due.', 'within 3 days', '2027-01-01'], ['Reply 2 days from today', '2 days', '2026-12-31']]) assert.equal(await fill(full, null, words), day, full);
   assert.equal(await fill('Balance of $4.00 and 1,004', '2027-01-04', 'Balance of $4.00 and 1,004'), '', 'an amount is not a day');
   // The source's own stamp, only for a column that asks for that field.
   const asking = (words, name = 'Received') => ({ columns: cols.map((c) => (c.fill ? { ...c, fill: words } : c.name === 'Received' ? { ...c, name } : c)) });

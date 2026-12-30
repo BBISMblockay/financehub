@@ -100,12 +100,21 @@ function namesDay(words, date, from) {
  *  stands around them in the row can say otherwise: a range, a part of a day,
  *  or a count from some other day ("30 days after delivery"). */
 const flat = (v) => String(v ?? '').normalize('NFKC').toLowerCase().replace(/[*_\s]+/g, ' ').trim();
-const numbered = (v) => plain(String(v ?? '').toLowerCase().replace(/\p{L}+/gu, (w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w)));
+const digits = (v) => String(v ?? '').toLowerCase().replace(/\p{L}+/gu, (w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w));
+const numbered = (v) => plain(digits(v));
 const COUNTS = / ((\d+|an?) (business |working |calendar )?(day|week|hour)s?|net \d+) /;
 const COUNT_ELSEWHERE = /\d\s*(?:[.,–—-]|to|or|and)\s*\d+\s*(?:(?:business|working|calendar)\s+)?(?:day|week|hour)|(?:(?:day|week|hour)s?|\bnet \d+),?\s+(?:before|after|from|of|prior|following|until|till)\b(?!\s+(?:today|now|receipt(?! of (?!this))|receiving this|this (?:email|message|letter|notice))\b)/;
+const LONG_AGO = /(?:day|week|hour)s?\s+(?:past|overdue|late|ago)\b/;
+/** Do these words count days, weeks or hours, in any language a date is read in? */
+function isCount(words) {
+  const said = numbered(words);
+  return COUNTS.test(said) || [...said.matchAll(/(?<= )\d{1,3}/g)].some(([n]) => LANGS.some((l) => ['day', 'week', 'hour'].some((unit) =>
+    said.includes(plain(new Intl.NumberFormat(l, { style: 'unit', unit, unitDisplay: 'long' }).format(n)).trimEnd()))));
+}
 function countsElsewhere(words, row) {
-  const w = flat(words), all = flat(row), i = all.indexOf(w);
-  return COUNTS.test(numbered(words)) && COUNT_ELSEWHERE.test(i < 0 ? w : all.slice(Math.max(0, i - 8), i + w.length + 40));
+  const w = digits(flat(words)), all = digits(flat(row)), i = all.indexOf(w);
+  const around = i < 0 ? w : all.slice(Math.max(0, i - 8), i) + w + all.slice(i + w.length, i + w.length + 40).split(/[.!?;](?: |$)/)[0];
+  return COUNT_ELSEWHERE.test(around) || (LONG_AGO.test(around) && !LONG_AGO.test(w));
 }
 /** The column holding the day the message was sent, by what its source calls it. */
 const isSent = (field, row) => { const last = String(field || '').split('.').pop(); return /^(internal_?date|(sent|received)(_?(at|on|date|date_?time))?|(date|time)_?(sent|received)|message_?date)$/i.test(last) || (!!row._full && /^(date|timestamp)$/i.test(last)); };
@@ -142,7 +151,7 @@ export function dateFromRow(col, date, words, row, columns, today) {
   const told = tells.find((t) => holds(t, words));
   if (told === undefined) return undefined;
   // A count needs the one day it starts from: when the message was sent.
-  const counts = COUNTS.test(numbered(words)), sentOn = sent.map(stampDays), one = new Set(sentOn.map((d) => d[0])).size === 1 && !countsElsewhere(words, told) ? sentOn[0] : [];
+  const counts = isCount(words), sentOn = sent.map(stampDays), one = new Set(sentOn.map((d) => d[0])).size === 1 && !countsElsewhere(words, told) ? sentOn[0] : [];
   const days = counts ? one : stamps.length ? stamps.flatMap(stampDays) : [today];
   if (date && namesDay(words, date, days)) return date;
   return counts && one.length ? countedDay(words, one[0]) : undefined;
