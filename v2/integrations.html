@@ -1711,8 +1711,8 @@
       'shop_currency', 'is_active', 'updated_by', 'scopes_granted', 'scopes_missing', 'scopes_checked_at',
       'default_location_code',
     ];
-    const SHOPIFY_CONNECTION_COLUMNS = [...SHOPIFY_BASE_COLUMNS, 'auth_method', 'token_expires_at', 'oauth_app'].join(',');
-    // The page can go live before the migration that adds those three columns
+    const SHOPIFY_CONNECTION_COLUMNS = [...SHOPIFY_BASE_COLUMNS, 'auth_method', 'token_expires_at', 'oauth_app', 'reopened_at'].join(',');
+    // The page can go live before the migrations that add those four columns
     // (the rollout deploys readers first): an unknown column is 42703 on a
     // select and PGRST204 on an insert, and either means "not yet migrated".
     const isPreMigration = (e) => !!e && (e.code === '42703' || e.code === 'PGRST204');
@@ -1987,6 +1987,8 @@
     function liveHtml(row) {
       const live = _liveFreshness.get(row.id);
       if (!live?.webhooks_registered_at) return '';
+      // Registered before the store was last reconnected: Shopify dropped those.
+      if (row.reopened_at && Date.parse(row.reopened_at) >= Date.parse(live.webhooks_registered_at)) return '';
       const last = Date.parse(live.last_live_refresh_at || live.last_webhook_at || '');
       if (!Number.isFinite(last)) return '<div class="int-store-live">Live · waiting</div>';
       const mins = Math.max(0, Math.round((Date.now() - last) / 60000));
