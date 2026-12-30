@@ -24,8 +24,11 @@ function createReporter(suiteName) {
      first failed assertion answers it, so the sweep sets this and the run ends
      there with the same exit code 1. Never set for a normal run, which has to
      report everything that is wrong. */
-  const stopAtFirstFailure = () => {
+  // each-guard.sh looks for this line: it is how a failed assertion is told
+  // from a browser that would not start, which exits 1 as well.
+  const stopAtFirstFailure = (message) => {
     if (process.env.V2_TEST_STOP_AT_FIRST_FAILURE !== '1') return;
+    if (message) console.log('  FAIL ' + message);
     console.log(`\n  ${suiteName}: stopped at the first failure`);
     process.exit(1);
   };
@@ -76,7 +79,9 @@ function createReporter(suiteName) {
   };
   const throwing = (ok, name, message) => {
     count(ok, name);
-    if (!ok) throw new Error(message);
+    if (ok) return;
+    if (!depth) stopAtFirstFailure(message);
+    throw new Error(message);
   };
 
   const eq = (actual, expected, msg) => {
