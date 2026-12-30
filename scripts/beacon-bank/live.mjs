@@ -49,10 +49,10 @@ export function parseArgs(argv) {
   return a;
 }
 
-/** May this server call leave the browser? What the week allows, and a fill. */
+/** May this server call leave the browser? What the week allows, a fill, and a brief. */
 export function mayCallLive(url, body) {
   if (mayCall(url, body)) return true;
-  return /\/functions\/v1\/silo-action-run(\?|$)/.test(String(url)) && !!body && typeof body === 'object' && body.mode === 'fill' && !body.action_id;
+  return /\/functions\/v1\/silo-action-run(\?|$)/.test(String(url)) && !!body && typeof body === 'object' && ['fill', 'brief'].includes(body.mode) && !body.action_id;
 }
 
 /** What the page may write in a live play: its reads, and the test user's own
@@ -63,12 +63,12 @@ export function writeTargetsLive(method, url, body, self, prefer) {
   return (rpc && READS.has(rpc)) || (table && OWN_STATE.has(table)) ? writeTargets(method, url, body, self, prefer) : false;
 }
 
-/** A database call the week refuses, which this play says it makes. */
+/** A database call, or a new row ('insert <table>'), the week refuses and this play says it makes. */
 export async function mayAlso(script, admin, company, users, method, url, body) {
-  const [, rpc] = new URL(url).pathname.match(/\/rest\/v1\/rpc\/(\w+)$/) || [];
-  if (!script.may || !rpc || method !== 'POST') return false;
+  const [, rpc, table] = new URL(url).pathname.match(/\/rest\/v1\/(?:rpc\/(\w+)|(\w+))$/) || [], what = rpc || (table && 'insert ' + table);
+  if (!script.may || !what || method !== 'POST' || new URL(url).searchParams.has('on_conflict')) return false;
   const ours = await must(admin.from('payment_requests').select('id').eq('company_entity_id', company).eq('created_by', users[0]).limit(1000), 'read the test\'s bills');
-  return script.may(rpc, JSON.parse(body || '{}'), { users, ours: ours.map((r) => r.id) }) === true;
+  return script.may(what, JSON.parse(body || '{}'), { users, ours: ours.map((r) => r.id) }) === true;
 }
 
 /** One of the bank's users as it stands. A live play changes nobody: a user

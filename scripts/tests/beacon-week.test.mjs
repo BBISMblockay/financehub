@@ -60,7 +60,7 @@ const MUTATIONS = {
   lookasks: ['if (!asked.has(r)) out', 'if (false) out', 'look.mjs'],
   lookfaint: ['<= f.ratio)) out', '<= f.ratio) && false) out', 'look.mjs'],
   lookunguarded: ['  await guard(admin, args.company);\n', '', 'look.mjs'],
-  livefillany: [" && body.mode === 'fill' && !body.action_id", '', 'live.mjs'],
+  livefillany: [" && ['fill', 'brief'].includes(body.mode) && !body.action_id", '', 'live.mjs'],
   livecalls: ['if (!mayCallLive(r.url(), body))', 'if (false)', 'live.mjs'],
   liveunguarded: ['  await guard(admin, args.company);\n', '', 'live.mjs'],
   livefiles: ["if (!/^[a-z][a-z-]{0,40}$/.test(a.play)) throw", 'if (false) throw', 'live.mjs'],
@@ -72,6 +72,8 @@ const MUTATIONS = {
   livelate: ["  const second = await person(", "  await startClean(admin, args.company, [me.id], args.reset, script.makes || OWNED);\n  const second = await person(", 'live.mjs'],
   livekeptonly: ['right && there[i][1]', 'right', 'live/ask-about.mjs'],
   livegives: ['users.includes(body?.p_to) && ', '', 'live/findings.mjs'],
+  livetaskany: ['body?.is_private === true && ', '', 'live/briefs.mjs'],
+  livewords: ['if (!mine.length || mine.length !== l.rows.length) return', 'if (false) return', 'live/briefs.mjs'],
   liveanybill: [' && ours.includes(body.p_key)', '', 'live/findings.mjs'],
   liveplaces: ['Object.values(a).every(Boolean) && flat(a) === flat(b)', 'true', 'live/arrange.mjs'],
   livefailedread: ['!theirs.error && Array.isArray(theirs.data) && theirs.data.length === 0', '!(theirs.data || []).length', 'live/tracker-views.mjs'],
@@ -83,7 +85,7 @@ assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
 const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
 mkdirSync(join(dir, 'live'), { recursive: true });
-for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs', 'live/arrange.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs', 'live/arrange.mjs', 'live/briefs.mjs']) copyFileSync(join(BANK, f), join(dir, f));
 writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
   .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 writeFileSync(join(dir, 'live/tracker-views.mjs'), readFileSync(join(dir, 'live/tracker-views.mjs'), 'utf8').replaceAll("'../../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
@@ -483,6 +485,19 @@ test('live arrange: places are the same only where every block has its own, and 
   const b = A.build(new Date('2026-12-29T20:00:00Z')), grid = b.spec.blocks.at(-1);
   assert.equal(b.rows.length, 10); assert.ok(b.rows.every((r) => grid.columns.every((c) => c.name in r) && !('_full' in r)));
   assert.ok(!grid.detail && grid.columns.every((c) => !c.fill), 'nothing in it is left for a model to fill');
+});
+
+test('live briefs: a sentence is held against its rows, and the page may add this person\'s own private task only', async () => {
+  const L = await import(pathToFileURL(join(dir, 'live/briefs.mjs')).href), live = await import(pathToFileURL(join(dir, 'live.mjs')).href);
+  const b = L.build(new Date('2026-12-29T20:00:00Z')), rows = b.rows, w = (t, ...ks) => L.wrongIn([{ t, rows: ks }], rows).length;
+  assert.deepEqual([w('Invoice 2041 for $640.15 is due.', 'm3'), w('Harbor wants $12,400.50.', 'm1', 'm2'), w('They want $13,040 in all.', 'm1', 'm2', 'm3')], [0, 0, 0]);
+  assert.deepEqual([w('Invoice 2041 for $64.', 'm3'), w('All is well.', 'gone'), w('All is well.')], [1, 1, 1]);
+  assert.deepEqual(L.moneyBuild().spec.blocks.slice(0, 2).map((x) => x.items.length), [4, 1], 'a block holds four'); assert.ok(b.spec.blocks.at(-1).pay && rows.every((r) => r['Bank changed'] === false));
+  const mine = { is_private: true, created_by: 'me', assigned_to_user_id: 'me', task_title: 'WEEK x' }, self = { users: ['me', 'you'], ours: [] };
+  assert.equal(L.may('insert launch_tasks', mine, self), true);
+  for (const [k, v] of [['is_private', false], ['created_by', 'you'], ['assigned_to_user_id', 'you'], ['task_title', 'x']]) assert.equal(L.may('insert launch_tasks', { ...mine, [k]: v }, self), false, k);
+  for (const what of ['insert payment_requests', 'beacon_approve_payment_request', 'launch_tasks']) assert.equal(L.may(what, mine, self), false, what);
+  const at = 'https://x.co/functions/v1/silo-action-run'; assert.equal(live.mayCallLive(at, { mode: 'brief' }), true); assert.equal(live.mayCallLive(at, { mode: 'brief', action_id: 'a' }), false);
 });
 
 test('an answer that was kept right and drawn wrong is wrong', async () => {
