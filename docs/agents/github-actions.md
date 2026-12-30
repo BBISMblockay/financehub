@@ -207,8 +207,11 @@ tests` 7 and `Ask SILO tests` 9. Two merged pull requests held 78 of those 105
 while main and the live branches waited. Count the real queue per queued run
 with `[.jobs[]|select(.status=="queued")]|length`, never by the page's run count.
 
-`free-merged-branch-ci.yml` runs on `pull_request: closed` and
-cancels what that branch still holds (`scripts/cancel-branch-ci.mjs`). It takes a
+`free-merged-branch-ci.yml` runs on `pull_request: closed`. Its `supersede` jobs
+join the exact concurrency groups of the four largest test runs of that pull
+request, so GitHub should cancel those as the jobs are queued, before any has a
+runner. **Not yet proved on a real close**: read the first few after it merges.
+Its `free` job then cancels what that branch still holds (`scripts/cancel-branch-ci.mjs`). It takes a
 run only when the run names that exact closed pull request, repository, branch
 and head commit and belongs to one of the pull-request test workflows listed in
 `PR_TESTS`, so another

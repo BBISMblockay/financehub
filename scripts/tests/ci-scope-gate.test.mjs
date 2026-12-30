@@ -697,6 +697,33 @@ test('a closed pull request gives back every test workflow it started', () => {
   assert.deepEqual([...PR_TEST_WORKFLOWS].sort(), [...PR_WORKFLOWS].sort());
 });
 
+test('closing a pull request supersedes its own runs and nothing else', () => {
+  const closer = read('.github/workflows/free-merged-branch-ci.yml');
+  const job = /^ {2}supersede:\n([\s\S]*?)(?=^ {2}[a-z]+:\n)/m.exec(closer)?.[1] || '';
+  const groups = /^ {8}group: \[(.+)\]$/m.exec(job)?.[1].split(', ') || [];
+  const target = /^ {6}group: (.+)$/m.exec(job)?.[1] || '';
+  const closing = (name, pr) => target.replace('${{ matrix.group }}', name).replace('${{ github.event.pull_request.number }}', pr);
+  // What each test workflow calls its group for a pull request, and for anything else.
+  const held = (event, ref, runId) => PR_WORKFLOWS.map((f) => /^ {2}group: ([a-z0-9-]+)-\$/m.exec(read(f))[1])
+    .map((name) => `${name}-${event === 'pull_request' ? ref : runId}`);
+  assert.ok(groups.length >= 4);
+  const mine = groups.map((name) => closing(name, 41));
+  const own = held('pull_request', 'refs/pull/41/merge', '900');
+  for (const group of mine) assert.ok(own.includes(group), `${group} is a group a test workflow holds`);
+  for (const other of [held('pull_request', 'refs/pull/410/merge', '901'), held('pull_request', 'refs/pull/4/merge', '902'),
+    held('push', 'refs/heads/main', '41'), held('schedule', 'refs/heads/main', '903'), held('workflow_dispatch', 'refs/heads/main', '904')]) {
+    assert.deepEqual(other.filter((group) => mine.includes(group)), []);
+  }
+  assert.match(job, /^ {6}cancel-in-progress: true$/m);
+  assert.match(job, /^ {4}permissions: \{\}$/m, 'it holds no token');
+  assert.match(job, /^ {6}github\.run_attempt == 1$/m, 'a re-run could find the pull request open again');
+  assert.match(job, /head\.repo\.full_name == github\.repository/, 'never a fork');
+  assert.doesNotMatch(job, /^ {4}needs:/m, 'it waits for nothing');
+  // A group on the whole workflow would hold these jobs behind an earlier close.
+  assert.doesNotMatch(closer, /^concurrency:/m);
+  assert.match(closer, /^on:\n {2}pull_request:\n {4}types: \[closed\]$/m);
+});
+
 test('everything still runs once a day', () => {
   for (const file of [...FILES, '.github/workflows/silo-chat-tests.yml']) {
     assert.match(read(file), /^ {2}schedule:\n {4}- cron: '\d+ \d+ \* \* \*'$/m, file);
