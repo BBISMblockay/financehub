@@ -167,6 +167,13 @@ on 2026-12-29.
 suite to pass at the same load. A `v2/tests` run in a sweep ends at its first
 failed assertion (`V2_TEST_STOP_AT_FIRST_FAILURE`); a normal run never does.
 
+**The database jobs and Ask SILO run their steps four at a time.** Add a step as
+usual, before the last one: the job's default shell (`scripts/lib/at-once.sh`)
+only writes it down, and **Every step above has passed** runs them all, each in
+its own copy of the checkout. Read a failure there, not on the step. A step must
+not install anything, hand something to the next, or share a `/tmp` name;
+`ci-scope-gate.test.mjs` holds that.
+
 ## Release runner queue
 
 A green PR is not proof of deployment. Check job assignment before tuning test

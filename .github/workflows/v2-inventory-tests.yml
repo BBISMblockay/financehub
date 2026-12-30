@@ -574,14 +574,14 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.board == 'true') }}
     runs-on: ubuntu-latest
     # One job of all of these passed 60 minutes on 2026-12-29 and was cancelled
-    # on main before its last guards ran. Three parts of under 30 minutes; the
-    # heaviest sweeps run three at a time. Every suite step names its part, and
+    # on main before its last guards ran. Four parts, each sweep four guards at
+    # a time. Every suite step names its part, and
     # ci-scope-gate.test.mjs fails on one that names none or an unknown one.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        part: [canvas, builds, findings]
+        part: [canvas, builds, guards, findings]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -629,15 +629,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-stages.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the stages suite"; exit 1; fi
-          for m in $names; do
-            out="$(TODAY_STAGES_MUTATION="$m" node v2/tests/browser/today-stages.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the stages suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh TODAY_STAGES_MUTATION 4 300 'node v2/tests/browser/today-stages.test.js' -- $names
       - name: Live figures (today's sales)
         if: matrix.part == 'canvas'
         run: node v2/tests/browser/today-pulse.test.js
@@ -648,15 +640,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-pulse.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the pulse suite"; exit 1; fi
-          for m in $names; do
-            out="$(TODAY_PULSE_MUTATION="$m" node v2/tests/browser/today-pulse.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the pulse suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh TODAY_PULSE_MUTATION 4 300 'node v2/tests/browser/today-pulse.test.js' -- $names
       - name: A picture's part opens its records in place (drill + batch)
         if: matrix.part == 'canvas'
         run: node v2/tests/browser/today-drill.test.js
@@ -667,15 +651,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-drill.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the drill suite"; exit 1; fi
-          for m in $names; do
-            out="$(TODAY_DRILL_MUTATION="$m" node v2/tests/browser/today-drill.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the drill suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh TODAY_DRILL_MUTATION 4 300 'node v2/tests/browser/today-drill.test.js' -- $names
       - name: What an answer is reduced to (no browser)
         if: matrix.part == 'builds'
         run: node v2/tests/unit/today-ask.test.js
@@ -689,15 +665,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-ask.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the ask suite"; exit 1; fi
-          for m in $names; do
-            out="$(TODAY_ASK_MUTATION="$m" node v2/tests/browser/today-ask.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the ask suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh TODAY_ASK_MUTATION 4 300 'node v2/tests/browser/today-ask.test.js' -- $names
       - name: An app is signed in to from the answer that needs it
         if: matrix.part == 'findings'
         run: node v2/tests/browser/canvas-sign-in.test.js
@@ -708,15 +676,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/canvas-sign-in.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the sign-in suite"; exit 1; fi
-          for m in $names; do
-            out="$(CANVAS_SIGN_IN_MUTATION="$m" node v2/tests/browser/canvas-sign-in.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the sign-in suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh CANVAS_SIGN_IN_MUTATION 4 300 'node v2/tests/browser/canvas-sign-in.test.js' -- $names
       - name: A dashboard asked for is built on the canvas
         if: matrix.part == 'findings'
         run: node v2/tests/browser/today-dashboard.test.js
@@ -727,36 +687,27 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-dashboard.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the dashboard suite"; exit 1; fi
-          for m in $names; do
-            out="$(TODAY_DASHBOARD_MUTATION="$m" node v2/tests/browser/today-dashboard.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the dashboard suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh TODAY_DASHBOARD_MUTATION 4 300 'node v2/tests/browser/today-dashboard.test.js' -- $names
       - name: A build is one thing you can save, schedule, change and share
         if: matrix.part == 'builds'
         run: node v2/tests/browser/silo-builds.test.js
-      - name: The build guards, removed, must break it
+      # A hundred guards on the longest suite here: every other one, on two runners.
+      - name: The build guards, removed, must break it (odd ones)
         if: matrix.part == 'builds'
         run: |
           set -u
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/silo-builds.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the builds suite"; exit 1; fi
-          one() {
-            out="$(SILO_BUILDS_MUTATION="$1" node v2/tests/browser/silo-builds.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the builds suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh SILO_BUILDS_MUTATION 4 300 'node v2/tests/browser/silo-builds.test.js' -- $(printf '%s\n' $names | awk 'NR % 2 == 1')
+      - name: The build guards, removed, must break it (even ones)
+        if: matrix.part == 'guards'
+        run: |
+          set -u
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/silo-builds.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the builds suite"; exit 1; fi
+          bash scripts/lib/each-guard.sh SILO_BUILDS_MUTATION 4 300 'node v2/tests/browser/silo-builds.test.js' -- $(printf '%s\n' $names | awk 'NR % 2 == 0')
       - name: Figures, charts and cards are made from a tracker's own rows
         if: matrix.part == 'builds'
         run: node v2/tests/browser/silo-build-views.test.js
@@ -767,17 +718,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/silo-build-views.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the tracker views suite"; exit 1; fi
-          one() {
-            out="$(SILO_BUILD_VIEWS_MUTATION="$1" node v2/tests/browser/silo-build-views.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the tracker views suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh SILO_BUILD_VIEWS_MUTATION 4 300 'node v2/tests/browser/silo-build-views.test.js' -- $names
       - name: A build's blocks stand where a person placed them
         if: matrix.part == 'builds'
         run: node v2/tests/browser/silo-build-arrange.test.js
@@ -788,17 +729,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/silo-build-arrange.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the arrangement suite"; exit 1; fi
-          one() {
-            out="$(SILO_BUILD_ARRANGE_MUTATION="$1" node v2/tests/browser/silo-build-arrange.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the arrangement suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh SILO_BUILD_ARRANGE_MUTATION 4 300 'node v2/tests/browser/silo-build-arrange.test.js' -- $names
       - name: A saved dashboard opens on the canvas as itself
         if: matrix.part == 'findings'
         run: node v2/tests/browser/silo-boards.test.js
@@ -809,15 +740,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/silo-boards.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the boards suite"; exit 1; fi
-          for m in $names; do
-            out="$(SILO_BOARDS_MUTATION="$m" node v2/tests/browser/silo-boards.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the boards suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh SILO_BOARDS_MUTATION 4 300 'node v2/tests/browser/silo-boards.test.js' -- $names
       - name: A question is about what is open or picked
         if: matrix.part == 'findings'
         run: node v2/tests/browser/ask-about.test.js
@@ -828,15 +751,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/ask-about.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the ask-about suite"; exit 1; fi
-          for m in $names; do
-            out="$(ASK_ABOUT_MUTATION="$m" node v2/tests/browser/ask-about.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the ask-about suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh ASK_ABOUT_MUTATION 4 300 'node v2/tests/browser/ask-about.test.js' -- $names
       - name: What a tracker found, and work handed to a teammate
         if: matrix.part == 'findings'
         run: node v2/tests/browser/canvas-items.test.js
@@ -844,21 +759,10 @@ jobs:
         if: matrix.part == 'findings'
         run: |
           set -u
-          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/canvas-items.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join('\n'))")"
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/canvas-items.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the canvas-items suite"; exit 1; fi
-          one() {
-            out="$(CANVAS_ITEMS_MUTATION="$1" node v2/tests/browser/canvas-items.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the canvas-items suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-            echo "$1 broke it, as it must"
-          }
-          export -f one
-          printf '%s\n' "$names" | xargs -P 3 -I{} bash -c 'one "$1"' _ {}
+          bash scripts/lib/each-guard.sh CANVAS_ITEMS_MUTATION 4 300 'node v2/tests/browser/canvas-items.test.js' -- $names
       - name: Chats a person can come back to
         if: matrix.part == 'findings'
         run: node v2/tests/browser/today-chats.test.js
@@ -888,15 +792,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-watch.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the watch suite"; exit 1; fi
-          for m in $names; do
-            out="$(TODAY_WATCH_MUTATION="$m" node v2/tests/browser/today-watch.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the watch suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh TODAY_WATCH_MUTATION 4 300 'node v2/tests/browser/today-watch.test.js' -- $names
       # What SILO found by itself, the ring as its control center, and a bill
       # an older story names, opened where it is named.
       - name: What SILO found, on Today
@@ -909,17 +805,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-findings.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the findings suite"; exit 1; fi
-          one() {
-            out="$(TODAY_FINDINGS_MUTATION="$1" node v2/tests/browser/today-findings.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the findings suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh TODAY_FINDINGS_MUTATION 4 300 'node v2/tests/browser/today-findings.test.js' -- $names
       - name: What SILO prepared, on Today
         if: matrix.part == 'findings'
         run: node v2/tests/browser/today-prep.test.js
@@ -930,15 +816,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-prep.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the prepared-work suite"; exit 1; fi
-          for m in $names; do
-            out="$(TODAY_PREP_MUTATION="$m" node v2/tests/browser/today-prep.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the prepared-work suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh TODAY_PREP_MUTATION 4 300 'node v2/tests/browser/today-prep.test.js' -- $names
       - name: The canvas guards, removed, must break it
         if: matrix.part == 'canvas'
         run: |
@@ -946,17 +824,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-canvas.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the canvas suite"; exit 1; fi
-          one() {
-            out="$(TODAY_CANVAS_MUTATION="$1" node v2/tests/browser/today-canvas.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the canvas suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh TODAY_CANVAS_MUTATION 4 300 'node v2/tests/browser/today-canvas.test.js' -- $names
       - name: Those guards, removed, must break it
         if: matrix.part == 'canvas'
         run: |
@@ -967,17 +835,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-board.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
-          one() {
-            out="$(TODAY_BOARD_MUTATION="$1" node v2/tests/browser/today-board.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh TODAY_BOARD_MUTATION 4 300 'node v2/tests/browser/today-board.test.js' -- $names
 
   guards-board-rows:
     name: Board row guards
@@ -1016,17 +874,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/board-rows.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the board rows suite"; exit 1; fi
-          one() {
-            out="$(BOARD_ROWS_MUTATION="$1" node v2/tests/browser/board-rows.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the board rows suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh BOARD_ROWS_MUTATION 4 300 'node v2/tests/browser/board-rows.test.js' -- $names
 
       # What SILO follows up after it: a vendor's answer is theirs, sent after
       # the email, and names that PO; a date is never guessed.
@@ -1040,17 +888,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/board-follow.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the board follow-up suite"; exit 1; fi
-          one() {
-            out="$(BOARD_FOLLOW_MUTATION="$1" node v2/tests/browser/board-follow.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the board follow-up suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh BOARD_FOLLOW_MUTATION 4 300 'node v2/tests/browser/board-follow.test.js' -- $names
 
       # The canvas finish (canvas-design.css): one readable primary, thumb-sized
       # presses on a phone, visible focus, and none of it on the older Today page.
@@ -1084,17 +922,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/canvas-finish.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the canvas polish suite"; exit 1; fi
-          one() {
-            out="$(CANVAS_FINISH_MUTATION="$1" node v2/tests/browser/canvas-finish.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the canvas polish suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh CANVAS_FINISH_MUTATION 4 300 'node v2/tests/browser/canvas-finish.test.js' -- $names
 
       # What this person was last working on, under what needs them.
       - name: Pick up where you left off
@@ -1105,17 +933,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/canvas-pickup.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the pick-up suite"; exit 1; fi
-          one() {
-            out="$(CANVAS_PICKUP_MUTATION="$1" node v2/tests/browser/canvas-pickup.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the pick-up suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh CANVAS_PICKUP_MUTATION 4 300 'node v2/tests/browser/canvas-pickup.test.js' -- $names
 
       # What SILO is really reading, and the quiet foot of an answer.
       - name: Sources, and what follows an answer
@@ -1146,17 +964,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/canvas-setup.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the guided setup suite"; exit 1; fi
-          one() {
-            out="$(CANVAS_SETUP_MUTATION="$1" node v2/tests/browser/canvas-setup.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $1 did not fail the guided setup suite -- the guard it removes is untested"; return 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
-            fi
-          }
-          export -f one
-          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
+          bash scripts/lib/each-guard.sh CANVAS_SETUP_MUTATION 4 300 'node v2/tests/browser/canvas-setup.test.js' -- $names
       - name: The last thing asked for stays on the canvas
         run: node v2/tests/browser/canvas-late.test.js
       - name: The late-arrival guards, removed, must break it
@@ -1165,15 +973,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/canvas-late.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the late-arrival suite"; exit 1; fi
-          for m in $names; do
-            out="$(CANVAS_LATE_MUTATION="$m" node v2/tests/browser/canvas-late.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the late-arrival suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh CANVAS_LATE_MUTATION 4 300 'node v2/tests/browser/canvas-late.test.js' -- $names
 
   guards-today-read:
     name: Today read guards
@@ -1212,15 +1012,7 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-read.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the read suite"; exit 1; fi
-          for m in $names; do
-            out="$(TODAY_READ_MUTATION="$m" node v2/tests/browser/today-read.test.js 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the read suite -- the guard it removes is untested"; exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
-            fi
-          done
+          bash scripts/lib/each-guard.sh TODAY_READ_MUTATION 4 300 'node v2/tests/browser/today-read.test.js' -- $names
 
   guards-billing:
     name: Billing and Shopify install guards

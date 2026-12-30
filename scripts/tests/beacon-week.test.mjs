@@ -448,6 +448,7 @@ test('a play\'s own calls stay between the two test users and on the test\'s own
   for (const b of [{ ...send, p_to: 'someone' }, { ...send, p_key: 'b2' }, { ...send, p_type: 'po' }]) assert.equal(await at(F, 'POST', 'silo_handoff_send', b), false, JSON.stringify(b));
   for (const r of ['silo_handoff_change', 'beacon_assign_bill', 'beacon_approve_payment_request']) assert.equal(await at(F, 'POST', r, send), false, r);
   assert.equal(await at({}, 'POST', 'silo_handoff_send', send), false, 'a play that names no calls has none');
+  assert.match(F.build().schedule.at, /^([01][0-9]|2[0-3]):[0-5][0-9]$/, 'the table takes no schedule without a time');
   await assert.rejects(V.mayAlso(F, db, 'co', ['u1', 'u2'], 'POST', 'https://x.supabase.co/rest/v1/rpc/silo_handoff_send', '{'));
 });
 
