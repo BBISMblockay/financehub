@@ -502,6 +502,8 @@ test('the reply play hands its answers to a run as the runner writes them', asyn
   const row = R.row('WEEK-PO-2', 'Yes.', 'm'), words = grid.replies.words;
   assert.equal(row._ai[words], row[words], 'as SILO wrote it, or it is a person\'s and never told');
   assert.equal(row._look.id, 'm'); assert.ok(grid.columns.some((c) => c.name === words));
+  // The status a run left is one the query never returns, or a re-read that never happened looks the same.
+  assert.ok(R.row('x').Status && !R.build('desktop').spec.sources[0].sql.includes(R.row('x').Status));
   assert.equal(R.row('x')._look, undefined); assert.equal(R.may('silo_handoff_send'), false);
 });
 
