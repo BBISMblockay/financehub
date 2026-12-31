@@ -341,8 +341,11 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
     try {
       await desk.context.route('https://cdn.example.com/**', (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
       const shots = {};
+      // One moment for both, in the page and in its data: a minute that turns between them is other words.
+      await desk.context.clock.setFixedTime(new Date());
+      const world = Object.fromEntries(['off', 'on'].map((on) => [on, tables({ ...META, canvas_phone: on })]));
       for (const on of ['off', 'on']) {
-        const p = await desk.open('/v2/today.html?canvas=beacon', tables({ ...META, canvas_phone: on }), { cachedCompany: CO, rpc, edge, ready: () => !!document.querySelector('.tc-cmd input') });
+        const p = await desk.open('/v2/today.html?canvas=beacon', world[on], { cachedCompany: CO, rpc, edge, ready: () => !!document.querySelector('.tc-cmd input') });
         p.setDefaultTimeout(9000);
         const got = shots[on] = {};
         const shoot = async (screen) => {
