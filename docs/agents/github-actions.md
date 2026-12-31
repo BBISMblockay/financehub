@@ -209,8 +209,9 @@ with `[.jobs[]|select(.status=="queued")]|length`, never by the page's run count
 
 `free-merged-branch-ci.yml` runs on `pull_request: closed`. After a merge, its `supersede` jobs
 join the exact concurrency groups of the four largest test runs of that pull
-request, so GitHub should cancel those as the jobs are queued, before any has a
-runner. **Not yet proved on a real close**: read the first few after it merges.
+request, so GitHub cancels those as the jobs are queued, before any has a runner
+(live test on #2051, 2026-12-31, all 20 runners busy: 17 queued jobs gone 5
+seconds after the close; jobs already running took up to 21).
 Its `free` job then cancels what that branch still holds (`scripts/cancel-branch-ci.mjs`). It takes a
 run only when the run names that exact closed pull request, repository, branch
 and head commit and belongs to one of the pull-request test workflows listed in
