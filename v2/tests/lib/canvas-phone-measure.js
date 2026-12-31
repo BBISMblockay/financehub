@@ -43,7 +43,17 @@ const footPlace = () => {
   const foot = [...document.querySelectorAll('.tc-review-foot')].find((n) => n.checkVisibility()), ask = document.querySelector('.tc-bottom').getBoundingClientRect();
   if (!foot) return 'no foot';
   const f = foot.getBoundingClientRect(), form = foot.closest('.tc-review').getBoundingClientRect(), want = Math.min(form.bottom, ask.top);
-  return Math.abs(f.bottom - want) <= 2 ? '' : `the send's line ends at ${Math.round(f.bottom)}, not ${Math.round(want)}`;
+  if (Math.abs(f.bottom - want) > 2) return `the send's line ends at ${Math.round(f.bottom)}, not ${Math.round(want)}`;
+  // Every field, and the send, can be brought to where a thumb lands on it.
+  const main = document.querySelector('.silo-main'), was = main.scrollTop, out = [];
+  for (const n of foot.closest('.tc-review').querySelectorAll('input, select, textarea, .tc-review-foot button')) {
+    if (!n.checkVisibility()) continue;
+    n.scrollIntoView({ block: 'center' });
+    const r = n.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 22));
+    if (hit !== n && !n.contains(hit)) out.push(`${n.getAttribute('aria-label') || n.name || n.className} is under ${hit ? hit.className || hit.tagName : 'nothing'}`);
+  }
+  main.scrollTop = was;
+  return out.join('; ');
 };
 
 module.exports = { measure, downThePage, problems, footPlace };
