@@ -8,7 +8,7 @@ import { must } from '../run.mjs';
 import { settle, visible as shown } from '../week-run.mjs';
 import { filled, samples } from '../look.mjs';
 
-const { measure, downThePage, problems } = createRequire(import.meta.url)('../../../v2/tests/lib/canvas-phone-measure.js');
+const need = createRequire(import.meta.url), { measure, downThePage, problems } = need('../../../v2/tests/lib/canvas-phone-measure.js'), { tables } = need('../../../v2/tests/lib/canvas-phone-fixtures.js');
 
 export const who = 'finance';
 const size = (width, height) => ({ viewport: { width, height }, isMobile: true, hasTouch: true });
@@ -28,8 +28,29 @@ export async function seed({ admin, company, userId }) {
   await must(admin.from('silo_builds').insert({ ...build(), ...own, rows: [], shared: false }), 'seed the tracker');
 }
 
-/** Reads the canvas makes that the week had no need of. */
-export const may = (rpc) => ['silo_my_items', 'silo_handoff_can_open', 'silo_findings_state', 'silo_today_desk'].includes(rpc);
+/** Reads the canvas makes that the week had no need of. The last also notes, in
+ *  the report cache, that the figures were asked for. */
+export const may = (rpc) => ['silo_my_items', 'silo_handoff_can_open', 'silo_findings_state', 'silo_today_desk', 'billing_entitlement', 'active_company_id', 'silo_report_result_get'].includes(rpc);
+/** What the page is told of one made-up finding with a task to review, for a
+ *  person SILO has found nothing for. Its reads, and that it was opened: any
+ *  other call, or one about another finding, is not answered here (undefined). */
+export function found(rpc, body = {}) {
+  const t = tables({}), f = { ...t.silo_findings.find((x) => x.id === 'f-ads'), clears: true, place: 1 }, ours = body?.p_id === f.id, ids = body?.p_ids;
+  if (rpc === 'silo_findings_state') return t.found_state[0];
+  if (rpc === 'silo_findings_list') return [f];
+  if (rpc === 'silo_findings_still' && Array.isArray(ids) && ids.every((id) => id === f.id)) return ids.map((id) => ({ id, still: true, same: true }));
+  if (rpc === 'silo_finding_ready' && ours) return true;
+  if (rpc === 'silo_finding_opened' && ours) return null;
+  return undefined;
+}
+/** Answers those in this browser. The rest goes on to the live guard
+ *  (live.mjs), which refuses it and writes down that it was tried. */
+export const tellOf = (page) => page.route('**/rest/v1/rpc/silo_finding*', (route) => {
+  const r = route.request(); if (r.method() === 'OPTIONS') return route.fallback();
+  let body = {}; try { body = r.postDataJSON() || {}; } catch { /* no body */ }
+  const said = found(new URL(r.url()).pathname.split('/').pop(), body);
+  return said === undefined ? route.fallback() : route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(said ?? null) });
+});
 
 export async function play({ page, visit, admin, company, userId, check, shot, refused, asks, receipt }) {
   const { width, height } = page.viewportSize(), turned = width > height;
@@ -68,9 +89,6 @@ export async function play({ page, visit, admin, company, userId, check, shot, r
   await visit();
   check('the phone layout is on', await page.evaluate(() => document.documentElement.classList.contains('silo-phone')));
   await screen('home');
-  // What needs this person first, whether or not there is any today.
-  const found = await shown(page, '.sf-first').count();
-  check('home: what needs you first is at the top', !found || await top('.sf-first') <= (turned ? 110 : 120), { found, top: await top('.sf-first') });
 
   // typed, then turned and turned back
   const ask = shown(page, '.tc-cmd input').first();
@@ -80,19 +98,18 @@ export async function play({ page, visit, admin, company, userId, check, shot, r
   check('what was typed is there after turning and back', await ask.inputValue() === 'Half a question');
   await ask.fill('');
 
-  if (found) {
-    await shown(page, '.sf-sec .sf-row').first().click(); await screen('item');
-    const go = shown(page, '.sf-first .bcn-btn--primary, .sf-open .bcn-btn--primary').first();
-    if (await go.count()) {
-      await go.click();
-      await page.waitForSelector('.tc-review-foot', { timeout: 30_000 }).catch(() => {});
-      if (await shown(page, '.tc-review-foot').count()) {
-        await screen('review');
-        const seen = await page.evaluate(() => { const b = [...document.querySelectorAll('.tc-review-foot .bcn-btn--primary')].find((n) => n.checkVisibility()), a = document.querySelector('.tc-bottom'); return !!b && b.getBoundingClientRect().bottom <= a.getBoundingClientRect().top + 1; });
-        check('review: its press is in view', seen);
-      } else check('a review opened', false, 'none');
-    }
-  }
+  // Something found, given to this browser only: what is first, opened, and its review.
+  await tellOf(page);
+  await visit();
+  await page.waitForSelector('.sf-first', { timeout: 30_000 });
+  await screen('found');
+  check('home: what needs you first is at the top', await top('.sf-first') <= (turned ? 110 : 120), await top('.sf-first'));
+  await shown(page, '.sf-sec .sf-row').first().click(); await screen('item');
+  await shown(page, '.sf-first .bcn-btn--primary, .sf-open .bcn-btn--primary').first().click();
+  await page.waitForSelector('.tc-review-foot .bcn-btn--primary', { timeout: 30_000 });
+  await screen('review');
+  check('review: its press is in view', await page.evaluate(() => { const b = [...document.querySelectorAll('.tc-review-foot .bcn-btn--primary')].find((n) => n.checkVisibility()), a = document.querySelector('.tc-bottom'); return !!b && b.getBoundingClientRect().bottom <= a.getBoundingClientRect().top + 1; }));
+  await page.unroute('**/rest/v1/rpc/silo_finding*');
 
   await visit(); await library(); await screen('library', false);
   await shown(page, '[data-build-row] .sb-open').filter({ hasText: TITLE }).first().click();
@@ -105,6 +122,13 @@ export async function play({ page, visit, admin, company, userId, check, shot, r
   await screen('row');
   const labels = await page.$$eval('tr.is-phone-open td[data-ph-label]', (es) => es.filter((e) => e.checkVisibility()).map((e) => e.dataset.phLabel));
   check('row: every column is there', ['Vendor', 'Amount', 'Due', 'Status', 'Notes'].every((w) => labels.includes(w)), labels);
+  // the bill it names, opened in the row, and one Back to the cards
+  await shown(page, 'tr.is-phone-open .tc-row-open').first().click();
+  await page.waitForSelector('tr.tc-row-work .bcn-btn', { timeout: 30_000 });
+  await screen('bill');
+  await shown(page, '.tc-phone-back').first().click(); await page.waitForTimeout(1200);
+  const back = await page.evaluate(() => [document.querySelectorAll('tr.tc-row-work').length, [...document.querySelectorAll('[data-build-grid] tbody tr[data-row]')].filter((n) => n.checkVisibility()).length]);
+  check('one Back shows the four cards again', back[0] === 0 && back[1] === 4, back);
 
   await visit(`&board=${sample.dashboards_v[0].id}`);
   await page.waitForSelector('#grid .dw-table tbody tr', { timeout: 45_000 });
