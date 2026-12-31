@@ -20,7 +20,7 @@ create function refresh_chat_schema_catalog() returns void language sql as $$ se
 create table entities(id uuid primary key);
 create table integration_bootstrap_jobs(connection_id uuid); create table integration_feed_health(connection_id uuid);
 create table shopify_connections(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, shop_domain text not null, is_active boolean not null default true,
-  created_at timestamptz not null default now(), reopened_at timestamptz, authorized_at timestamptz);
+  created_at timestamptz not null default now(), reopened_at timestamptz, authorized_at timestamptz, auth_method text, oauth_app text, token_expires_at timestamptz);
 create table shopify_compliance_requests(id uuid primary key default gen_random_uuid(), received_at timestamptz not null default now(), topic text not null, shop_domain text, company_entity_id uuid, uninstalled_by timestamptz);
 create table shopify_install_states(shop_domain text); create table shopify_pending_installs(shop_domain text);
 create table product_cost_cache(company_entity_id uuid not null, sku text, shopify_shop_domain text);
@@ -35,6 +35,8 @@ ${BY_CONNECTION.map((t) => `create table ${t}(connection_id uuid references shop
 create table company_customer_profiles(company_entity_id uuid);
 -- Stands in for 20261230220000, whose own test proves the erasure.
 create function shopify_redaction_writer() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock_shared(hashtext('shopify_privacy_redaction')); return null; end $$;
+create function shopify_close_uninstalled(p_shop text, p_app text, p_uninstalled_by timestamptz) returns jsonb language plpgsql as $$ begin
+  update shopify_connections set is_active = false where shop_domain = p_shop and coalesce(oauth_app, 'legacy') = p_app and greatest(authorized_at, reopened_at, created_at) <= p_uninstalled_by; return '{}'; end $$;
 create function shopify_redaction_lock() returns void language plpgsql as $$ begin perform set_config('lock_timeout', '2s', true); perform pg_advisory_xact_lock(hashtext('shopify_privacy_redaction')); end $$;
 create function shopify_redact_shop_step(p_shop text, p_limit integer, p_company uuid) returns jsonb language plpgsql as $$
 declare n integer; begin

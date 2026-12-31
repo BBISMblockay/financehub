@@ -10,7 +10,8 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { SCHEMA } from './store-data-deletion-schema.mjs';
 
-let migration = await readFile(new URL('../../supabase/migrations/20261231220000_store_data_deletion.sql', import.meta.url), 'utf8');
+let migration = (await Promise.all(['20261231220000_store_data_deletion', '20261231230000_store_deletion_early_notice']
+  .map((m) => readFile(new URL(`../../supabase/migrations/${m}.sql`, import.meta.url), 'utf8')))).join('\n');
 const MUTATIONS = {
   'lock-late': '  perform shopify_redaction_lock();\n',
   'install-unlocked': '  perform 1 from shopify_store_installs where shop_domain = r.shop_domain and company_entity_id = r.company_entity_id for update;\n',
@@ -19,7 +20,7 @@ const MUTATIONS = {
 };
 if (process.argv.includes('--list')) { console.log(Object.keys(MUTATIONS).join('\n')); process.exit(0); }
 const MUT = process.env.STORE_DELETION_RACE || '';
-if (MUT) { assert.ok(MUTATIONS[MUT] && migration.includes(MUTATIONS[MUT]), `mutation ${MUT}: pattern missing`); migration = migration.replace(MUTATIONS[MUT], ''); }
+if (MUT) { assert.ok(MUTATIONS[MUT] && migration.includes(MUTATIONS[MUT]), `mutation ${MUT}: pattern missing`); migration = migration.replaceAll(MUTATIONS[MUT], ''); }
 
 const admin = process.env.SILO_PG_CONN || 'postgresql://postgres@/postgres';
 const probe = spawnSync('psql', [admin, '-XtAc', 'select 1'], { encoding: 'utf8', timeout: 10000 });

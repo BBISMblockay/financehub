@@ -357,7 +357,7 @@ await test('webhook: a status change is mirrored in Shopify\'s own words', async
 
 // What the database then does with it, on time and late, is run for real in
 // shopify-privacy-webhook.test.mjs.
-await test('webhook: an uninstall hands the shop and the time to the database, in one call', async () => {
+await test('webhook: an uninstall hands the shop and the time to the database, in one call when Shopify gave no time', async () => {
   const db = makeDb();
   const res = await hook(db, { topic: 'app/uninstalled', payload: { domain: SHOP } });
   assert.equal(res.status, 200);

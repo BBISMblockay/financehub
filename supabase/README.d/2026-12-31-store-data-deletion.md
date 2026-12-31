@@ -19,6 +19,12 @@ uninstall. For an emailed request, a platform admin opens it. In order:
 - `shopify_store_installs` keeps which company had which store and when it was last authorized. It outlives the
   connection, so a removed store is still found and an approval from before a reinstall is still refused. Filled from
   the existing connections and tables on apply, then by a trigger on `shopify_connections`.
+- Shopify does not always wait the 48 hours. `shopify_store_installs.uninstalled_at` records the real uninstall, and a
+  notice that came sooner is dated from it (20261231230000). Only times Shopify gave count: when either webhook has no
+  usable `X-Shopify-Triggered-At`, the request stays blocked and the next step applies.
+- A Shopify request that a step refuses as connected again, open or approved: check when the store really left, then
+  `store_deletion_open(company, shop, <that time>)`. The old one becomes `superseded` and the new one needs its own
+  approval. To find them: `asked_at` earlier than the store's `last_granted_at` in `shopify_store_installs`.
 - A store that asks again after coming back gets a new request. The old one becomes `superseded`, keeps its approver,
   decisions and counts, and cannot run.
 - The step takes the lock that 20261230220000 uses, alone, so a sync waits for a batch and the two cannot deadlock.

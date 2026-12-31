@@ -71,7 +71,11 @@ const MUTATIONS = {
   'scan-refills': [MIG, "  if cardinality(v_keys) = 0\n", '  if true\n'],
   'open-request-emptied': [MIG, "and not (q.status = 'needs_response' and cardinality(v_kept) > 0)\n", ''],
   'no-delay': [HANDLER, 'export const REDACT_DELAY_MS = 48 * 60 * 60 * 1000;', 'export const REDACT_DELAY_MS = 0;'],
-  'uninstall-not-logged': [HANDLER, ' uninstalled_by: leftBy,', ''],
+  'uninstall-not-logged': [HANDLER, ' uninstalled_by: leftGiven ? leftBy : null,', ''],
+  'guess-logged': [HANDLER, 'leftGiven ? leftBy : null', 'leftBy'],
+  'guess-recorded': [BILLING, 'Number.isFinite(t) && t <= now ? new Date(t).toISOString() : null', 'new Date(Number.isFinite(t) ? Math.min(t, now) : now).toISOString()'],
+  'uninstall-not-recorded': [BILLING, 'if (leftAt) {', 'if (false) {'],
+  'record-failure-hidden': [BILLING, 'if (noted.error) return', 'if (false) return'],
   'pii-in-log': [HANDLER, "if (plan.action !== 'redact_customer') return payload;", 'return payload;'],
   'partial-says-ok': [HANDLER, "unfinished ? new Response('In progress', { status: 503 })", "unfinished ? new Response('OK')"],
   'errors-say-ok': [HANDLER, "return new Response('Error', { status: 500 });", "return new Response('OK');"],
@@ -81,7 +85,7 @@ const MUTATIONS = {
   'uninstall-grants-open': [MIG, 'revoke all on function public.shopify_app_uninstalled(text, timestamptz) from public, anon, authenticated;', ''],
   'uninstall-time-ignored': [BILLING, "Date.parse(headers.get('X-Shopify-Triggered-At') ?? '')", 'NaN'],
   'other-app-uninstall': [BILLING, "if (app !== 'public') {", 'if (false) {'],
-  'uninstall-error-ok': [BILLING, "detail: error.message }, 503);\n      return json({ ok: true, topic, handled: data?.applied === true,\n        reason: data?.reason ?? null, connections_closed", "detail: error.message }, 200);\n      return json({ ok: true, topic, handled: data?.applied === true,\n        reason: data?.reason ?? null, connections_closed"],
+  'uninstall-error-ok': [BILLING, "detail: error.message }, 503);\n      const leftAt", "detail: error.message }, 200);\n      const leftAt"],
   'returns-kept': [MIG, 'r.shopify_order_id = any (p_orders)', 'false'],
   'returns-listed-only': [MIG, "v_orders || array(select order_id from shopify_orders where id = any (v_order_rows))", 'v_orders'],
   'returns-no-address': [MIG, "p_shop, '{}', v_emails, v_id, v_at);", "p_shop, '{}', '{}', v_id, v_at);"],
@@ -140,6 +144,10 @@ const migration = await source(MIG);
 await pg.exec(migration);
 await pg.exec(migration);
 
+// 20261231230000's, which its own test runs for real. Here: what it is told.
+await pg.exec(`create table noted(shop text, left_at timestamptz);
+  create function store_deletion_note_uninstall(p_shop text, p_uninstalled_at timestamptz) returns void language sql as $$ insert into noted values (p_shop, p_uninstalled_at) $$`);
+
 const CO = randomUUID(), CO2 = randomUUID(), CO3 = randomUUID();
 for (const c of [CO, CO2, CO3]) await q('insert into entities values ($1)', [c]);
 const S1 = 'one.myshopify.com', S2 = 'two.myshopify.com';
@@ -148,7 +156,7 @@ const env = { SHOPIFY_PUBLIC_CLIENT_ID: 'x', SHOPIFY_PUBLIC_CLIENT_SECRET: SECRE
 const HOUR = 3600e3, T0 = Date.now();
 const at = (h) => new Date(T0 + h * HOUR).toISOString();
 
-const wipe = () => pg.exec(`truncate shopify_redaction_fences, shopify_app_subscriptions, shopify_connections, shopify_client_credentials, shopify_orders, shopify_draft_orders, shopify_customers, company_customer_profiles,
+const wipe = () => pg.exec(`truncate noted, shopify_redaction_fences, shopify_app_subscriptions, shopify_connections, shopify_client_credentials, shopify_orders, shopify_draft_orders, shopify_customers, company_customer_profiles,
   redo_returns, redo_return_items, affiliate_customer_social, affiliates, affiliate_prospects, affiliate_access_tokens, affiliate_outreach_drafts, affiliate_prospect_observations, affiliate_suppressions, shopify_compliance_requests cascade`);
 const connect = async (co, shop, o = {}) => {
   const c = { app: 'public', auth: 'oauth', token: 't', active: true, created: at(-500), ...o };
@@ -640,6 +648,17 @@ await test('app/uninstalled that cannot be written is sent again, and an unsigne
   const c = await connect(CO, S1); await paying(CO);
   assert.equal((await uninstall({ fail: 'shopify_app_uninstalled' })).status, 503);
   assert.equal((await uninstall({ secret: 'nope' })).status, 401); assert.equal((await link(c)).a, true);
+});
+
+await test('only a time Shopify gave is recorded as the uninstall; a guess still closes', async () => {
+  for (const triggered of [undefined, 'soon', new Date(Date.now() + HOUR).toISOString()]) {
+    await wipe(); const c = await connect(CO, S1); await paying(CO);
+    assert.equal((await uninstall({ triggered })).status, 200); assert.equal((await link(c)).a, false);
+    assert.equal(await one('select count(*)::int from noted'), 0, String(triggered));
+    const r = await send('shop/redact', { shop_domain: S1 }, { triggered }); assert.equal(r.status, 200); assert.equal(last(r).uninstalled_by, null, String(triggered));
+  }
+  await uninstall({ triggered: at(-1) }); const [x] = await q('select * from noted'); assert.equal(x.shop, S1); assert.equal(x.left_at.toISOString(), at(-1));
+  assert.equal((await uninstall({ triggered: at(-1), fail: 'store_deletion_note_uninstall' })).status, 503, 'sent again');
 });
 
 await test('the uninstall time: a retry keeps it, and a missing, bad or future one reads as now', () => {

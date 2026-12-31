@@ -77,6 +77,12 @@ export function uninstalledBy(triggeredAt, now) {
   return new Date(raisedAt(triggeredAt, now) - REDACT_DELAY_MS).toISOString();
 }
 
+/** Whether Shopify said when. A guess closes connections, as before, but is
+ *  not logged as the time of the uninstall. */
+export function timeGiven(triggeredAt, now) {
+  return Date.parse(triggeredAt ?? '') <= now;
+}
+
 export function createHandler({ createDb, env, now = () => Date.now(), waitUntil = null, answerWithinMs = ANSWER_WITHIN_MS, backgroundMs = BACKGROUND_MS }) {
   return async (req) => {
     if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
@@ -98,10 +104,11 @@ export function createHandler({ createDb, env, now = () => Date.now(), waitUntil
 
     let companyId = null;
     const leftBy = plan.action === 'redact_shop' ? uninstalledBy(req.headers.get('X-Shopify-Triggered-At'), now()) : null;
+    const leftGiven = timeGiven(req.headers.get('X-Shopify-Triggered-At'), now());
     const log = async (status, rows, note) => {
       const { error } = await db.from('shopify_compliance_requests').insert({
         topic: topic || '(none)', shop_domain: plan.shop ?? null, company_entity_id: companyId, action: plan.action,
-        status, rows_redacted: rows, uninstalled_by: leftBy, payload: loggedPayload(plan, payload), note: note || null,
+        status, rows_redacted: rows, uninstalled_by: leftGiven ? leftBy : null, payload: loggedPayload(plan, payload), note: note || null,
         handled_at: ['needs_response', 'in_progress', 'error'].includes(status) ? null : new Date(now()).toISOString(),
       });
       if (error) throw new Error(`shopify_compliance_requests: ${error.message}`);
