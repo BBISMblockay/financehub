@@ -1,0 +1,421 @@
+-- Shopify's privacy webhooks erase EVERY copy of a customer, not three
+-- columns on two tables (2026-12-30).
+--
+-- customers/redact and shop/redact blanked customer_name, customer_email and
+-- customer_id on shopify_orders and shopify_draft_orders. The same person is
+-- also held in shopify_customers (email, phone, name, city, consent) and in
+-- three tables built from those two: company_customer_profiles,
+-- affiliate_customer_social and the affiliate_prospects added from them. None
+-- of those was touched. An email-only request, which Shopify documents as
+-- possible, matched nothing at all.
+--
+-- What these functions do:
+--   shopify_redact_customer   one customers/redact, one transaction
+--   shopify_redact_shop_step  one bounded batch of a shop/redact; call until
+--                             it answers done. Each batch commits whole, and
+--                             picks only rows that still hold a person, so a
+--                             run that dies resumes by being called again
+--   shopify_settle_redacted_customers   (internal) the derived copies
+--
+-- Scope rules:
+--   * The rows Shopify named are found by SHOP, in every company holding that
+--     shop: one store can be connected to more than one workspace.
+--   * The derived tables are per COMPANY. A person another store of the same
+--     company still holds keeps their record, rebuilt from what is left; a
+--     person nobody holds any more is deleted.
+--   * shop/redact skips a company that still has its OWN live connection to
+--     the shop. Another company's connection does not keep this one's data.
+--
+-- A shop/redact can arrive for an install that is no longer the current one.
+-- It is sent 48 hours after an uninstall, carries only the shop's id and
+-- domain, and Shopify does not document that a reinstall cancels it. The old
+-- handler closed the reinstalled connection and erased its customers. So a
+-- connection now says when it was last AUTHORIZED, and
+-- shopify_close_uninstalled closes only what the uninstall can have meant.
+--
+-- Kept on purpose: order, line, payout and sales figures (a retention
+-- decision, not made here), an affiliate's own signed-up record, and the
+-- do-not-contact list.
+--
+-- One lock for all of it. Two stores of one company erased at the same moment
+-- would each see the other's rows as still there and both keep the person.
+-- These are rare, so taking turns costs nothing.
+
+-- Finds a store's rows by customer without reading the whole store: Shopify
+-- waits five seconds, and the largest store took nine. Its predicate is also
+-- what lets a batch skip the rows already blanked.
+create index if not exists shopify_orders_shop_customer_idx
+  on public.shopify_orders (shop_domain, customer_id)
+  where customer_id is not null or customer_email is not null or customer_name is not null;
+
+-- When this connection last received a grant from the store: its first connect,
+-- a reopen, or a new token stored together with its scopes, which every connect
+-- path does in one update (20261230090000 relies on the same pair). A token
+-- renewal or a Re-test moves one of the two and is not a new grant.
+-- reopened_at does not cover it: a reinstall whose uninstall SILO never heard
+-- about leaves the row active throughout.
+alter table public.shopify_connections add column if not exists authorized_at timestamptz;
+-- No backfill: reopened_at and created_at stand in for the rows before this
+-- one, and touching every row would wipe updated_by (its trigger stamps it).
+
+create or replace function public.shopify_stamp_authorized()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  if tg_op = 'INSERT' then
+    new.authorized_at := now();
+  elsif (old.is_active is not true and new.is_active is true)
+     or (old.access_token is distinct from new.access_token and old.scopes_checked_at is distinct from new.scopes_checked_at) then
+    new.authorized_at := now();
+  end if;
+  return new;
+end $$;
+drop trigger if exists shopify_connections_authorized on public.shopify_connections;
+create trigger shopify_connections_authorized before insert or update on public.shopify_connections
+  for each row execute function public.shopify_stamp_authorized();
+
+-- Close the connections one of SILO's apps issued to a store that removed it.
+-- p_uninstalled_by is the latest moment the uninstall can have happened (48
+-- hours before Shopify raised the event). A connection granted after that is
+-- a later install and is left alone. So is one whose hourly token was minted
+-- after that: Shopify revokes an uninstalled app's tokens and will not renew
+-- them, so the renewal proves the app was back. An inactive one is closed
+-- whatever its dates: nothing is installed behind it.
+-- One statement, so a reconnect committing at the same moment is seen: the
+-- row is re-checked after its lock is granted.
+create or replace function public.shopify_close_uninstalled(p_shop text, p_app text, p_uninstalled_by timestamptz)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_closed uuid[]; v_reinstalled integer;
+begin
+  if nullif(btrim(p_shop), '') is null or p_app not in ('public', 'legacy') or p_uninstalled_by is null then
+    raise exception 'shopify_close_uninstalled: shop, app and time are required';
+  end if;
+  with shut as (
+    update shopify_connections c
+       set access_token = null, token_expires_at = null, refresh_token = null, refresh_token_expires_at = null,
+           is_active = false, sync_enabled = false
+     where c.shop_domain = p_shop and coalesce(c.auth_method, 'oauth') = 'oauth' and coalesce(c.oauth_app, 'legacy') = p_app
+       and (c.is_active is not true
+            or greatest(c.authorized_at, c.reopened_at, c.created_at, c.token_expires_at - interval '1 hour') <= p_uninstalled_by)
+    returning c.id)
+  select coalesce(array_agg(id), '{}') into v_closed from shut;
+  delete from shopify_client_credentials where connection_id = any (v_closed);
+  select count(*)::int into v_reinstalled from shopify_connections c
+   where c.shop_domain = p_shop and c.is_active is true
+     and coalesce(c.auth_method, 'oauth') = 'oauth' and coalesce(c.oauth_app, 'legacy') = p_app;
+  return jsonb_build_object('closed', cardinality(v_closed), 'reinstalled', v_reinstalled);
+end $$;
+
+-- app/uninstalled for SILO's App Store app. It can arrive late, or be retried,
+-- after the store reinstalled, and names no installation either. The
+-- subscription is cancelled only when no later install is connected: the
+-- mirror is one row per workspace, so a stale notice would lock a store that
+-- is paying again. Cancel first: the upsert finds the workspace through the
+-- connection that is about to close. One transaction, connections locked, so a
+-- reconnect committing at the same moment waits.
+create or replace function public.shopify_app_uninstalled(p_shop text, p_uninstalled_at timestamptz)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_mirror jsonb; v_shut jsonb; v_later boolean;
+begin
+  if nullif(btrim(p_shop), '') is null or p_uninstalled_at is null then
+    raise exception 'shopify_app_uninstalled: shop and time are required';
+  end if;
+  perform 1 from shopify_connections where shop_domain = p_shop order by id for update;
+  select exists (select 1 from shopify_connections c
+    where c.shop_domain = p_shop and c.is_active is true
+      and coalesce(c.auth_method, 'oauth') = 'oauth' and c.oauth_app = 'public'
+      and greatest(c.authorized_at, c.reopened_at, c.created_at, c.token_expires_at - interval '1 hour') > p_uninstalled_at)
+    into v_later;
+  if not v_later then
+    v_mirror := shopify_app_subscription_upsert(p_shop_domain => p_shop, p_status => 'CANCELLED',
+                                                p_raw => jsonb_build_object('webhook', 'app/uninstalled'));
+  end if;
+  v_shut := shopify_close_uninstalled(p_shop, 'public', p_uninstalled_at);
+  return v_shut || jsonb_build_object('applied', coalesce((v_mirror ->> 'applied')::boolean, false),
+    'reason', case when v_later then 'reinstalled_since' else v_mirror ->> 'reason' end);
+end $$;
+
+create or replace function public.shopify_drop_customer_prospects(p_ids uuid[])
+returns integer language plpgsql security definer set search_path = public as $$
+declare n integer;
+begin
+  -- A link that also belongs to a signed-up affiliate is theirs: it lets go
+  -- of the prospect instead of being deleted with it.
+  update affiliate_access_tokens set prospect_id = null
+   where prospect_id = any (p_ids) and affiliate_id is not null;
+  -- Drafts, observations and unused invite links cascade.
+  delete from affiliate_prospects where id = any (p_ids) and source = 'customer';
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+create or replace function public.shopify_settle_redacted_customers(p_company uuid, p_keys text[])
+returns integer language plpgsql security definer set search_path = public as $$
+declare
+  v_keys text[];
+  v_held text[];
+  v_n integer := 0;
+  v_rows integer;
+begin
+  select array_agg(distinct k) into v_keys from unnest(p_keys) k where nullif(btrim(k), '') is not null;
+  if p_company is null or v_keys is null then return 0; end if;
+
+  -- Still a customer through another store: rebuilt from the orders that are
+  -- left, in place. Nothing falls back to the old value, which may have come
+  -- from the store being erased. Consent is left alone (the consent step
+  -- rebuilds it): dropping an unsubscribe would make the person emailable.
+  update company_customer_profiles p
+     set customer_id = a.customer_id, email_lc = a.email_lc, name_lc = silo_name_key(a.customer_name),
+         first_name_lc = nullif(split_part(silo_name_key(a.customer_name), ' ', 1), ''),
+         last_name_lc = nullif(regexp_replace(coalesce(silo_name_key(a.customer_name), ''), '^.* ', ''), ''),
+         order_count = a.order_count, orders_recent = a.orders_recent, first_order_at = a.first_order_at,
+         last_order_at = a.last_order_at, lifetime_spend = a.lifetime_spend, updated_at = now()
+    from unnest(v_keys) k
+   cross join lateral (
+      select (array_agg(nullif(btrim(o.customer_id), '') order by o.shopify_created_at desc nulls last))[1] customer_id,
+             (array_agg(nullif(lower(btrim(o.customer_email)), '') order by o.shopify_created_at desc nulls last))[1] email_lc,
+             (array_agg(nullif(btrim(o.customer_name), '') order by o.shopify_created_at desc nulls last))[1] customer_name,
+             count(*)::int order_count,
+             (count(*) filter (where o.shopify_created_at >= now() - interval '24 months'))::int orders_recent,
+             min(o.shopify_created_at) first_order_at, max(o.shopify_created_at) last_order_at,
+             coalesce(sum(o.total_price), 0) lifetime_spend
+        from shopify_orders o
+       where o.company_entity_id = p_company
+         and (o.customer_email is not null or o.customer_id is not null)
+         and coalesce(nullif(lower(btrim(o.customer_email)), ''), 'cid:' || o.customer_id) = k
+         and o.cancelled_at is null) a
+   where p.company_entity_id = p_company and p.customer_key = k and a.order_count > 0;
+
+  delete from company_customer_profiles p
+   where p.company_entity_id = p_company and p.customer_key = any (v_keys)
+     and not exists (
+       select 1 from shopify_orders o
+        where o.company_entity_id = p_company
+          and (o.customer_email is not null or o.customer_id is not null)
+          and coalesce(nullif(lower(btrim(o.customer_email)), ''), 'cid:' || o.customer_id) = p.customer_key
+          and o.cancelled_at is null);
+  get diagnostics v_rows = row_count; v_n := v_n + v_rows;
+
+  select coalesce(array_agg(k), '{}') into v_held from unnest(v_keys) k
+   where exists (select 1 from company_customer_profiles p where p.company_entity_id = p_company and p.customer_key = k)
+      or exists (select 1 from shopify_customers c where c.company_entity_id = p_company and c.email_lc = k);
+
+  delete from affiliate_customer_social
+   where company_entity_id = p_company and customer_key = any (v_keys) and customer_key <> all (v_held);
+  get diagnostics v_rows = row_count; v_n := v_n + v_rows;
+
+  -- Kept because another store holds the person: the name and city may be the
+  -- erased store's, so they come from what is left or go.
+  update affiliate_customer_social s
+     set query = null,
+         city = (select c.city from shopify_customers c where c.company_entity_id = p_company and c.email_lc = s.customer_key
+                  and c.city is not null order by c.shopify_updated_at desc nulls last limit 1),
+         display_name = coalesce(
+           (select c.customer_name from shopify_customers c where c.company_entity_id = p_company and c.email_lc = s.customer_key
+             and c.customer_name is not null order by c.shopify_updated_at desc nulls last limit 1),
+           (select initcap(p.name_lc) from company_customer_profiles p where p.company_entity_id = p_company and p.customer_key = s.customer_key))
+   where s.company_entity_id = p_company and s.customer_key = any (v_held);
+
+  v_n := v_n + shopify_drop_customer_prospects(array(
+    select id from affiliate_prospects
+     where company_entity_id = p_company and source = 'customer'
+       and (lower(btrim(contact_email)) = any (v_keys) or customer_match_key = any (v_keys))
+       and coalesce(lower(btrim(contact_email)), '') <> all (v_held)
+       and coalesce(customer_match_key, '') <> all (v_held)));
+
+  -- Someone found another way keeps their public profile and loses what their
+  -- orders said about them.
+  update affiliate_prospects
+     set customer_match_status = 'unknown', customer_match_score = null, customer_match_basis = null,
+         customer_match_key = null, customer_match_customer_id = null, customer_order_count = null,
+         customer_last_order_at = null, customer_lifetime_spend = null, customer_matched_at = null
+   where company_entity_id = p_company and customer_match_key = any (v_keys) and customer_match_key <> all (v_held);
+  get diagnostics v_rows = row_count; v_n := v_n + v_rows;
+
+  update affiliate_prospects a
+     set customer_match_customer_id = p.customer_id, customer_order_count = p.order_count,
+         customer_last_order_at = p.last_order_at, customer_lifetime_spend = p.lifetime_spend
+    from company_customer_profiles p
+   where a.company_entity_id = p_company and a.customer_match_key = any (v_held)
+     and p.company_entity_id = p_company and p.customer_key = a.customer_match_key;
+  return v_n;
+end $$;
+
+create or replace function public.shopify_redact_customer(
+  p_shop text, p_customer_id text default null, p_email text default null, p_order_ids text[] default '{}')
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_id text := nullif(btrim(p_customer_id), '');
+  v_email text := nullif(lower(btrim(p_email)), '');
+  v_orders text[] := coalesce(p_order_ids, '{}');
+  v_companies uuid[];
+  v_company uuid;
+  v_ids text[]; v_emails text[]; v_order_rows bigint[]; v_draft_rows bigint[]; v_keys text[]; v_more text[];
+  n_orders integer := 0; n_drafts integer := 0; n_customers integer := 0; n_copies integer := 0; n integer;
+begin
+  if nullif(btrim(p_shop), '') is null then raise exception 'shopify_redact_customer: shop is required'; end if;
+  if v_id is null and v_email is null and cardinality(v_orders) = 0 then
+    raise exception 'shopify_redact_customer: nothing identifies the customer';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('shopify_privacy_redaction'));
+  select array_agg(id) into v_companies from entities;
+
+  foreach v_company in array coalesce(v_companies, '{}') loop
+    v_ids := array_remove(array[v_id], null);
+    v_emails := array_remove(array[v_email], null);
+    -- A missing identifier is filled in from the store's own customer record,
+    -- or failing that from the orders Shopify listed. One that was SENT is
+    -- never widened: an address can move between two customers.
+    if v_id is null and v_email is not null then
+      select coalesce(array_agg(customer_id), '{}') into v_ids from shopify_customers
+       where company_entity_id = v_company and shop_domain = p_shop and email_lc = v_email;
+    elsif v_id is null then
+      select coalesce(array_agg(distinct customer_id), '{}') into v_ids from shopify_orders
+       where company_entity_id = v_company and shop_domain = p_shop and order_id = any (v_orders) and customer_id is not null;
+    end if;
+    if v_email is null then
+      select coalesce(array_agg(distinct email_lc), '{}') into v_emails from shopify_customers
+       where company_entity_id = v_company and shop_domain = p_shop and customer_id = any (v_ids) and email_lc is not null;
+    end if;
+
+    -- Three reads, one per index, rather than one OR that can use none.
+    select array_agg(distinct x.id), array_agg(distinct x.k) into v_order_rows, v_keys from (
+      select o.id, coalesce(nullif(lower(btrim(o.customer_email)), ''), 'cid:' || o.customer_id) k from shopify_orders o
+       where o.company_entity_id = v_company and o.shop_domain = p_shop and o.customer_id = any (v_ids)
+      union all
+      select o.id, coalesce(nullif(lower(btrim(o.customer_email)), ''), 'cid:' || o.customer_id) from shopify_orders o
+       where o.company_entity_id = v_company and o.shop_domain = p_shop
+         and (o.customer_email is not null or o.customer_id is not null)
+         and coalesce(nullif(lower(btrim(o.customer_email)), ''), 'cid:' || o.customer_id) = any (v_emails)
+      union all
+      select o.id, coalesce(nullif(lower(btrim(o.customer_email)), ''), 'cid:' || o.customer_id) from shopify_orders o
+       where o.company_entity_id = v_company and o.shop_domain = p_shop and o.order_id = any (v_orders)
+         and (o.customer_id is not null or o.customer_email is not null or o.customer_name is not null)) x;
+    select array_agg(d.id), array_agg(coalesce(nullif(lower(btrim(d.customer_email)), ''), 'cid:' || d.customer_id))
+      into v_draft_rows, v_more from shopify_draft_orders d
+     where d.company_entity_id = v_company and d.shop_domain = p_shop
+       and (d.customer_id = any (v_ids) or lower(btrim(d.customer_email)) = any (v_emails) or d.order_id = any (v_orders))
+       and (d.customer_id is not null or d.customer_email is not null or d.customer_name is not null or d.note is not null);
+    v_keys := coalesce(v_keys, '{}') || coalesce(v_more, '{}') || v_emails
+              || array(select 'cid:' || i from unnest(v_ids) i);
+
+    update shopify_orders set customer_name = null, customer_email = null, customer_id = null where id = any (v_order_rows);
+    get diagnostics n = row_count; n_orders := n_orders + n;
+    -- A draft's note is free text a person typed about this customer.
+    update shopify_draft_orders set customer_name = null, customer_email = null, customer_id = null, note = null
+     where id = any (v_draft_rows);
+    get diagnostics n = row_count; n_drafts := n_drafts + n;
+    with gone as (
+      delete from shopify_customers
+       where company_entity_id = v_company and shop_domain = p_shop
+         and (customer_id = any (v_ids) or email_lc = any (v_emails))
+      returning email_lc)
+    select count(*)::int, array_agg(email_lc) into n, v_more from gone;
+    n_customers := n_customers + n;
+    -- Only a company this shop belongs to: the address may be a customer of
+    -- an unrelated company, whose record this request says nothing about.
+    if cardinality(coalesce(v_order_rows, '{}')) > 0 or cardinality(coalesce(v_draft_rows, '{}')) > 0 or n > 0
+       or exists (select 1 from shopify_connections c where c.company_entity_id = v_company and c.shop_domain = p_shop) then
+      n_copies := n_copies + shopify_settle_redacted_customers(v_company, v_keys || coalesce(v_more, '{}'));
+    end if;
+  end loop;
+  return jsonb_build_object('orders', n_orders, 'drafts', n_drafts, 'customers', n_customers, 'copies', n_copies,
+                            'rows', n_orders + n_drafts + n_customers + n_copies);
+end $$;
+
+create or replace function public.shopify_redact_shop_step(p_shop text, p_limit integer default 500)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  v_kept uuid[]; v_companies uuid[]; v_company uuid;
+  v_order_rows bigint[]; v_draft_rows bigint[]; v_customer_rows bigint[]; v_ids uuid[];
+  v_pairs jsonb := '[]'; v_more jsonb; v_keys text[];
+  n_orders integer; n_drafts integer; n_customers integer; n_copies integer := 0; v_done boolean;
+begin
+  if nullif(btrim(p_shop), '') is null then raise exception 'shopify_redact_shop_step: shop is required'; end if;
+  if p_limit is null or p_limit not between 1 and 5000 then raise exception 'shopify_redact_shop_step: limit must be 1..5000'; end if;
+  perform pg_advisory_xact_lock(hashtext('shopify_privacy_redaction'));
+
+  -- Held until this batch commits: a store reconnecting right now waits, and
+  -- the next batch sees it and stops.
+  perform 1 from shopify_connections where shop_domain = p_shop order by id for update;
+  -- An own-app connection mints its token when it needs one, so an empty
+  -- token there does not mean closed.
+  select coalesce(array_agg(distinct company_entity_id), '{}') into v_kept from shopify_connections
+   where shop_domain = p_shop and is_active is not false
+     and (access_token is not null or auth_method = 'client_credentials');
+  select coalesce(array_agg(id), '{}') into v_companies from entities where id <> all (v_kept);
+
+  select coalesce(array_agg(id), '{}'), coalesce(jsonb_agg(jsonb_build_array(c, k)), '[]') into v_order_rows, v_pairs from (
+    select id, company_entity_id c, coalesce(nullif(lower(btrim(customer_email)), ''), 'cid:' || customer_id) k
+      from shopify_orders
+     where shop_domain = p_shop and company_entity_id = any (v_companies)
+       and (customer_id is not null or customer_email is not null or customer_name is not null)
+     limit p_limit) x;
+  update shopify_orders set customer_name = null, customer_email = null, customer_id = null where id = any (v_order_rows);
+  n_orders := cardinality(v_order_rows);
+
+  select coalesce(array_agg(id), '{}'), coalesce(jsonb_agg(jsonb_build_array(c, k)), '[]') into v_draft_rows, v_more from (
+    select id, company_entity_id c, coalesce(nullif(lower(btrim(customer_email)), ''), 'cid:' || customer_id) k
+      from shopify_draft_orders
+     where shop_domain = p_shop and company_entity_id = any (v_companies)
+       and (customer_id is not null or customer_email is not null or customer_name is not null or note is not null)
+     limit p_limit) x;
+  update shopify_draft_orders set customer_name = null, customer_email = null, customer_id = null, note = null
+   where id = any (v_draft_rows);
+  n_drafts := cardinality(v_draft_rows); v_pairs := v_pairs || v_more;
+
+  select coalesce(array_agg(id), '{}'),
+         coalesce(jsonb_agg(jsonb_build_array(c, email_lc)) || jsonb_agg(jsonb_build_array(c, 'cid:' || customer_id)), '[]')
+    into v_customer_rows, v_more from (
+    select id, company_entity_id c, email_lc, customer_id from shopify_customers
+     where company_entity_id = any (v_companies) and shop_domain = p_shop limit p_limit) x;
+  delete from shopify_customers where id = any (v_customer_rows);
+  n_customers := cardinality(v_customer_rows); v_pairs := v_pairs || v_more;
+
+  for v_company, v_keys in
+    select (p ->> 0)::uuid, array_agg(p ->> 1) from jsonb_array_elements(v_pairs) p group by 1
+  loop
+    n_copies := n_copies + shopify_settle_redacted_customers(v_company, v_keys);
+  end loop;
+  v_done := n_orders < p_limit and n_drafts < p_limit and n_customers < p_limit;
+
+  -- The store's rows are gone. A company left holding no Shopify customer at
+  -- all cannot still hold copies of one: this catches a copy whose order was
+  -- edited or blanked before, whose key no batch above could see.
+  if v_done then
+    for v_company in
+      select c.id from (
+        select company_entity_id id from shopify_connections where shop_domain = p_shop
+        union select company_entity_id from shopify_orders where shop_domain = p_shop
+        union select (p ->> 0)::uuid from jsonb_array_elements(v_pairs) p) c
+       where c.id = any (v_companies)
+         and not exists (select 1 from shopify_orders o where o.company_entity_id = c.id
+                          and (o.customer_email is not null or o.customer_id is not null))
+         and not exists (select 1 from shopify_customers s where s.company_entity_id = c.id)
+    loop
+      select array_agg(k) into v_keys from (
+        select customer_key k from company_customer_profiles where company_entity_id = v_company
+        union select customer_key from affiliate_customer_social where company_entity_id = v_company
+        union select customer_match_key from affiliate_prospects where company_entity_id = v_company and customer_match_key is not null
+        limit p_limit) x;
+      n_copies := n_copies + shopify_settle_redacted_customers(v_company, v_keys);
+      select coalesce(array_agg(id), '{}') into v_ids from (
+        select id from affiliate_prospects where company_entity_id = v_company and source = 'customer' limit p_limit) x;
+      n_copies := n_copies + shopify_drop_customer_prospects(v_ids);
+      if cardinality(coalesce(v_keys, '{}')) >= p_limit or cardinality(v_ids) >= p_limit then v_done := false; end if;
+    end loop;
+  end if;
+
+  return jsonb_build_object('done', v_done, 'orders', n_orders, 'drafts', n_drafts, 'customers', n_customers,
+    'copies', n_copies, 'rows', n_orders + n_drafts + n_customers + n_copies, 'kept_companies', cardinality(v_kept));
+end $$;
+
+revoke all on function public.shopify_drop_customer_prospects(uuid[]) from public, anon, authenticated, service_role;
+revoke all on function public.shopify_settle_redacted_customers(uuid, text[]) from public, anon, authenticated, service_role;
+revoke all on function public.shopify_close_uninstalled(text, text, timestamptz) from public, anon, authenticated;
+grant execute on function public.shopify_close_uninstalled(text, text, timestamptz) to service_role;
+revoke all on function public.shopify_app_uninstalled(text, timestamptz) from public, anon, authenticated;
+grant execute on function public.shopify_app_uninstalled(text, timestamptz) to service_role;
+revoke all on function public.shopify_redact_customer(text, text, text, text[]) from public, anon, authenticated;
+revoke all on function public.shopify_redact_shop_step(text, integer) from public, anon, authenticated;
+grant execute on function public.shopify_redact_customer(text, text, text, text[]) to service_role;
+grant execute on function public.shopify_redact_shop_step(text, integer) to service_role;
