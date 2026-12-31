@@ -12,6 +12,10 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 
 const read = (p) => readFile(new URL(`../../${p}`, import.meta.url), 'utf8');
 const MUTATIONS = {
+  'early-notice-stuck': ["then p_asked_at := v_granted; end if;", 'then null; end if;'],
+  'early-notice-any-asker': ["if p_via = 'shopify' and p_asked_at < v_granted", 'if p_asked_at < v_granted'],
+  'early-notice-old-row': ["and r.status = 'open' and r.asked_via = 'shopify' and r.asked_at < i.last_granted_at", 'and false'],
+  'early-notice-live-row': ["where c.company_entity_id = r.company_entity_id and c.shop_domain = r.shop_domain and c.is_active is true);", 'where false);'],
   'unapproved-runs': ["if r.id is null or r.status <> 'approved' then", 'if r.id is null then'],
   'connected-runs': ['c.shop_domain = r.shop_domain and c.is_active is true)\n     or', 'false)\n     or'],
   'came-back-runs': ['i.last_granted_at > r.asked_at) then', 'false) then'],
@@ -58,11 +62,12 @@ const MUTATIONS = {
 const MUT = process.env.STORE_DELETION_MUTATION || '';
 if (process.argv.includes('--list')) { console.log(Object.keys(MUTATIONS).join('\n')); process.exit(0); }
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
-let migration = await read('supabase/migrations/20261231220000_store_data_deletion.sql');
+// The second one replaces a function of the first, so a mutation hits both copies.
+let migration = `${await read('supabase/migrations/20261231220000_store_data_deletion.sql')}\n${await read('supabase/migrations/20261231230000_store_deletion_early_notice.sql')}`;
 if (MUT) {
   const [from, to] = MUTATIONS[MUT];
   assert.ok(migration.includes(from), `mutation ${MUT}: pattern missing`);
-  migration = migration.replace(from, to);
+  migration = migration.replaceAll(from, () => to);
 }
 
 const pg = new PGlite();
@@ -286,6 +291,21 @@ await test('authorized again and then removed: the old approval still cannot run
   await q('delete from shopify_connections where id = $1', [c]); const before = await total(CO, S1);
   await assert.rejects(step(id), /connected again/); assert.equal(await total(CO, S1), before);
   const next = await open(CO, S1, ago(5)); await approve(next, all('delete')); await runAll(next); assert.equal(await total(CO, S1), 0);
+});
+await test('a notice minutes after the uninstall can still be carried out', async () => {
+  const c = await seed(CO, S1); const back = ago(1); await q('update shopify_connections set authorized_at = $2 where id = $1', [c, back]);
+  await q(`insert into shopify_compliance_requests (topic, shop_domain) values ('shop/redact',$1)`, [S1]);
+  const [x] = await q('select * from store_deletion_requests'); assert.equal(x.asked_at.toISOString(), back); assert.equal(x.due_at.getTime(), Date.parse(back) + 30 * 86400e3);
+  // One written down before this rule is put right, unless the store is back.
+  await q(`update store_deletion_requests set asked_at = $1`, [ago(47)]);
+  const live = await seed(CO2, S2); await q('update shopify_connections set is_active = true, authorized_at = $2 where id = $1', [live, back]);
+  await q(`insert into store_deletion_requests (company_entity_id, shop_domain, asked_via, asked_at, due_at) values ($1,$2,'shopify',$3,$3)`, [CO2, S2, ago(47)]);
+  await pg.exec(migration); assert.equal((await request(x.id)).asked_at.toISOString(), back);
+  assert.equal(await one(`select asked_at < $2 from store_deletion_requests where company_entity_id = $1`, [CO2, back]), true);
+  await approve(x.id, all('delete')); await runAll(x.id); assert.equal(await total(CO, S1), 0);
+  // A person who writes in names their own date.
+  await q('update shopify_connections set is_active = false where id = $1', [live]); await q('delete from store_deletion_requests');
+  const id = await open(CO2, S2, ago(20)); assert.ok((await request(id)).asked_at < new Date(back));
 });
 await test('a late notice about an earlier install does not touch a later request', async () => {
   const c = await seed(CO, S1); await q('update shopify_connections set authorized_at = $2 where id = $1', [c, ago(50)]);

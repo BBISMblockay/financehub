@@ -308,6 +308,7 @@ on:
       - 'scripts/tests/shopify-auth.test.mjs'
       - 'scripts/tests/store-data-deletion-*.mjs'
       - 'supabase/migrations/*store_data_deletion.sql'
+      - 'supabase/migrations/*store_deletion_early_notice.sql'
       - 'scripts/tests/shopify-privacy-*.mjs'
       - 'supabase/functions/shopify-billing-webhook/**'
       - 'supabase/migrations/*shopify_privacy_redaction.sql'

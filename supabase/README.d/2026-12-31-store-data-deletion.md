@@ -19,6 +19,8 @@ uninstall. For an emailed request, a platform admin opens it. In order:
 - `shopify_store_installs` keeps which company had which store and when it was last authorized. It outlives the
   connection, so a removed store is still found and an approval from before a reinstall is still refused. Filled from
   the existing connections and tables on apply, then by a trigger on `shopify_connections`.
+- Shopify does not always wait the 48 hours. A notice whose date falls before the store last connected is dated from
+  that connection instead, so the request can run (20261231230000).
 - A store that asks again after coming back gets a new request. The old one becomes `superseded`, keeps its approver,
   decisions and counts, and cannot run.
 - The step takes the lock that 20261230220000 uses, alone, so a sync waits for a batch and the two cannot deadlock.
