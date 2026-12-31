@@ -14,6 +14,8 @@
 //   may(rpc, body, ids)  optional: database calls of its own the page may make,
 //                        given { users, ours }: the two test users, and the
 //                        player's own bills as they are at that moment
+//   views                optional: the screens it is played on, by name, in place
+//                        of the desktop and the phone
 //   raises               optional: its page may raise a new test bill of the
 //                        player's own, with its files (mayRaise). What it
 //                        would email about that stays refused
@@ -147,7 +149,7 @@ export async function receipt(admin, company, requestId, { tries = 20, wait = 30
 /** One view: a fresh sign-in, the guards, and the play. */
 async function view(browser, name, { args, admin, url, anon, person: me, second, other, script, checks }) {
   const auth = await session(url, anon, admin, me.email, args.company);
-  const { dark: _dark, ...opts } = VIEWS[name];
+  const { dark: _dark, ...opts } = (script.views || VIEWS)[name];
   const ctx = await browser.newContext({ ...opts, deviceScaleFactor: 2, timezoneId: 'America/Los_Angeles', serviceWorkers: 'block' });
   const store = `sb-${new URL(url).hostname.split('.')[0]}-auth-token`;
   await ctx.addInitScript(([k, v]) => { if (!localStorage.getItem(k)) localStorage.setItem(k, v); }, [store, JSON.stringify(auth)]);
@@ -233,7 +235,7 @@ async function main() {
   const browser = await chromium.launch();
   try {
     await script.seed({ admin, company: args.company, userId: me.id });
-    for (const name of ['desktop', 'phone']) views[name] = await view(browser, name, { args, admin, url, anon, person: me, second, other, script, checks });
+    for (const name of Object.keys(script.views || { desktop: 1, phone: 1 })) views[name] = await view(browser, name, { args, admin, url, anon, person: me, second, other, script, checks });
   } finally {
     await browser.close();
     const left = await finish(admin, args.company, me.id, makes, script.raises);

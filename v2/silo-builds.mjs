@@ -962,7 +962,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing, open, filter) {
   const thead = el('thead'); const hr = el('tr');
   grid.columns.forEach((c, i) => {
     const th = el('th', NUMERIC.has(c.type) ? null : 'bcn-th-left');
-    th.setAttribute('data-col', c.name);
+    th.setAttribute('data-col', c.name); th.dataset.type = c.type;
     // Room for what it holds: past that the table scrolls, it never squeezes.
     const w = NUMERIC.has(c.type) ? 104 : c.type === 'checkbox' ? 84 : c.type === 'choice' ? 124 : c.type === 'date' ? 138 : c.fill || !i ? 190 : 164;
     th.style.width = w + 'px';

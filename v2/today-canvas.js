@@ -3115,9 +3115,19 @@
   /* Where findings are on, a phone's home keeps one status control: the ring.
    * What the header held besides it moves to the ring, the bar's own "…" and
    * the menu; every one of them still answers from there. */
-  function onPhone() { return findingsOn() && !!window.matchMedia && window.matchMedia('(max-width: 760px)').matches; }
+  function onPhone() { return (S.phone && window.SiloPhone.is()) || (findingsOn() && !!window.matchMedia && window.matchMedia('(max-width: 760px)').matches); }
+  /** The phone was turned, or the window made wide: the greeting and the header go where they belong. */
+  function phoneTurned() {
+    if (!S.root || !S.root.querySelector('[data-pal-open]')) return;
+    greet(beaconLanding()); phoneHome();
+  }
+  function greet(landing) {
+    var greeting = S.root.querySelector('[data-canvas-greeting]');
+    var slot = landing && !onPhone() ? S.root.querySelector('.tc-beacon-intro') : S.root.querySelector('.tc-header-identity');
+    if (greeting && slot && greeting.parentNode !== slot) slot.appendChild(greeting);
+  }
   function phoneHome() {
-    var on = findingsOn();
+    var on = findingsOn() || onPhone();
     S.root.classList.toggle('tc-calm', on);
     S.root.querySelector('[data-pal-open]').setAttribute('aria-label', onPhone() ? 'Chats, Library and more' : 'Do anything here');
     var side = document.querySelector('.silo-sidebar'), box = side && side.querySelector('[data-canvas-account]');
@@ -3137,6 +3147,13 @@
       S.moreUi.body.append(window.SiloFindings.sheetRow('Chats', '', press('[data-chats-toggle]')), window.SiloFindings.sheetRow('Library', '', press('.tc-workflows-open')),
         window.SiloFindings.sheetRow('All actions', '', function () { palOpen(true); }));
     }
+    // Where no control panel holds them, what the header held is here.
+    S.moreUi.body.querySelectorAll('[data-was-header]').forEach(function (n) { n.remove(); });
+    if (!S.control) [['[data-breaks]', 'Breaks'], ['[data-done]', 'Done']].forEach(function (x) {
+      var b = S.root.querySelector(x[0]); if (!b || b.hidden) return;
+      var line = window.SiloFindings.sheetRow(b.textContent.trim() || x[1], '', function () { setTimeout(function () { b.click(); }); });
+      line.setAttribute('data-was-header', ''); S.moreUi.body.append(line);
+    });
     S.moreUi.open(S.root, function () { return S.root.querySelector('[data-pal-open]'); });
   }
 
@@ -3679,10 +3696,7 @@
     if (S.preview) {
       var bottom = S.root.querySelector('.tc-bottom');
       S.root.classList.toggle('tc-beacon-at-home', landing);
-      var greeting = S.root.querySelector('[data-canvas-greeting]');
-      var greetingSlot = landing && !onPhone()
-        ? S.root.querySelector('.tc-beacon-intro') : S.root.querySelector('.tc-header-identity');
-      if (greeting && greetingSlot && greeting.parentNode !== greetingSlot) greetingSlot.appendChild(greeting);
+      greet(landing);
       if (landing && bottom && bottom.nextElementSibling !== stage) S.root.insertBefore(bottom, stage);
       if (!landing && bottom && S.root.lastElementChild !== bottom && bottom.nextElementSibling === stage) stage.after(bottom);
     }
@@ -5492,6 +5506,7 @@
     }
     var c = ctx('ask', 'You asked “' + (a.q.length > 90 ? a.q.slice(0, 89) + '…' : a.q) + '”');
     if (S.preview && a.previous && a.previous.length) c.setAttribute('data-current-question', '');
+    if (S.preview) c.dataset.asked = a.q;
     box.appendChild(c);
     if (a.about && a.about.said) { var on = el('p', 'tc-about-of', a.about.said); on.setAttribute('data-about-of', ''); box.appendChild(on); }
     if (a.phase === 'done' && a.moved && a.moved.length) {
@@ -6696,6 +6711,8 @@
       var meta = !got.error && got.data && got.data.meta;
       var on = function (k) { return meta[k] === 'on'; };
       if (!meta) return;
+      S.phone = on('canvas_phone') && !!window.SiloPhone;
+      if (S.phone) window.SiloPhone.start(S.root, phoneTurned);
       S.mayArrange = on('build_arrange'); S.mayBrief = on('build_briefs');
       if (S.mayArrange || S.mayBrief) [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl) s.buildCtl.head(); });
       if (!(on('ask_about') || on('tracker_notices') || on('handoffs') || on('email_links') || on('workflow_suggestions'))) return;
@@ -6738,7 +6755,7 @@
     S.board = null;
     S.about = S.side = S.items = S.itemWork = S.cameBy = S.flows = S.flowsFor = null;
     S.on = { notices: false, handoffs: false };
-    S.mayArrange = S.mayBrief = false;
+    S.mayArrange = S.mayBrief = S.phone = false;
     S.keptBoard = null;
     S.nativeWork = null;
     S.found = S.control = S.moreUi = S.asked = S.mapUi = S.libraryUi = null;
