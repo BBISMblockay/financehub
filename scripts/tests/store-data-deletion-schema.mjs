@@ -21,7 +21,6 @@ create table entities(id uuid primary key);
 create table integration_bootstrap_jobs(connection_id uuid); create table integration_feed_health(connection_id uuid);
 create table shopify_connections(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, shop_domain text not null, is_active boolean not null default true,
   created_at timestamptz not null default now(), reopened_at timestamptz, authorized_at timestamptz, auth_method text, oauth_app text, token_expires_at timestamptz);
-create function shopify_app_subscription_upsert(p_shop_domain text, p_status text, p_raw jsonb) returns jsonb language sql as $$ select '{"applied":true}'::jsonb $$;
 create table shopify_compliance_requests(id uuid primary key default gen_random_uuid(), received_at timestamptz not null default now(), topic text not null, shop_domain text, company_entity_id uuid, uninstalled_by timestamptz);
 create table shopify_install_states(shop_domain text); create table shopify_pending_installs(shop_domain text);
 create table product_cost_cache(company_entity_id uuid not null, sku text, shopify_shop_domain text);

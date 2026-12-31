@@ -51,6 +51,13 @@ export function triggeredAt(headers, now) {
   return new Date(Number.isFinite(t) ? Math.min(t, now) : now).toISOString();
 }
 
+/** The time Shopify gave, or null: a time SILO guessed must never decide which
+ *  installation a later deletion notice is about. */
+export function givenTime(headers, now) {
+  const t = Date.parse(headers.get('X-Shopify-Triggered-At') ?? '');
+  return Number.isFinite(t) && t <= now ? new Date(t).toISOString() : null;
+}
+
 export function createHandler({ createDb, env = {}, verify = null, now = () => Date.now() }) {
   const verifySignature = verify
     ?? (async (raw, header) => (await webhookSigningApp(raw, header, env)) ?? null);
@@ -112,6 +119,11 @@ export function createHandler({ createDb, env = {}, verify = null, now = () => D
         p_shop: shop, p_uninstalled_at: triggeredAt(request.headers, now()),
       });
       if (error) return json({ error: 'uninstall_write_failed', detail: error.message }, 503);
+      const leftAt = givenTime(request.headers, now());
+      if (leftAt) {
+        const noted = await db.rpc('store_deletion_note_uninstall', { p_shop: shop, p_uninstalled_at: leftAt });
+        if (noted.error) return json({ error: 'uninstall_write_failed', detail: noted.error.message }, 503);
+      }
       return json({ ok: true, topic, handled: data?.applied === true,
         reason: data?.reason ?? null, connections_closed: data?.closed ?? 0, signed_by: app });
     }
