@@ -9,16 +9,19 @@
 --                           happens to it: 'delete', 'decide' or 'keep'
 --   store_deletion_preview  what one store holds now. Changes nothing
 --   store_deletion_open     records a request and its due date
---   store_deletion_approve  a platform admin decides every 'decide' table
+--   store_deletion_approve  a platform admin says yes, and names anything kept
 --   store_deletion_step     deletes one bounded batch; call until done
 --
 -- NOTHING IS DELETED BY THIS MIGRATION OR ON A SCHEDULE. A Shopify
 -- shop/redact opens a request by itself; a person approves each one.
 --
--- A 'decide' table has no default. Whether orders, payouts and sales figures
--- are deleted, or kept because a law requires it, is a decision this code
--- refuses to make: approval fails until each has an answer, and keeping one
--- needs the reason written down.
+-- Everything goes unless the person approving says otherwise (Blake,
+-- 2026-12-31). A 'decide' table is one that a law may require somebody to
+-- keep: keeping it needs the reason written down.
+--
+-- One thing always stays. The commission ledger is append-only and says what
+-- an affiliate is owed or was paid, so the order credit behind an entry stays
+-- with it. A credit nobody was paid for goes.
 --
 -- Needs 20261230220000: it erases the customers and every copy made from them,
 -- and says when a store was last authorized and when it was uninstalled. This
@@ -221,27 +224,17 @@ begin
   return store_deletion_record(p_company, v_shop, p_via, p_asked_at);
 end $$;
 
--- The commission ledger is append-only and points at the order credit behind
--- each entry, so a credit with an entry cannot be deleted. Refused up front:
--- found halfway, the run could never finish.
-create or replace function public.store_deletion_check_ledger(p_company uuid, p_shop text, p_decisions jsonb)
-returns void language plpgsql stable security definer set search_path = public as $$
-declare n bigint;
-begin
-  if p_decisions ->> 'affiliate_attributions' is distinct from 'delete' then return; end if;
-  select count(distinct a.id) into n from affiliate_attributions a
-    join affiliate_commission_ledger l on l.attribution_id = a.id
-   where a.company_entity_id = p_company and a.shop_domain = p_shop;
-  if n > 0 then
-    raise exception 'store_deletion: % affiliate credit(s) are behind recorded commissions and cannot be deleted; keep affiliate_attributions with the reason', n
-      using errcode = '22023';
-  end if;
-end $$;
+-- Which rows of a table may go. See the header for the one exception.
+create or replace function public.store_deletion_deletable(p_table text, p_match text, p_key text)
+returns text language sql immutable set search_path = public as $$
+  select store_deletion_where(p_match, p_key) || case when p_table = 'affiliate_attributions'
+    then ' and not exists (select 1 from public.affiliate_commission_ledger l where l.attribution_id = affiliate_attributions.id)' else '' end
+$$;
 
--- p_decisions: {"shopify_orders": "delete", "shopify_payouts": "<why it is kept>", ...}
-create or replace function public.store_deletion_approve(p_id uuid, p_decisions jsonb)
+-- p_decisions names only what is kept: {"shopify_payouts": "<why it is kept>"}.
+create or replace function public.store_deletion_approve(p_id uuid, p_decisions jsonb default '{}')
 returns void language plpgsql security definer set search_path = public as $$
-declare r store_deletion_requests; v_missing text; v_unknown text;
+declare r store_deletion_requests; v_blank text; v_unknown text;
 begin
   -- A signed-in person, never a job: approving is the decision.
   if auth.uid() is null or not is_platform_admin() then
@@ -250,12 +243,14 @@ begin
   select * into r from store_deletion_requests where id = p_id for update;
   if r.id is null or r.status <> 'open' then raise exception 'store_deletion: no open request with that id' using errcode = '22023'; end if;
   if jsonb_typeof(p_decisions) is distinct from 'object' then raise exception 'store_deletion: decisions are required' using errcode = '22023'; end if;
-  select string_agg(s.table_name, ', ' order by s.ord) into v_missing from store_deletion_scope() s
-   where s.handling = 'decide' and nullif(btrim(p_decisions ->> s.table_name), '') is null;
-  if v_missing is not null then raise exception 'store_deletion: not decided: %', v_missing using errcode = '22023'; end if;
+  -- An empty reason is a mistake, not a yes.
+  select string_agg(k, ', ') into v_blank from jsonb_object_keys(p_decisions) k where nullif(btrim(p_decisions ->> k), '') is null;
+  if v_blank is not null then raise exception 'store_deletion: say why it is kept: %', v_blank using errcode = '22023'; end if;
   select string_agg(k, ', ') into v_unknown from jsonb_object_keys(p_decisions) k
    where not exists (select 1 from store_deletion_scope() s where s.handling = 'decide' and s.table_name = k);
   if v_unknown is not null then raise exception 'store_deletion: not a table to decide: %', v_unknown using errcode = '22023'; end if;
+  -- Written out in full, so the record shows what was agreed to.
+  select jsonb_object_agg(s.table_name, 'delete') || p_decisions into p_decisions from store_deletion_scope() s where s.handling = 'decide';
   -- A line without its order means nothing, and the reverse loses what was sold.
   if (p_decisions ->> 'shopify_orders' = 'delete') <> (p_decisions ->> 'shopify_order_lines' = 'delete') then
     raise exception 'store_deletion: orders and their lines are kept or deleted together' using errcode = '22023';
@@ -264,7 +259,6 @@ begin
   if p_decisions ->> 'shopify_orders' <> 'delete' and 'delete' in (p_decisions ->> 'silo_orders_day', p_decisions ->> 'affiliate_attributions') then
     raise exception 'store_deletion: silo_orders_day and affiliate_attributions are rebuilt from the orders; keep them too, or delete the orders' using errcode = '22023';
   end if;
-  perform store_deletion_check_ledger(r.company_entity_id, r.shop_domain, p_decisions);
   update store_deletion_requests set status = 'approved', decisions = p_decisions, approved_by = auth.uid(),
          approved_at = now() where id = p_id;
 end $$;
@@ -284,7 +278,7 @@ create or replace function public.store_deletion_step(p_id uuid, p_limit integer
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
   r store_deletion_requests; s record; t record; v_left integer := p_limit; n integer; v_step jsonb;
-  v_deleted jsonb; v_counts jsonb; v_tables integer; v_remaining bigint;
+  v_deleted jsonb; v_counts jsonb; v_tables integer; v_remaining bigint; v_kept bigint;
 begin
   if not store_deletion_allowed() then raise exception 'store_deletion: platform admins only' using errcode = '42501'; end if;
   if p_limit is null or p_limit not between 1 and 20000 then raise exception 'store_deletion: limit must be 1..20000' using errcode = '22023'; end if;
@@ -319,9 +313,6 @@ begin
   end if;
 
   if r.counts_after is null then
-    -- Again, before anything goes: a commission can be recorded after approval.
-    perform store_deletion_check_ledger(r.company_entity_id, r.shop_domain, r.decisions);
-
     v_deleted := r.deleted;
     -- Customers first, with every copy made from them. Its own rule skips a
     -- company still connected; this one is not.
@@ -364,7 +355,7 @@ begin
           exit when v_left <= 0;
         end if;
         execute format('delete from public.%1$I where ctid = any (array(select ctid from public.%1$I where %2$s limit $3))',
-                       s.table_name, store_deletion_where(s.match, s.key_column))
+                       s.table_name, store_deletion_deletable(s.table_name, s.match, s.key_column))
           using r.company_entity_id, r.shop_domain, v_left;
         get diagnostics n = row_count;
         v_left := v_left - n;
@@ -392,11 +383,18 @@ begin
   end if;
   select coalesce(sum((v_counts ->> x.table_name)::bigint), 0) into v_remaining from store_deletion_scope() x
    where x.handling = 'delete' or (x.handling = 'decide' and r.decisions ->> x.table_name = 'delete');
+  -- The credits that stay with the commission ledger are not left over.
+  if r.decisions ->> 'affiliate_attributions' = 'delete' then
+    select count(*) into v_kept from affiliate_attributions a where a.company_entity_id = r.company_entity_id and a.shop_domain = r.shop_domain
+       and exists (select 1 from affiliate_commission_ledger l where l.attribution_id = a.id);
+    v_remaining := v_remaining - v_kept;
+    r.deleted := r.deleted || jsonb_build_object('credits_kept_with_the_commission_ledger', v_kept);
+  end if;
   if v_remaining > 0 then
     update store_deletion_requests set counts_after = null, clean_since = null where id = p_id;
     return jsonb_build_object('done', false, 'deleted', r.deleted);
   end if;
-  update store_deletion_requests set status = 'done', counts_after = v_counts, finished_at = now() where id = p_id;
+  update store_deletion_requests set status = 'done', deleted = r.deleted, counts_after = v_counts, finished_at = now() where id = p_id;
   return jsonb_build_object('done', true, 'deleted', r.deleted, 'left', v_counts);
 end $$;
 
@@ -419,7 +417,7 @@ begin
 end $$;
 revoke all on function public.store_deletion_where(text, text), public.store_deletion_counts(uuid, text),
   public.store_deletion_record(uuid, text, text, timestamptz), public.store_deletion_note_install(),
-  public.store_deletion_check_ledger(uuid, text, jsonb), public.store_deletion_from_shopify(),
+  public.store_deletion_deletable(text, text, text), public.store_deletion_from_shopify(),
   public.store_deletion_from_notice(text, timestamptz), public.store_deletion_count_more(uuid, text, jsonb) from public, anon, authenticated, service_role;
 revoke all on function public.store_deletion_scope(), public.store_deletion_allowed(), public.store_deletion_preview(uuid, text),
   public.store_deletion_open(uuid, text, timestamptz, text), public.store_deletion_approve(uuid, jsonb),

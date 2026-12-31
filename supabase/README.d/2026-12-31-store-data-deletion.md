@@ -8,8 +8,8 @@ uninstall. For an emailed request, a platform admin opens it. In order:
 
 1. `store_deletion_preview(company, shop)`: rows per table. Changes nothing.
 2. `store_deletion_open(company, shop, asked_at)`.
-3. `store_deletion_approve(id, decisions)`: a signed-in platform admin, never a job. Every `decide` table in
-   `store_deletion_scope()` needs `"delete"` or the reason it is kept. There is no default.
+3. `store_deletion_approve(id)`: a signed-in platform admin, never a job. Everything goes. If a law requires keeping
+   a `decide` table in `store_deletion_scope()`, pass it with the reason: `{"shopify_payouts": "<why>"}`.
 4. `store_deletion_step(id)` until it answers `done`. It counts first, over several calls on a large store
    (`counting`). When nothing is left it answers `waiting_until`, 24 hours later: a sync that was already running can
    still write. Call it again then. If rows came back it deletes them and the day starts again. It refuses a store that
@@ -26,8 +26,8 @@ uninstall. For an emailed request, a platform admin opens it. In order:
   are kept. Rows that are kept lose their link to the connection, in batches.
 - A product another store of the same company also sells moves to that store instead of being deleted.
 - Shopify notices received before this was applied get a request when it is applied.
-- Affiliate credits behind recorded commissions cannot be deleted, because the commission ledger is append-only.
-  Approval refuses that choice and says how many there are.
+- An affiliate credit behind a recorded commission stays, because the commission ledger is append-only and says what an
+  affiliate is owed. It holds an order number and amounts, no customer. The request records how many stayed.
 - Not reached: accounting entries already made from payouts, product names inside purchase orders, SILO's own rollups
   with no store on them (`silo_sales_day`, `silo_product_day`; a day with no rows left waits for the weekly rebuild), sync logs of a
   store already removed, rows staged in `sales_by_day_rebuild`, backups, and what

@@ -20,7 +20,6 @@ const MUTATIONS = {
   'late-notice-moves-date': [' and (r.asked_at < v_granted or p_asked_at >= v_granted) then', ' then'],
   'grant-not-kept': ['set last_granted_at = greatest(i.last_granted_at, excluded.last_granted_at);\n  return null', 'set shop_domain = i.shop_domain;\n  return null'],
   'past-owners-missed': ["for s in select * from public.store_deletion_scope() x where x.handling <> 'keep' and x.match = 'shop' loop\n    execute format('insert", "for s in select * from public.store_deletion_scope() x where false loop\n    execute format('insert"],
-  'undecided-passes': ['if v_missing is not null then', 'if false then'],
   'unknown-passes': ['if v_unknown is not null then', 'if false then'],
   'half-an-order': ["if (p_decisions ->> 'shopify_orders' = 'delete') <> (p_decisions ->> 'shopify_order_lines' = 'delete') then", 'if false then'],
   'other-company': ["else format('company_entity_id = $1 and %I = $2', p_key)", "else format('$1 is not null and %I = $2', p_key)"],
@@ -30,6 +29,11 @@ const MUTATIONS = {
   'anyone-runs': ["select coalesce(auth.role() = 'service_role', false) or public.is_platform_admin()", 'select true'],
   'unverified-done': ['if v_remaining > 0 then', 'if false then'],
   'no-customer-step': ["v_step := shopify_redact_shop_step(r.shop_domain, least(v_left, 5000), r.company_entity_id);", `v_step := '{"rows":0,"done":true}';`],
+  'blank-reason-passes': ['if v_blank is not null then', 'if false then'],
+  'unnamed-is-kept': ["jsonb_object_agg(s.table_name, 'delete') || p_decisions", "jsonb_object_agg(s.table_name, 'kept') || p_decisions"],
+  'ledger-credit-deleted': [" and not exists (select 1 from public.affiliate_commission_ledger l where l.attribution_id = affiliate_attributions.id)'", " and true'"],
+  'kept-credit-never-done': ['v_remaining := v_remaining - v_kept;', ''],
+  'kept-credit-unrecorded': ["deleted = r.deleted, counts_after", 'counts_after'],
   'kept-is-deleted': ["(x.handling = 'decide' and r.decisions ->> x.table_name = 'delete')\n                order by", "x.handling = 'decide'\n                order by"],
   'done-at-first-empty': ["    if r.clean_since is null then\n", '    if false then\n'],
   'no-day-between': ["  if r.counts_after is null and r.clean_since > now() - interval '24 hours' then", '  if false then'],
@@ -45,8 +49,6 @@ const MUTATIONS = {
   'customers-everywhere': ['5000), r.company_entity_id)', '5000), (select max(id::text)::uuid from entities where id <> r.company_entity_id))'],
   'webhook-date': ["new.received_at - interval '48 hours'", 'new.received_at'],
   'delivery-date': ["least(new.uninstalled_by, new.received_at - interval '48 hours')", "new.received_at - interval '48 hours'"],
-  'ledger-unchecked': ['perform store_deletion_check_ledger(r.company_entity_id, r.shop_domain, p_decisions);', ''],
-  'ledger-unchecked-later': ['perform store_deletion_check_ledger(r.company_entity_id, r.shop_domain, r.decisions);', ''],
   'evidence-rewritten': ["set status = 'superseded', finished_at = now() where", "set status = 'superseded', finished_at = now(), decisions = null, approved_by = null where"],
   'applies-first': ["raise exception '20261231220000 needs", "raise notice '20261231220000 needs"],
   'live-store-opened': ['c.shop_domain = p_shop and c.is_active is true)', 'false)'],
@@ -123,13 +125,16 @@ await test('nothing is deleted before approval', async () => {
   await seed(CO, S1); const before = await total(CO, S1); const id = await open();
   await assert.rejects(step(id), /not approved/); assert.equal(await total(CO, S1), before);
 });
-await test('approval needs an answer for every table that is a decision, and only those', async () => {
+await test('approving deletes everything unless a reason to keep it is written', async () => {
   const id = await open();
-  await assert.rejects(approve(id, '{}'), /not decided: shopify_order_lines, shopify_orders/);
-  await assert.rejects(approve(id, all('delete', { shopify_payouts: '  ' })), /not decided: shopify_payouts/);
+  await assert.rejects(approve(id, JSON.stringify({ shopify_payouts: '  ' })), /say why it is kept: shopify_payouts/);
+  await assert.rejects(approve(id, JSON.stringify({ shopify_payouts: null })), /say why it is kept/);
   await assert.rejects(approve(id, all('delete', { shopify_customers: 'keep them' })), /not a table to decide: shopify_customers/);
-  await assert.rejects(approve(id, all('delete', { shopify_orders: 'made-up reason' })), /together/);
+  await assert.rejects(approve(id, JSON.stringify({ shopify_orders: 'made-up reason' })), /together/);
   assert.equal((await request(id)).status, 'open');
+  await seed(CO, S1); await q('select store_deletion_approve($1)', [id]);
+  assert.deepEqual((await request(id)).decisions, JSON.parse(all('delete')), 'and the record spells it out');
+  await runAll(id); assert.equal(await total(CO, S1), 0);
 });
 await test('everything is deleted, in batches, and the record proves it', async () => {
   await seed(CO, S1); await seed(CO, S2); await seed(CO2, S1);
@@ -237,15 +242,12 @@ await test('a store authorized again on the same row, then gone, needs a new dec
   assert.equal(old.status, 'superseded'); for (const k of ['decisions', 'approved_by', 'counts_before', 'deleted']) assert.deepEqual(old[k], before[k], k);
   const x = await request(next); assert.equal(x.status, 'open'); assert.deepEqual(x.deleted, {}); assert.equal(x.decisions, null);
 });
-await test('credits behind recorded commissions cannot be deleted, and it says so before anything goes', async () => {
-  await seed(CO, S1); const before = await total(CO, S1); const id = await open();
-  const cite = () => q('insert into affiliate_commission_ledger (attribution_id) select min(id) from affiliate_attributions');
-  await approve(id, all('delete')); await cite();
-  await assert.rejects(step(id), /1 affiliate credit/); assert.equal(await total(CO, S1), before);
-  await q('select store_deletion_cancel($1)', [id]); const again = await open();
-  await assert.rejects(approve(again, all('delete')), /1 affiliate credit/);
-  await approve(again, all('delete', { affiliate_attributions: 'made-up reason' })); await runAll(again);
+await test('a credit behind a recorded commission stays with the ledger, and the rest go', async () => {
+  await seed(CO, S1); const id = await open(); await q('select store_deletion_approve($1)', [id]);
+  await q('insert into affiliate_commission_ledger (attribution_id) select min(id) from affiliate_attributions'); await runAll(id);
   assert.equal(await one('select count(*)::int from affiliate_commission_ledger where attribution_id is not null'), 1);
+  assert.equal(await total(CO, S1), 1); assert.equal(await one('select count(*)::int from affiliate_attributions'), 1);
+  const x = await request(id); assert.equal(x.status, 'done'); assert.equal(x.deleted.credits_kept_with_the_commission_ledger, 1); assert.equal(x.counts_after.affiliate_attributions, 1);
 });
 await test('a table still being written to is not reported as done', async () => {
   await seed(CO, S1); const id = await open(); await approve(id, all('delete'));
