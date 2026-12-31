@@ -70,7 +70,7 @@ Shopify. That is a separate build; don't start it until there's an answer.
 | Privacy policy URL | `https://get-silo.com/legal/privacy.html` |
 | Emergency developer contact | required (4.5.6) |
 
-**Protected customer data.** SILO stores order customer name, email and id. In Partner Dashboard → API access → Protected customer data, request **Level 1** (customer data) plus the **name** and **email** fields. Justification: "Orders are reconciled to customers in the merchant's own SILO workspace; nothing is shared or used for marketing." Without this approval, live stores return redacted customer fields.
+**Protected customer data.** SILO stores customer name, email and id on orders and draft orders, and name, email, phone, city, province, country, tags, marketing consent, order count and spend from customer records. In Partner Dashboard → API access → Protected customer data, request **Level 1** (customer data) plus the **name**, **email**, **phone** and **address** fields (address covers city, province and country). The reasons given must include affiliate marketing and the providers it uses (DataForSEO and Anthropic), as `legal/privacy.html` says; an earlier justification here, "nothing is shared or used for marketing", was false. Blake edits the listing himself. Without this approval, live stores return redacted customer fields.
 
 `read_all_orders` (more than 60 days of orders) is deliberately left out of this first
 submission. Request it afterwards with its own justification ("financial reconciliation
