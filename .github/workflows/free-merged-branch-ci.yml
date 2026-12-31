@@ -38,9 +38,17 @@
 # repository can already write a workflow onto main. It is not bounded by the
 # checkout.
 #
-# Known limit: this job takes a runner from the very pool it is draining, so
-# when the backlog is worst it is served last. It shortens the next merge's
-# wait rather than its own.
+# The `free` job takes a runner from the very pool it is draining, so when the
+# backlog is worst it is served last (5 to 11 minutes on 2026-12-30). `supersede`
+# is there for that wait: each of its jobs joins the exact concurrency group of
+# one of this pull request's own test runs, and GitHub cancels what a group holds
+# when a newer member is QUEUED, before that member has a runner. The groups
+# carry the pull request's number, so main, scheduled and hand-started runs
+# (grouped by run id) and every other pull request are out of reach, a sibling on
+# the same branch included. Merged only: a pull request closed without merging can
+# be reopened, and a job of the old close joining late would cancel the new
+# checks, which nothing here could notice. It only covers the workflows that hold
+# most of the queue; `free`, which does look, still covers them all and every close.
 #
 # A pull request CLOSED without merging gets the same treatment on purpose:
 # nobody is waiting on CI for work that was abandoned.
@@ -55,21 +63,42 @@ permissions:
   pull-requests: read # check for an open PR before cancelling anything
   actions: write
 
-concurrency:
-  # Keyed on the BRANCH, not the pull request, so two pull requests on one head
-  # branch close one after the other: the first does the whole cleanup and the
-  # second finds nothing. (Serialising is all a group does; the script is what
-  # spares a sibling, by leaving this workflow's own runs alone.)
-  group: free-merged-branch-ci-${{ github.event.pull_request.head.ref }}
-  cancel-in-progress: false
-
 jobs:
+  supersede:
+    name: Supersede ${{ matrix.group }}
+    if: >-
+      github.event.pull_request.merged == true
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
+      && github.event.pull_request.head.ref != github.event.repository.default_branch
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [v2-page-tests, sync-tests, silo-chat-tests, v3-tests]
+    concurrency:
+      # Not github.ref: once a pull request has merged, that is main.
+      group: ${{ matrix.group }}-refs/pull/${{ github.event.pull_request.number }}/merge
+      cancel-in-progress: true
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "Superseded."
+
   free:
     name: Free what the closed branch still holds
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.base.ref == github.event.repository.default_branch
       && github.event.pull_request.head.ref != github.event.repository.default_branch
+    concurrency:
+      # Keyed on the BRANCH, not the pull request, so two pull requests on one
+      # head branch close one after the other: the first does the whole cleanup
+      # and the second finds nothing. (Serialising is all a group does; the script
+      # is what spares a sibling, by leaving this workflow's own runs alone.) On
+      # this job and not the workflow, so `supersede` never waits its turn here.
+      group: free-merged-branch-ci-${{ github.event.pull_request.head.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
