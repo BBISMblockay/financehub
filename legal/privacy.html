@@ -238,11 +238,12 @@
   request to delete the store&rsquo;s other synced records, such as orders, products, payouts and
   sales figures, which a person at SILO approves. Records of affiliate commissions stay, because
   they show what an affiliate is owed, and so do accounting entries already made. A store deletion
-  notice changes nothing while the company still has that store connected to SILO.</p>
+  notice deletes no data for a company that still has that store connected to SILO.</p>
   <p>SILO keeps a restricted log of each request Shopify sends, as a record of what was asked and
   what was done. A customer data request, or a deletion notice that names nobody SILO can match, can
-  include the customer&rsquo;s id, email address and phone number in that log. They are removed if
-  the customer is later deleted. To ask for a
+  include the customer&rsquo;s id, email address and phone number in that log. When a later deletion
+  matches that entry, its email address and phone number are removed and the Shopify customer id
+  stays. An entry that names nobody SILO can match stays as it was sent until a person deals with it. To ask for a
   copy of those records or for their deletion, email
   <a href="mailto:support@get-silo.com">support@get-silo.com</a>.</p>
 

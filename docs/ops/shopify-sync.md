@@ -145,10 +145,14 @@ logs every request to `shopify_compliance_requests` and:
 - `customers/redact` -- erases every copy of the person for that store (`shopify_redact_customer`):
   customer record, profile, social match, customer-sourced prospect and Redo returns are deleted, and
   their orders and draft orders lose name, email and id. Sale amounts stay. A running sync cannot
-  write them back. The log keeps ids and no contact details
+  write them back. The log keeps ids, and earlier log entries that match by id or email lose their contact
+  details. A request with no usable id, email or listed order (a phone number alone) is kept as sent and
+  no later erasure matches it: a person finds the customer, deletes them, then clears that log entry's
+  payload. That is a production write and needs Blake's approval
 - `shop/redact` -- does the same for every customer of the store, in batches, answering 503 until done
-  so Shopify's retry resumes it. A company still connected to the store is skipped. Only connections
-  made before the uninstall are closed, so a notice that arrives after a reinstall changes nothing
+  so Shopify's retry resumes it. No data is erased for a company that still has a live connection. The
+  signing app's connections made before the uninstall are closed first, even when the company has another
+  live one; a connection made since stays open
 - `shop/redact` also opens a row in `store_deletion_requests`, due 30 days after the uninstall. Nothing
   else is deleted until a platform admin approves it; nothing alerts anyone that one is waiting. Steps:
   `supabase/README.d/2026-12-31-store-data-deletion.md`
