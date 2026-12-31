@@ -47,7 +47,7 @@ import { createCreditMeter, estimateInputTokens, usageFromResponse, addUsage } f
 import {
   personName, buildScanTask, scanQuery, judgeResults, buildAiRequest, applyAiAnswer, clampScanCount, minFollowersFor,
   socialRowPatch, scanFilters, SCAN_SORTS, SCAN_CONCURRENCY, AI_BATCH, AI_MAX_OUTPUT_TOKENS, NEVER_SCAN_CONSENT,
-  matchBasis, teamFilter, emailHandle, buildHandleTask, judgeHandle, COMPANY_SCAN_SCOPE, companyMinFollowers,
+  matchBasis, teamFilter, suppressionFilter, emailHandle, buildHandleTask, judgeHandle, COMPANY_SCAN_SCOPE, companyMinFollowers,
   clampFinds, FINDS_MAX, companyMaxChecks, createSerpQueue, QUEUE_POST_BATCH,
   scorePick, tallyBucket, companyTerms, termsInput, buildCountTask, judgeCount,
 } from './lib/affiliate-customer-scan-core.mjs';
@@ -515,19 +515,24 @@ export function createResearchHandler({
   }
 
   // Who may never be scanned: do-not-contact addresses and domains, and the
-  // company's own people. Read fresh for every press.
+  // company's own people. Read fresh before every use, never kept for a run.
+  // A list that cannot be read, or not in full, is NOT an empty list: it
+  // throws, the scan stops, and nobody is searched on a guess.
   async function scanGuards(company) {
-    const { data: sup } = await service.from('affiliate_suppressions').select('kind, value_normalized')
-      .eq('company_entity_id', company).limit(5000);
-    const supEmails = new Set((sup || []).filter((x) => x.kind === 'email').map((x) => x.value_normalized));
-    const supDomains = (sup || []).filter((x) => x.kind === 'domain').map((x) => x.value_normalized);
-    const suppressed = (email) => {
-      const e = String(email || '').toLowerCase().trim();
-      if (!e) return false;
-      if (supEmails.has(e)) return true;
-      const host = e.split('@')[1] || '';
-      return supDomains.some((d) => host === d || host.endsWith(`.${d}`));
-    };
+    const sup = [];
+    // Until a page comes back empty, because the API caps a page below what
+    // is asked for and a short page is not the end of the list. Each page
+    // starts after the last id, never at an offset: an entry removed while
+    // the list is read would shift the next page past somebody still on it.
+    for (;;) {
+      let q = service.from('affiliate_suppressions').select('id, kind, value_normalized').eq('company_entity_id', company);
+      if (sup.length) q = q.gt('id', sup[sup.length - 1].id);
+      const { data, error } = await q.order('id', { ascending: true }).limit(1000);
+      if (error || !data) throw new Error(`could not read the do-not-contact list: ${error?.message || error || 'no answer'}`);
+      if (!data.length) break;
+      sup.push(...data);
+    }
+    const suppressed = suppressionFilter(sup);
     // The company's own people are never scanned as customers (Blake,
     // 2026-11-24: a find was an employee). Members' addresses, and their
     // company domains, from the membership list -- data, not code.
@@ -546,7 +551,9 @@ export function createResearchHandler({
   // Rows already stored are re-checked against CURRENT consent, suppression
   // and team before anything more is done with them: searching (the queue)
   // or sending their name and profiles to the model (carried ambiguous rows).
-  async function recheck(company, left, { suppressed, isTeam }) {
+  // `latest`, when given, is read after everything else and can only exclude
+  // more people.
+  async function recheck(company, left, { suppressed, isTeam }, latest = null) {
     // A queued customer is re-checked before it is resumed: consent can
     // change between the press that queued them and the one that finishes
     // them, and somebody whose data has since been erased (or been added to
@@ -560,12 +567,26 @@ export function createResearchHandler({
       if (cErr) throw new Error(`could not re-check queued customers: ${cErr.message || cErr}`);
       for (const c of cur || []) now_.set(c.customer_key, c);
     }
+    const added = latest ? await latest() : () => false;
     const eligible = (r) => {
       const c = now_.get(r.customer_key);
-      return !!c && !NEVER_SCAN_CONSENT.includes(c.email_consent_state) && !suppressed(c.email_lc) && !isTeam(c.email_lc);
+      return !!c && !NEVER_SCAN_CONSENT.includes(c.email_consent_state) && !suppressed(c.email_lc) && !added(c.email_lc) && !isTeam(c.email_lc);
     };
     return eligible;
   }
+  // The same check at the moment a customer's details leave SILO: a queue can
+  // wait minutes, or for a later run, and the list can change in between.
+  // The list's newest entries are read once more as the very last thing, in
+  // one request, so somebody added while the other reads ran is caught too.
+  // By age, not by address: entries are stored as they were typed, so a lookup
+  // by exact address could miss one that differs only in capitals.
+  const newestSuppressed = async (company) => {
+    const { data, error } = await service.from('affiliate_suppressions').select('kind, value_normalized')
+      .eq('company_entity_id', company).order('created_at', { ascending: false }).limit(1000);
+    if (error || !data) throw new Error(`could not read the do-not-contact list: ${error?.message || error || 'no answer'}`);
+    return suppressionFilter(data);
+  };
+  const allowedNow = async (company, rows) => recheck(company, rows, await scanGuards(company), () => newestSuppressed(company));
 
   // The customers to scan, written as pending rows. Rows an earlier run left
   // pending (or that failed) come first; then new customers from the slice.
@@ -704,15 +725,41 @@ export function createResearchHandler({
       await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) await fn(list[i++]); }));
     };
 
+    const clearRows = async (ids) => {
+      for (const part of chunks(ids)) {
+        const { error: e } = await service.from('affiliate_customer_social').delete().eq('company_entity_id', company).in('id', part);
+        if (e) throw new Error(`could not clear a customer who opted out: ${e.message || e}`);
+      }
+    };
+
     // The model, for searches that showed two or more profiles carrying the
     // name. Fail-soft: no key, no credit or an error leaves them 'ambiguous'
     // with their candidates listed, never 'none'.
-    async function decide(batch) {
-      if (!apiKey || !batch.length) return;
-      const request = buildAiRequest({ rows: batch, model });
-      if (meterOpen === null) meterOpen = (await meter.open({ estInput: estimateInputTokens(request), maxOutput: AI_MAX_OUTPUT_TOKENS, calls: 1 }).catch(() => ({ ok: false }))).ok === true;
-      else if (meterOpen) meterOpen = (await meter.step({ usage: addUsage(usages.map(usageFromResponse)), estInput: estimateInputTokens(request), maxOutput: AI_MAX_OUTPUT_TOKENS }).catch(() => ({ ok: false }))).ok !== false;
+    async function decide(rows) {
+      if (!apiKey || !rows.length) return;
+      // The hold covers everybody lined up; the request is built after it.
+      const held = buildAiRequest({ rows, model });
+      if (meterOpen === null) meterOpen = (await meter.open({ estInput: estimateInputTokens(held), maxOutput: AI_MAX_OUTPUT_TOKENS, calls: 1 }).catch(() => ({ ok: false }))).ok === true;
+      else if (meterOpen) meterOpen = (await meter.step({ usage: addUsage(usages.map(usageFromResponse)), estInput: estimateInputTokens(held), maxOutput: AI_MAX_OUTPUT_TOKENS }).catch(() => ({ ok: false }))).ok !== false;
       if (!meterOpen || left() < 10_000) return;
+      // Somebody who opted out since their search ran is never sent to the
+      // model, and their row is cleared like a dropped queue row. The last
+      // thing awaited before the request goes out.
+      const ok = await allowedNow(company, rows.map((b) => ({ customer_key: b.key })));
+      const batch = rows.filter((b) => ok({ customer_key: b.key }));
+      const gone = rows.filter((b) => !batch.includes(b));
+      const clearGone = async () => {
+        if (!gone.length) return;
+        await clearRows(gone.map((b) => b.id));
+        const mine = gone.filter((b) => !b.carried).length;
+        t.ambiguous -= mine; t.checked -= mine;
+      };
+      // Cleared last, whatever happened: a failed delete is still reported,
+      // but never at the price of an answer already paid for.
+      try { if (batch.length) await askModel(batch); } finally { await clearGone(); }
+    }
+    async function askModel(batch) {
+      const request = buildAiRequest({ rows: batch, model });
       let answer;
       try {
         const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
@@ -746,7 +793,7 @@ export function createResearchHandler({
         if (!row.carried) {
           t.ambiguous -= 1; t[tallyBucket(o.status, sp?.score)] += 1;
           const ct = o.status === 'no_count' ? buildCountTask(o.pick) : null;
-          if (ct) countAsk.push({ row: { id: row.id }, kind: 'count', task: ct });
+          if (ct) countAsk.push({ row: { id: row.id, customer_key: row.key }, kind: 'count', task: ct });
         }
         aiDecided += 1;
       }
@@ -774,12 +821,20 @@ export function createResearchHandler({
     // its row before this returns.
     let postFailures = 0;
     async function post(list) {
-      for (const part of chunks(list, QUEUE_POST_BATCH)) {
+      for (const lined of chunks(list, QUEUE_POST_BATCH)) {
         if (left() < SCAN_TAIL_MS) return;
         if (await checkLimit()) return;
-        let acks;
+        let acks; let part = []; let gone = [];
         // Metered as Affiliate Studio usage: a hold for this batch first.
-        const metered = await meteredSearches({ company, callerId, sourceRef: scanId, n: part.length, run: async () => {
+        const metered = await meteredSearches({ company, callerId, sourceRef: scanId, n: lined.length, run: async () => {
+          // Opted out since they were lined up: never searched. A customer
+          // not searched yet leaves the queue; one already answered only
+          // loses the follow-up search. Checked once the hold is granted, as
+          // the last thing awaited before the searches go out.
+          const ok = await allowedNow(company, lined.map((x) => x.row));
+          part = lined.filter((x) => ok(x.row));
+          gone = lined.filter((x) => x.kind === 'name' && !ok(x.row)).map((x) => x.row.id);
+          if (!part.length) return 0;
           try { acks = await serpQueue.post(part.map((x) => ({ task: x.task }))); postFailures = 0; } catch (err) {
             postFailures += 1;
             console.warn(`customer_scan: posting searches failed ${String(err?.message || err).slice(0, 200)}`);
@@ -788,7 +843,10 @@ export function createResearchHandler({
           return (acks || []).filter((a) => a?.id).length;
         } });
         if (!metered) { limitHit = 'credit'; return; }
-        if (!acks) return;
+        // After what was accepted is on its rows: a delete that fails must not
+        // lose a task id, or the next press would pay for that search again.
+        const clearGone = async () => { if (gone.length) { await clearRows(gone); requested -= gone.length; } };
+        if (!acks) { await clearGone(); if (part.length) return; continue; }
         const at = now().toISOString();
         await each(part.map((x, i) => ({ x, a: acks[i] })), 10, async ({ x, a }) => {
           cost += Number(a?.cost) || 0;
@@ -798,6 +856,7 @@ export function createResearchHandler({
           // username search leaves the name search's answer as it is.
           if (x.kind === 'name') { await write(x.row.id, { status: 'error', checked_at: at }); t.checked += 1; t.error += 1; }
         });
+        await clearGone();
       }
     }
 
@@ -844,7 +903,7 @@ export function createResearchHandler({
             await write(r.id, { ...socialRowPatch({ status: h.status, pick: h.pick, candidates: null, decidedBy: 'search', query: r.query, checkedAt: at, basis: 'email_handle', score: sp.score }), ...clear });
             t[r.status] -= 1; t[tallyBucket(h.status, sp.score)] += 1;
             const ct = h.status === 'no_count' ? buildCountTask(h.pick) : null;
-            if (ct) handles.push({ row: { id: r.id }, kind: 'count', task: ct });
+            if (ct) handles.push({ row: { id: r.id, customer_key: r.customer_key }, kind: 'count', task: ct });
           } else await write(r.id, clear);
           return;
         }
@@ -871,7 +930,7 @@ export function createResearchHandler({
         // A profile matched with no count stated: one search for its own
         // handle, which usually states it.
         const ct = j.status === 'no_count' ? buildCountTask(j.pick) : null;
-        if (ct) handles.push({ row: { id: r.id }, kind: 'count', task: ct });
+        if (ct) handles.push({ row: { id: r.id, customer_key: r.customer_key }, kind: 'count', task: ct });
         // The email username, as one more search, only when the name
         // search did not settle it (nothing, or several namesakes): a
         // second paid search on every customer roughly doubled the cost
@@ -888,7 +947,6 @@ export function createResearchHandler({
     // Search results looked at in this leg (see SCAN_LEG_GETS).
     let gets = 0;
     try {
-      const guards = await scanGuards(company);
       const goalMet = () => t.found >= want || !!limitHit;
       const capLeft = () => Math.max(0, maxChecks - requested);
       // How many more customers to line up: enough, at the hit rate so far
@@ -917,7 +975,7 @@ export function createResearchHandler({
         } else {
           const room = SCAN_MAX_INFLIGHT - inflight.length - waiting.length;
           if (room >= QUEUE_POST_BATCH && !st.poolDone && capLeft() > 0) {
-            const q = await queueScan({ company, program, scanId, want: Math.min(room, capLeft(), wave()), filters, guards, cursor: st.cursor });
+            const q = await queueScan({ company, program, scanId, want: Math.min(room, capLeft(), wave()), filters, guards: await scanGuards(company), cursor: st.cursor });
             requested += q.queued; st.cursor = q.cursor; if (q.exhausted) st.poolDone = true;
             await beat();
             if (q.queued) waiting = await readScanRows(ROW_COLS, (qq) => qq.eq('status', 'pending').is('serp_task_id', null).order('created_at', { ascending: true }).limit(SCAN_MAX_INFLIGHT));
@@ -941,7 +999,7 @@ export function createResearchHandler({
         while (unclear.length >= AI_BATCH || (unclear.length && !open.length && !more)) {
           if (left() < SCAN_TAIL_MS / 2) break;
           await decide(unclear.splice(0, AI_BATCH));
-          if (!meterOpen) break;
+          if (meterOpen === false) break;
         }
         await beat();
         if (!open.length && !more) { complete = true; break; }
@@ -959,16 +1017,8 @@ export function createResearchHandler({
           const { data: old } = await service.from('affiliate_customer_social')
             .select('id, customer_key, email_lc, display_name, city, query, candidates').eq('company_entity_id', company)
             .eq('status', 'ambiguous').eq('decided_by', 'search').order('created_at', { ascending: true }).limit(CARRY_AMBIGUOUS + asked.size);
-          // The same CURRENT consent, do-not-contact and team check as the
-          // queue: somebody who opted out since their search ran is never sent
-          // to the model, and their row is cleared like a dropped queue row.
-          const fresh = (old || []).filter((r) => !asked.has(r.id)).slice(0, CARRY_AMBIGUOUS);
-          const okNow = await recheck(company, fresh, guards);
-          const gone = fresh.filter((r) => !okNow(r)).map((r) => r.id);
-          for (const ids of chunks(gone)) {
-            await service.from('affiliate_customer_social').delete().eq('company_entity_id', company).in('id', ids);
-          }
-          const carried = fresh.filter(okNow).map((r) => forModel(r, true)).filter(Boolean);
+          // decide() checks consent, do-not-contact and team again first.
+          const carried = (old || []).filter((r) => !asked.has(r.id)).slice(0, CARRY_AMBIGUOUS).map((r) => forModel(r, true)).filter(Boolean);
           while (carried.length && left() > 15_000) await decide(carried.splice(0, AI_BATCH));
         }
         // This scan's own ambiguous searches the model has not answered (the
