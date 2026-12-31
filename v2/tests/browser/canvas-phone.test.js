@@ -75,6 +75,9 @@ const MUTATIONS = { // the part that must fail, the file, what is broken in it
   sidefirst: [3, JS, `press(b.querySelector('tr:has(+ tr.tc-row-work) .tc-row-open[aria-expanded="true"]'));
     press(b.querySelector('[data-side-close]'));`, `press(b.querySelector('[data-side-close]'));
     press(b.querySelector('tr:has(+ tr.tc-row-work) .tc-row-open[aria-expanded="true"]'));`],
+  // A plain picture keeps the width of a drawn one; Turn on hangs under its line.
+  plaingap: [3, CSS, '.sf-row { grid-template-columns: 48px', '.sf-row { grid-template-columns: 84px'],
+  turnlow: [3, CSS, '.sf-top:has(.sf-turn) { align-items: baseline; }', ''],
   // A brief loses the press that writes it.
   nobrief: [3, CSS, '[data-build-grid] .sb-grid-head:not(:has([data-build-filter]))', '.sb-grid-head:not(:has([data-build-filter]))'],
   // Ask cannot grow for what was picked.
@@ -242,6 +245,13 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
       const wide = await b.evaluate(() => { const w = [...document.querySelectorAll('#grid .dw-table-wrap, #grid .dw-body')].find((n) => n.scrollWidth > n.clientWidth + 4), before = w.dataset.phMore, c = w.querySelector('tbody td'); w.scrollLeft = 200; w.dispatchEvent(new Event('scroll')); const still = Math.abs(c.getBoundingClientRect().left - w.getBoundingClientRect().left) < 14; w.scrollLeft = w.scrollWidth; return new Promise((r) => setTimeout(() => r([before, still, w.dataset.phMore || 'end'].join()), 120)); });
       same(wide, '1,true,end', 'a wide table keeps its first column and says where it ends');
       await b.close();
+      // Nothing found and nobody checking: only a bill that falls due, with a plain picture.
+      const w = tables(META); w.found_state = [{ ...w.found_state[0], live: false, findings: [] }];
+      const q = await open(SIZES[0], '', META, { found_state: w.found_state });
+      await q.waitForSelector('.sf-turn'); await q.waitForSelector('.sf-sec .sf-row .sf-pic');
+      const plain = await q.evaluate(() => { const r = document.querySelector('.sf-sec .sf-row'), g = r.querySelector('.sf-pic > *').getBoundingClientRect(), t = r.querySelector('.sf-head').getBoundingClientRect(), line = (s) => { const x = document.createRange(); x.selectNodeContents(document.querySelector(s)); return x.getBoundingClientRect().bottom; }; return { gap: Math.round(t.left - g.right), off: Math.abs(line('.sf-top small') - line('.sf-turn')) }; });
+      R.ok('a plain picture leaves no gap, and Turn on stands on the line', plain.gap <= 20 && plain.off <= 1, JSON.stringify(plain));
+      await q.close();
       // A tracker laid out in tiles, asked about by one of its rows.
       const laid = tables({ ...META, build_arrange: 'on', build_briefs: 'on' }), blocks = laid.silo_builds[0].spec.blocks;
       Object.assign(blocks[0], { id: 'b1', at: { x: 0, y: 3, w: 12, h: 3 } });
