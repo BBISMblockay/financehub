@@ -1,0 +1,41 @@
+# Reads whether two real people took one real email to an approved bill, in a
+# workspace that allows the scenario bank (scripts/beacon-bank/proof.mjs).
+# By hand only. It reads and nothing else, and prints the names of its checks,
+# never a person or an email. Steps: docs/ops/beacon-two-person-proof.md
+name: Beacon two-person proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      company:
+        description: Workspace id (must allow the bank)
+        required: true
+      bill:
+        description: 'Id of the bill they approved (blank = only say whether it can be tried)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    environment: sync
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Read what was recorded
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          COMPANY: ${{ inputs.company }}
+          BILL: ${{ inputs.bill }}
+        run: |
+          args=(--company "$COMPANY")
+          [ -n "$BILL" ] && args+=(--bill "$BILL")
+          node scripts/beacon-bank/proof.mjs "${args[@]}"
