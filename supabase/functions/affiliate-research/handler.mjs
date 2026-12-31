@@ -521,10 +521,13 @@ export function createResearchHandler({
   async function scanGuards(company) {
     const sup = [];
     // Until a page comes back empty, because the API caps a page below what
-    // is asked for and a short page is not the end of the list.
+    // is asked for and a short page is not the end of the list. Each page
+    // starts after the last id, never at an offset: an entry removed while
+    // the list is read would shift the next page past somebody still on it.
     for (;;) {
-      const { data, error } = await service.from('affiliate_suppressions').select('kind, value_normalized')
-        .eq('company_entity_id', company).order('id', { ascending: true }).range(sup.length, sup.length + 999);
+      let q = service.from('affiliate_suppressions').select('id, kind, value_normalized').eq('company_entity_id', company);
+      if (sup.length) q = q.gt('id', sup[sup.length - 1].id);
+      const { data, error } = await q.order('id', { ascending: true }).limit(1000);
       if (error || !data) throw new Error(`could not read the do-not-contact list: ${error?.message || error || 'no answer'}`);
       if (!data.length) break;
       sup.push(...data);
@@ -721,21 +724,25 @@ export function createResearchHandler({
     // with their candidates listed, never 'none'.
     async function decide(rows) {
       if (!apiKey || !rows.length) return;
+      // The hold covers everybody lined up; the request is built after it.
+      const held = buildAiRequest({ rows, model });
+      if (meterOpen === null) meterOpen = (await meter.open({ estInput: estimateInputTokens(held), maxOutput: AI_MAX_OUTPUT_TOKENS, calls: 1 }).catch(() => ({ ok: false }))).ok === true;
+      else if (meterOpen) meterOpen = (await meter.step({ usage: addUsage(usages.map(usageFromResponse)), estInput: estimateInputTokens(held), maxOutput: AI_MAX_OUTPUT_TOKENS }).catch(() => ({ ok: false }))).ok !== false;
+      if (!meterOpen || left() < 10_000) return;
       // Somebody who opted out since their search ran is never sent to the
-      // model, and their row is cleared like a dropped queue row.
+      // model, and their row is cleared like a dropped queue row. The last
+      // thing awaited before the request goes out.
       const ok = await allowedNow(company, rows.map((b) => ({ customer_key: b.key })));
       const batch = rows.filter((b) => ok({ customer_key: b.key }));
       const gone = rows.filter((b) => !batch.includes(b));
-      if (gone.length) {
+      const clearGone = async () => {
+        if (!gone.length) return;
         await clearRows(gone.map((b) => b.id));
         const mine = gone.filter((b) => !b.carried).length;
         t.ambiguous -= mine; t.checked -= mine;
-      }
-      if (!batch.length) return;
+      };
+      if (!batch.length) { await clearGone(); return; }
       const request = buildAiRequest({ rows: batch, model });
-      if (meterOpen === null) meterOpen = (await meter.open({ estInput: estimateInputTokens(request), maxOutput: AI_MAX_OUTPUT_TOKENS, calls: 1 }).catch(() => ({ ok: false }))).ok === true;
-      else if (meterOpen) meterOpen = (await meter.step({ usage: addUsage(usages.map(usageFromResponse)), estInput: estimateInputTokens(request), maxOutput: AI_MAX_OUTPUT_TOKENS }).catch(() => ({ ok: false }))).ok !== false;
-      if (!meterOpen || left() < 10_000) return;
       let answer;
       try {
         const res = await fetchImpl('https://api.anthropic.com/v1/messages', {
@@ -751,7 +758,7 @@ export function createResearchHandler({
           return;
         }
         answer = await res.json();
-      } catch (err) { console.warn(`customer_scan: model call threw ${String(err?.message || err).slice(0, 200)}`); return; }
+      } catch (err) { console.warn(`customer_scan: model call threw ${String(err?.message || err).slice(0, 200)}`); return; } finally { await clearGone(); }
       usages.push(answer?.usage || {});
       for (const b of batch) asked.add(b.id);
       const at = now().toISOString();
@@ -800,17 +807,17 @@ export function createResearchHandler({
       for (const lined of chunks(list, QUEUE_POST_BATCH)) {
         if (left() < SCAN_TAIL_MS) return;
         if (await checkLimit()) return;
-        // Opted out since they were lined up: never searched. A customer not
-        // searched yet leaves the queue; one already answered only loses the
-        // follow-up search.
-        const ok = await allowedNow(company, lined.map((x) => x.row));
-        const part = lined.filter((x) => ok(x.row));
-        const gone = lined.filter((x) => x.kind === 'name' && !ok(x.row)).map((x) => x.row.id);
-        if (gone.length) { await clearRows(gone); requested -= gone.length; }
-        if (!part.length) continue;
-        let acks;
+        let acks; let part = []; let gone = [];
         // Metered as Affiliate Studio usage: a hold for this batch first.
-        const metered = await meteredSearches({ company, callerId, sourceRef: scanId, n: part.length, run: async () => {
+        const metered = await meteredSearches({ company, callerId, sourceRef: scanId, n: lined.length, run: async () => {
+          // Opted out since they were lined up: never searched. A customer
+          // not searched yet leaves the queue; one already answered only
+          // loses the follow-up search. Checked once the hold is granted, as
+          // the last thing awaited before the searches go out.
+          const ok = await allowedNow(company, lined.map((x) => x.row));
+          part = lined.filter((x) => ok(x.row));
+          gone = lined.filter((x) => x.kind === 'name' && !ok(x.row)).map((x) => x.row.id);
+          if (!part.length) return 0;
           try { acks = await serpQueue.post(part.map((x) => ({ task: x.task }))); postFailures = 0; } catch (err) {
             postFailures += 1;
             console.warn(`customer_scan: posting searches failed ${String(err?.message || err).slice(0, 200)}`);
@@ -819,6 +826,8 @@ export function createResearchHandler({
           return (acks || []).filter((a) => a?.id).length;
         } });
         if (!metered) { limitHit = 'credit'; return; }
+        if (gone.length) { await clearRows(gone); requested -= gone.length; }
+        if (!part.length) continue;
         if (!acks) return;
         const at = now().toISOString();
         await each(part.map((x, i) => ({ x, a: acks[i] })), 10, async ({ x, a }) => {

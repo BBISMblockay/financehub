@@ -86,6 +86,8 @@
 //   AFFILIATE_SCAN_MUTATION=unsubpool    unsubscribed customers are left out of the pool again
 //   AFFILIATE_SCAN_MUTATION=dncfailopen  a do-not-contact list that cannot be read counts as an empty one
 //   AFFILIATE_SCAN_MUTATION=dncfirstpage only the first page of a long do-not-contact list is read
+//   AFFILIATE_SCAN_MUTATION=dncoffset    a do-not-contact entry removed mid-read hides another one
+//   AFFILIATE_SCAN_MUTATION=dncbeforehold the list is checked before the credit hold, not after it
 //   AFFILIATE_SCAN_MUTATION=dncnotrechecked a customer listed after being queued is still searched
 //   AFFILIATE_SCAN_MUTATION=legcpu       a leg reads every result due, however many (killed for CPU in production)
 import assert from 'node:assert/strict';
@@ -129,7 +131,9 @@ const MUTS = {
   carryoptout: ['handler.mjs', "      const ok = await allowedNow(company, rows.map((b) => ({ customer_key: b.key })));", '      const ok = () => true;'],
   dncfailopen: ['handler.mjs', "      if (error || !data) throw new Error(`could not read the do-not-contact list: ${error?.message || error || 'no answer'}`);\n      if (!data.length) break;", '      if (!data?.length) break;'],
   dncfirstpage: ['handler.mjs', "      sup.push(...data);\n    }", "      sup.push(...data); break;\n    }"],
-  dncnotrechecked: ['handler.mjs', "        const ok = await allowedNow(company, lined.map((x) => x.row));", '        const ok = () => true;'],
+  dncoffset: ['handler.mjs', "      if (sup.length) q = q.gt('id', sup[sup.length - 1].id);\n      const { data, error } = await q.order('id', { ascending: true }).limit(1000);", "      const { data, error } = await q.order('id', { ascending: true }).range(sup.length, sup.length + 999);"],
+  dncnotrechecked: ['handler.mjs', "          const ok = await allowedNow(company, lined.map((x) => x.row));", '          const ok = () => true;'],
+  dncbeforehold: ['handler.mjs', "        let acks; let part = []; let gone = [];\n        // Metered as Affiliate Studio usage: a hold for this batch first.\n        const metered = await meteredSearches({ company, callerId, sourceRef: scanId, n: lined.length, run: async () => {\n          // Opted out since they were lined up: never searched. A customer\n          // not searched yet leaves the queue; one already answered only\n          // loses the follow-up search. Checked once the hold is granted, as\n          // the last thing awaited before the searches go out.\n          const ok = await allowedNow(company, lined.map((x) => x.row));", "        const ok = await allowedNow(company, lined.map((x) => x.row));\n        let acks; let part = []; let gone = [];\n        // Metered as Affiliate Studio usage: a hold for this batch first.\n        const metered = await meteredSearches({ company, callerId, sourceRef: scanId, n: lined.length, run: async () => {\n          // Opted out since they were lined up: never searched. A customer\n          // not searched yet leaves the queue; one already answered only\n          // loses the follow-up search. Checked once the hold is granted, as\n          // the last thing awaited before the searches go out."],
   nochain: ['handler.mjs', "      if ((status === 'stopped' || (status === 'done' && aiOwed)) && !error && selfInvoke && authHeader && leg + 1 < SCAN_MAX_LEGS) {", '      if (false) {'],
   nohandoff: ['handler.mjs', " || row.filters?.handoff !== handoff) return reply(", ") return reply("],
   nolegcap: ['handler.mjs', '&& authHeader && leg + 1 < SCAN_MAX_LEGS) {', '&& authHeader) {'],
@@ -348,6 +352,7 @@ function fakeService(seed) {
     if (op === 'is') return x === null ? v === null || v === undefined : v === x;
     if (op === 'in') return x.includes(v);
     if (op === 'gte') return v !== null && v !== undefined && v >= x;
+    if (op === 'gt') return v !== null && v !== undefined && v > x;
     if (op === 'lt') return v !== null && v !== undefined && v < x;
     if (op === 'notin') return v !== null && v !== undefined && !x.includes(v);
     if (op === 'neq') return v !== x;
@@ -404,6 +409,7 @@ function fakeService(seed) {
     const b = {
       select(_cols, opts) { if (opts?.head) head = true; return b; }, delete() { op = 'delete'; return b; }, insert(p) { op = 'insert'; payload = p; return b; }, update(p) { op = 'update'; payload = p; return b; },
       eq(k, v) { filters.push((r) => cmp('eq', r[k], v)); return b; }, in(k, v) { filters.push((r) => cmp('in', r[k], v)); return b; },
+      gt(k, v) { filters.push((r) => cmp('gt', r[k], v)); return b; },
       gte(k, v) { filters.push((r) => cmp('gte', r[k], v)); return b; }, lt(k, v) { filters.push((r) => cmp('lt', r[k], v)); return b; },
       is(k, v) { filters.push((r) => cmp('is', r[k], v)); return b; },
       not(k, o, v) {
@@ -751,6 +757,60 @@ await test('a customer added to do-not-contact while their search is out gets no
   assert.equal(row(s, 'twins'), undefined, 'and their stored search is cleared');
   const scan = s.service.tables.affiliate_customer_scans[0];
   assert.deepEqual([scan.status, scan.ambiguous], ['done', 0]);
+});
+
+await test('an entry removed while the list is being read never hides another one', async () => {
+  const list = [...Array.from({ length: 1000 }, (_, i) => ({ ...listed(`x${i}@else.invalid`), id: `a${String(i).padStart(5, '0')}` })), { ...listed('emily@buyer.invalid'), id: 'z1' }];
+  const s = setup({ data: seed({ affiliate_suppressions: list }) });
+  const from = s.service.from; let removed = false;
+  s.service.from = (table) => {
+    const b = from(table);
+    if (table !== 'affiliate_suppressions') return b;
+    const then = b.then;
+    b.then = (res, rej) => then((out) => {
+      // The first page is out; somebody takes an unrelated entry off the list.
+      if (!removed) { removed = true; s.service.tables.affiliate_suppressions.shift(); }
+      res(out);
+    }, rej);
+    return b;
+  };
+  let queued = false;
+  beforeFirstPost(s, () => { queued = !!row(s, 'emily'); });
+  await s.call({ filters: { minOrders: 2 } });
+  await s.settle();
+  assert.ok(removed);
+  assert.equal(queued, false, 'she is still listed, so she is never lined up');
+  assert.ok(!s.searches.some((t) => /Emily/.test(t.keyword)));
+});
+
+await test('a customer listed while the credit hold is being opened is not sent to the search provider or the model', async () => {
+  const during = (s, model, value) => {
+    const rpc = s.service.rpc; let done = false;
+    s.service.rpc = async (name, args) => {
+      const out = await rpc(name, args);
+      if (!done && name === 'ai_credit_open' && (args.p_model === H.SEARCH_RATE_MODEL) === !model) { done = true; s.service.tables.affiliate_suppressions.push(listed(value)); }
+      return out;
+    };
+    return () => done;
+  };
+  const a = setup();
+  const hit = during(a, false, 'emily@buyer.invalid');
+  await a.call({ filters: { minOrders: 2 } });
+  await a.settle();
+  assert.ok(hit());
+  assert.ok(!a.searches.some((t) => /Emily/.test(t.keyword)), 'the hold was open, the search never went');
+  assert.equal(row(a, 'emily'), undefined);
+  assert.ok(a.searches.some((t) => /Quiet Person/.test(t.keyword)));
+  assert.ok(row(a, 'nobody').status !== 'pending', 'the others keep their own answers');
+  const billed = a.service.rpcs.filter((x) => x.name === 'ai_credit_settle').reduce((n, x) => n + (x.args.p_usage.web_search || 0), 0);
+  assert.equal(billed, a.searches.length, 'only what was sent is charged');
+  const b = setup();
+  const hitB = during(b, true, 'twins@buyer.invalid');
+  await b.call({ filters: { minOrders: 2 } });
+  await b.settle();
+  assert.ok(hitB(), 'the model hold was opened');
+  assert.equal(b.modelCalls.length, 0, 'their profiles never reach the model');
+  assert.equal(row(b, 'twins'), undefined);
 });
 
 await test('a press while a scan runs joins it; a dead worker\'s scan is taken over', async () => {
