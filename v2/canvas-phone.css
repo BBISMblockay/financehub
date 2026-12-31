@@ -1,0 +1,251 @@
+/* The canvas on a phone, upright or turned. Every rule is under html.silo-phone,
+ * which canvas-phone.js sets only where the workspace's `canvas_phone` switch is
+ * on and the page is laid out for a phone. Loaded last. */
+
+/* ---- the frame: one header, what is open, Ask, the bar ------------------ */
+html.silo-phone #silo-app .silo-main { scroll-padding: 64px 0 84px; }
+html.silo-phone #silo-app .tc-wrap { flex: 0 0 auto; min-height: 100%; box-sizing: border-box; padding-bottom: 0; }
+html.silo-phone #silo-app .tc-wrap > .tc-field { flex: 1 0 auto; order: 2; min-height: 0; }
+html.silo-phone #silo-app .tc-wrap > .tc-board { flex: 1 0 auto; order: 2; min-width: 0; }
+html.silo-phone #silo-app .tc-wrap > .tc-pulses { order: 3; margin: 6px 0 12px; }
+html.silo-phone #silo-app .tc-wrap:not(.tc-beacon-at-home) > .tc-pulses,
+html.silo-phone #silo-app .tc-wrap > .tc-pulses--none { display: none; }
+html.silo-phone #silo-app .tc-wrap > .tc-bottom,
+html.silo-phone #silo-app .tc-wrap.tc-beacon-at-home > .tc-bottom {
+  position: sticky; bottom: 0; z-index: 25; order: 9; flex: 0 0 auto; justify-items: stretch; margin: 0 -12px;
+  padding: 8px max(12px, env(safe-area-inset-right, 0px)) 8px 12px; background: var(--bcn-surface); border-top: 1px solid var(--bcn-border);
+}
+html.silo-phone #silo-app .tc-bottom .tc-now { display: none; }
+html.silo-phone #silo-app .tc-bottom .tc-cmd { width: 100%; max-width: none; min-height: 52px; margin: 0; padding-block: 0; box-sizing: border-box; box-shadow: none; }
+html.silo-phone #silo-app .tc-bar-top {
+  position: sticky; top: 0; z-index: 26; flex-wrap: nowrap; min-height: 52px; margin-inline: -12px; padding-inline: 12px; padding-block: calc(4px + env(safe-area-inset-top, 0px)) 4px;
+  background: var(--bcn-surface); border-bottom: 1px solid var(--bcn-border);
+}
+html.silo-phone #silo-app .tc-calm.tc-beacon-at-home .tc-bar-top { background: var(--bcn-surface); border-bottom: 1px solid var(--bcn-border); }
+html.silo-phone #silo-app .silo-main > .silo-utility { position: fixed; z-index: 30; top: calc(4px + env(safe-area-inset-top, 0px)); right: calc(56px + env(safe-area-inset-right, 0px)); }
+html.silo-phone #silo-app .tc-calm .tc-bar-r > .tc-map-open { min-width: 44px; min-height: 44px; }
+html.silo-phone #silo-app .tc-bar-top .tc-header-identity { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; box-sizing: border-box; height: 44px; min-width: 0; max-width: calc(100% - 104px); }
+html.silo-phone #silo-app .tc-calm.tc-beacon-at-home .tc-header-identity .tc-canvas-greeting { font-size: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+html.silo-phone #silo-app .tc-phone-in .tc-header-identity > :is(.tc-header-title, .tc-canvas-greeting) { display: none; }
+html.silo-phone .tc-phone-title { min-width: 0; overflow: hidden; color: var(--bcn-ink); font: 700 18px/1.3 var(--bcn-font); letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
+html.silo-phone .tc-phone-back { flex: 0 0 44px; display: grid; place-items: center; height: 44px; margin-left: -12px; padding: 0; color: var(--bcn-ink); background: none; border: 0; cursor: pointer; }
+.tc-phone-back svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+html.silo-phone .tc-phone-in .is-phone-from,
+html.silo-phone .tc-phone-in .tc-focus-ask:not(.tc-focus-ask--beside) > .tc-ctx[data-asked]:not([data-current-question]),
+html.silo-phone .tc-phone-in .sb-head h2.sb-title,
+html.silo-phone .tc-phone-in .tc-board-nav:not(:has(> :not(.is-phone-from))) { display: none; }
+html.silo-phone #silo-app .tc-banners { bottom: calc(100% + 8px); }
+/* Popovers the header used to open sit under it. */
+html.silo-phone #silo-app .tc-calm .tc-bar-r > .tc-pop:not([hidden]) { display: block; }
+
+html.silo-phone .silo-app:not(.silo-nav-open) .silo-sidebar { box-shadow: none; }
+
+/* The list of chats opens over the screen, wherever the page is scrolled to. */
+html.silo-phone #silo-app .tc-chats { position: fixed; top: 0; bottom: 0; z-index: 40; height: auto; max-height: none; padding-top: calc(12px + env(safe-area-inset-top, 0px)); padding-bottom: 72px; box-sizing: border-box; overflow-y: auto; }
+
+/* ---- thumbs and typing -------------------------------------------------- */
+html.silo-phone #silo-app .silo-main :is(button, .bcn-btn, summary, select),
+html.silo-phone #silo-app dialog :is(button, .bcn-btn, summary, select) { min-height: 44px; min-width: 44px; }
+html.silo-phone #silo-app :is(.silo-main, dialog) :is(input:not([type=checkbox], [type=radio]), textarea, select) { min-height: 44px; font-size: 16px; box-sizing: border-box; }
+html.silo-phone #silo-app .silo-main :not(.tc-askrow) > label:has(> input:is([type=checkbox], [type=radio])) { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+
+html.silo-phone #silo-app .tc-askrow label { display: grid; place-items: center; width: 100%; min-width: 44px; min-height: 44px; }
+
+/* ---- turned: the bar is a strip at the side ----------------------------- */
+html.silo-phone-turned #silo-app { flex-direction: row; }
+html.silo-phone-turned #silo-app > .silo-tabbar {
+  order: -1; flex: 0 0 calc(68px + env(safe-area-inset-left, 0px)); flex-direction: column; justify-content: flex-start; gap: 4px; box-sizing: border-box;
+  padding: 8px 0 env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); border-top: 0; border-right: 1px solid var(--bcn-border);
+}
+html.silo-phone-turned #silo-app .tc-chats { left: calc(68px + env(safe-area-inset-left, 0px)); padding-bottom: 12px; }
+html.silo-phone-turned .silo-tabbar a { flex: 0 0 54px; }
+html.silo-phone-turned .silo-tabbar a[aria-current="page"] { box-shadow: inset 2px 0 0 var(--bcn-accent); }
+html.silo-phone-turned #silo-app .tc-wrap { padding-right: max(12px, env(safe-area-inset-right, 0px)); }
+html.silo-phone-turned #silo-app .tc-wrap > :is(.tc-bar-top, .tc-bottom) { margin-right: calc(-1 * max(12px, env(safe-area-inset-right, 0px))); padding-right: max(12px, env(safe-area-inset-right, 0px)); }
+html.silo-phone-turned #silo-app .tc-bottom .tc-cmd { min-height: 48px; }
+html.silo-phone-turned #silo-app .tc-wrap.tc-beacon-at-home > .tc-bottom,
+html.silo-phone-turned #silo-app .tc-wrap > .tc-bottom { padding-block: 6px calc(6px + env(safe-area-inset-bottom, 0px)); }
+
+/* ---- the keyboard is up: the bar steps aside, Ask sits on it ------------ */
+html.silo-phone-typing #silo-app > .silo-tabbar { display: none; }
+html.silo-phone-typing #silo-app .tc-bottom { padding-bottom: 8px; }
+/* Typing in a review: its own send stays, Ask waits. */
+html.silo-phone-typing.silo-phone-review #silo-app .tc-wrap > .tc-bottom { display: none; }
+
+/* ---- home: what needs you first ----------------------------------------- */
+html.silo-phone #silo-app .tc-preview-beacon .tc-focus > .sf-home { padding-top: 0; }
+html.silo-phone #silo-app .tc-focus { padding-top: 4px; }
+html.silo-phone #silo-app .sf-home > .sf { padding-top: 0; }
+html.silo-phone #silo-app .tc-focus .sf-top { min-height: 40px; }
+html.silo-phone #silo-app .tc-focus .sf-first > .sf-row { min-height: 0; padding: 12px 14px 0; }
+html.silo-phone #silo-app .tc-focus .sf-first > .sf-row:has(.sf-pic--photo) { grid-template-columns: 60px minmax(0, 1fr) 12px; }
+html.silo-phone #silo-app .sf-first .sf-pic--photo { align-self: start; border-radius: var(--bcn-radius); overflow: hidden; }
+html.silo-phone #silo-app .sf-first .sf-pic--photo > .sf-thumb { width: 60px; height: 60px; }
+html.silo-phone #silo-app .sf-first > .sf-in > .cp-days .cp-day { height: 14px; aspect-ratio: auto; }
+html.silo-phone #silo-app .sf-first > .sf-in > .cp-days .cp-day > * { max-width: 10px; max-height: 10px; margin: auto; }
+html.silo-phone #silo-app .sf-sec > .sf-item:not(.sf-first) > .sf-row { grid-template-columns: 84px minmax(0, 1fr) auto 12px; gap: 0 12px; min-height: 68px; }
+html.silo-phone #silo-app .sf-sec > .sf-item:not(.sf-first) > .sf-row > .sf-head { grid-row: 1 / 3; align-self: center; font-size: 15px; }
+html.silo-phone #silo-app .sf-sec > .sf-item:not(.sf-first) > .sf-row > .sf-stake { grid-column: 3; grid-row: 1 / 3; align-self: center; font-size: 15px; }
+html.silo-phone #silo-app .sf-sec > .sf-item:not(.sf-first) > .sf-row > .sf-chev { grid-column: 4; }
+/* Turned, what needs you and its press are side by side. */
+html.silo-phone-turned #silo-app .sf-first:not(.sf-open) { display: grid; grid-template-columns: minmax(0, 1fr); }
+html.silo-phone-turned #silo-app .sf-first:not(.sf-open) > .sf-in { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 20px; align-items: center; padding: 8px 14px 12px; }
+html.silo-phone-turned #silo-app .sf-first:not(.sf-open) > .sf-in > .sf-acts { grid-column: 2; grid-row: 1 / span 3; align-self: center; margin: 0; }
+html.silo-phone-turned #silo-app .sf-first:not(.sf-open) > .sf-in > :not(.sf-acts) { grid-column: 1; margin: 0; }
+html.silo-phone-turned #silo-app .sf-first:not(.sf-open) .sf-acts > .bcn-btn--primary { min-width: 150px; }
+
+/* ---- a tracker: its rows as cards --------------------------------------- */
+html.silo-phone #silo-app .tc-focus > .tc-focus-ask { margin-top: 0; padding-top: 4px; }
+html.silo-phone .tc-canvas-build { margin-block: 0 16px; }
+html.silo-phone .sb-build { gap: 0; }
+html.silo-phone .sb-head { display: flex; flex-flow: row wrap; align-items: center; gap: 4px 8px; padding: 4px 0; }
+html.silo-phone .sb-head .sb-head-top { flex: 1 1 120px; min-width: 0; }
+html.silo-phone .sb-head .sb-pills { display: flex; flex-wrap: wrap; gap: 2px 8px; color: var(--bcn-ink-2); font-size: 12.5px; }
+html.silo-phone .sb-pills[data-ph-rows]::before { content: attr(data-ph-rows); color: var(--bcn-ink-2); font: 500 12.5px var(--bcn-font); }
+html.silo-phone .sb-pills > .sb-src { display: none; }
+html.silo-phone #silo-app .tc-preview-beacon .sb-build:not(.is-arranging) .sb-actions { position: relative; flex: 0 0 auto; margin: 0; gap: 6px; }
+html.silo-phone .sb-build:not(.is-arranging) .sb-actions > .bcn-btn:not([data-build-run], .tc-phone-more, [data-build-save]:not(:disabled)),
+html.silo-phone .sb-build:not(.is-arranging) .sb-more > [data-build-more] { display: none; }
+html.silo-phone #silo-app .tc-preview-beacon .sb-build:not(.is-arranging) .sb-actions > :is([data-build-run], .tc-phone-more) { padding-inline: 12px; font-weight: 600; background: var(--bcn-surface); border: 1px solid var(--bcn-border); }
+html.silo-phone .sb-more { position: static; }
+html.silo-phone .sb-build:not([data-phone-panel="when"]) > .ci-when,
+html.silo-phone .sb-build:not([data-phone-panel="change"]) > .sb-revise { display: none; }
+html.silo-phone #silo-app .sb-build > .sb-revise { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px 0; }
+html.silo-phone #silo-app .sb-build:not([data-phone-panel="change"]) > .sb-revise { display: none; }
+html.silo-phone .sb-build > .sb-revise > input { grid-column: 1 / -1; }
+
+html.silo-phone #silo-app .sb-build .sb-body { gap: 0; }
+html.silo-phone #silo-app .sb-table tr[data-row]:not(.is-phone-open) .tc-row-open { min-height: 0; padding: 0; }
+/* Laid out in tiles: one under another, turned as well, so a tile of cards is as tall as its cards. */
+html.silo-phone #silo-app .sb-arranged .v3-tiles { display: flex; flex-direction: column; height: auto !important; }
+html.silo-phone #silo-app .sb-arranged .v3-tiles > .grid-stack-item { position: relative !important; top: auto !important; left: 0 !important; width: 100% !important; }
+html.silo-phone #silo-app .sb-arranged .v3-tiles > .grid-stack-item[data-reader-kind="own"] { height: auto !important; padding-block: 8px; }
+html.silo-phone #silo-app .sb-arranged .v3-tiles > .grid-stack-item[data-reader-kind="own"] > .grid-stack-item-content { position: static; margin-inline: 8px; }
+html.silo-phone #silo-app .sb-arranged .v3-tiles > .grid-stack-item > .grid-stack-item-content:has([data-build-grid]) { border: 0 !important; background: none !important; }
+html.silo-phone #silo-app .sb-arranged :is(.grid-stack-item-content, .dw-body):has([data-build-grid]) { height: auto; overflow: visible; background: none; border: 0; box-shadow: none; }
+html.silo-phone #silo-app .sb-build .sb-grid { background: none; border: 0; box-shadow: none; overflow: visible; }
+html.silo-phone .sb-build [data-build-grid] .sb-grid-head > h3, html.silo-phone .sb-build [data-build-grid] .sb-grid-head .bcn-pill, html.silo-phone .sb-build [data-build-grid] [data-col-add],
+html.silo-phone .sb-build [data-build-grid] > .bcn-card-foot, html.silo-phone .sb-build [data-build-grid] .sb-grid-head:not(:has([data-build-filter])) { display: none; }
+html.silo-phone .sb-build [data-build-grid] .sb-grid-head { padding: 0; background: none; border: 0; }
+html.silo-phone #silo-app .sb-build .sb-body .sb-grid-scroll { max-height: none; overflow: visible; }
+html.silo-phone #silo-app .sb-build table.sb-table, html.silo-phone #silo-app .sb-build table.sb-table > tbody { display: block; width: 100%; min-width: 0; }
+html.silo-phone #silo-app .sb-build:not([data-phone-panel="columns"]) table.sb-table > thead { display: none; }
+html.silo-phone #silo-app .sb-build table.sb-table > tbody > tr[data-row] {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: baseline;
+  margin: 0 0 8px; padding: 11px 13px; background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius);
+}
+html.silo-phone #silo-app .sb-build table.sb-table tr[data-row] > td { display: none; width: auto; min-width: 0; height: auto; padding: 0; text-align: left !important; background: none !important; border: 0; font-size: 14px; line-height: 1.4; }
+html.silo-phone #silo-app .sb-build table.sb-table tr[data-row]:not(.is-phone-open) > td[data-ph-part]:not([data-ph-part="rest"], [data-ph-says=""]) { display: block; }
+html.silo-phone #silo-app .sb-build table.sb-table tr[data-row] > td[data-ph-part="name"] { order: 1; grid-column: 1; font-weight: 700; font-size: 15px; }
+html.silo-phone #silo-app .sb-build table.sb-table tr[data-row] > td[data-ph-part="sum"] { order: 2; grid-column: 2; justify-self: end; font-size: 15px; }
+html.silo-phone #silo-app .sb-build table.sb-table tr[data-row] > td[data-ph-part="sub"] { order: 3; grid-column: 1; }
+html.silo-phone #silo-app .sb-build table.sb-table tr[data-row] > td[data-ph-part="date"] { order: 4; grid-column: 2; justify-self: end; font-size: 13px; }
+html.silo-phone #silo-app .sb-build table.sb-table tr[data-row] > td[data-ph-part="words"] { order: 5; grid-column: 1; color: var(--bcn-ink-2); font-size: 13px; }
+html.silo-phone #silo-app .sb-build table.sb-table tr[data-row] > td[data-ph-part="state"] { order: 6; grid-column: 2; justify-self: end; color: var(--bcn-ink-2); font-size: 13px; }
+html.silo-phone .sb-table tr[data-row]:not(.is-phone-open) > td[data-ph-says]::before { content: attr(data-ph-says); }
+html.silo-phone .sb-table tr[data-row]:not(.is-phone-open) > td[data-ph-says] > :not(.tc-phone-open) { display: none; }
+html.silo-phone .sb-table .sb-row-open { min-height: 0 !important; padding: 0; font: inherit; }
+html.silo-phone #silo-app .sb-table .tc-phone-open { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; padding: 0; background: none; border: 0; border-radius: inherit; cursor: pointer; }
+html.silo-phone .sb-table .tc-phone-open:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 1px; }
+/* The tick that says which rows a question is about. */
+html.silo-phone #silo-app .sb-build table.sb-table tr[data-row]:not(.is-phone-open):has(> td.tc-askrow) { padding-left: 48px; }
+html.silo-phone #silo-app .sb-build table.sb-table tr[data-row]:not(.is-phone-open) > td.tc-askrow { position: absolute; z-index: 2; inset: 0 auto 0 0; display: grid; place-items: center; width: 46px; min-width: 46px; max-width: 46px; box-shadow: none; }
+html.silo-phone #silo-app .sb-build table.sb-table > tbody > tr:not([data-row]) { display: block; }
+html.silo-phone #silo-app .sb-build table.sb-table > tbody > tr:not([data-row]) > td { display: block; }
+
+/* One row in full: every column, to read or change. */
+html.silo-phone .sb-build[data-phone-row] > :not(.sb-body, .sb-error), html.silo-phone .sb-build[data-phone-panel="columns"] > :not(.sb-body, .sb-error),
+html.silo-phone .sb-build:is([data-phone-row], [data-phone-panel="columns"]) .sb-body > :not(:has([data-build-grid]), [data-build-grid]),
+html.silo-phone .sb-build:is([data-phone-row], [data-phone-panel="columns"]) .grid-stack-item:not(:has([data-build-grid])),
+html.silo-phone .sb-build[data-phone-row] :is(.sb-grid-head, .tc-onyou),
+html.silo-phone #silo-app .sb-build[data-phone-row] table.sb-table > tbody > tr[data-row]:not(.is-phone-open),
+html.silo-phone #silo-app .sb-build[data-phone-row] table.sb-table > tbody > tr:not([data-row]):not(.is-phone-open + tr),
+html.silo-phone #silo-app .sb-build[data-phone-panel="columns"]:not([data-phone-row]) table.sb-table > tbody { display: none; }
+html.silo-phone #silo-app .sb-build table.sb-table > tbody > tr.is-phone-open { display: block; margin: 0; padding: 0; background: none; border: 0; border-radius: 0; }
+html.silo-phone #silo-app .sb-build table.sb-table tr.is-phone-open > td[data-ph-label] { justify-self: stretch; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 6px 0; font-weight: 400; font-size: 15px; color: var(--bcn-ink); border-bottom: 1px solid var(--bcn-border); }
+html.silo-phone #silo-app .sb-build table.sb-table tr.is-phone-open > td[data-ph-label]::before { content: attr(data-ph-label); flex: 0 0 auto; max-width: 45%; color: var(--bcn-ink-2); font: 500 14px var(--bcn-font); }
+html.silo-phone #silo-app .sb-build table.sb-table tr.is-phone-open > td[data-ph-label] > :not(.tc-phone-open) { min-width: 0; text-align: right; overflow-wrap: anywhere; }
+html.silo-phone #silo-app .sb-build table.sb-table tr.is-phone-open > td[data-ph-typed]:not(:has(input[type=checkbox])) { display: grid; justify-content: stretch; gap: 4px; padding: 10px 0; border-bottom: 0; }
+html.silo-phone #silo-app .sb-build table.sb-table tr.is-phone-open > td[data-ph-typed]:not(:has(input[type=checkbox]))::before { max-width: none; font-size: 13px; }
+html.silo-phone #silo-app .sb-build table.sb-table tr.is-phone-open > td[data-ph-typed] > :not(.tc-phone-open) { text-align: left; }
+html.silo-phone #silo-app .sb-build table.sb-table tr.is-phone-open > td[data-ph-part="name"]:not([data-ph-typed], :has(.bcn-pill, a, .tc-row-open)) { display: none; }
+html.silo-phone #silo-app .sb-table tr.is-phone-open .tc-phone-open { display: none; }
+html.silo-phone #silo-app .sb-table tr.is-phone-open [data-row-remove] { font-size: 0; }
+html.silo-phone #silo-app .sb-table tr.is-phone-open [data-row-remove]::after { content: "Remove row"; font-size: 13px; }
+html.silo-phone #silo-app .sb-table tr.is-phone-open .sb-cell { justify-self: stretch; width: 100%; min-height: 46px; margin: 0; padding: 9px 12px; background: var(--bcn-surface); border-color: var(--bcn-border); }
+html.silo-phone #silo-app .sb-build table.sb-table tr.is-phone-open > td.sb-td-act { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0; }
+html.silo-phone #silo-app .sb-build table.sb-table tr.is-phone-open > td.sb-td-act:empty { display: none; }
+html.silo-phone #silo-app .sb-build table.sb-table tr.is-phone-open > td.rl-col:not(:empty) { display: block; padding: 10px 0; }
+html.silo-phone .sb-build .sb-grid-two { display: block; }
+html.silo-phone .sb-build .sb-side { max-height: none; padding: 12px 0; overflow: visible; background: none; border: 0; }
+html.silo-phone .sb-build .sb-side > :is(.sb-side-head, dl) { display: none; }
+/* Columns, to sort by or change. */
+html.silo-phone #silo-app .sb-build[data-phone-panel="columns"] table.sb-table > thead, html.silo-phone #silo-app .sb-build[data-phone-panel="columns"] table.sb-table > thead > tr { display: block; }
+html.silo-phone #silo-app .sb-build[data-phone-panel="columns"] table.sb-table thead th { position: static; display: none; width: auto !important; padding: 0; text-align: left; background: none; border-bottom: 1px solid var(--bcn-border); }
+html.silo-phone #silo-app .sb-build[data-phone-panel="columns"] table.sb-table thead th[data-col] { display: flex; align-items: center; }
+html.silo-phone #silo-app .tc-preview-beacon .sb-build[data-phone-panel="columns"] table.sb-table .sb-col-name { flex: 1; text-align: left; font: 500 15px var(--bcn-font); letter-spacing: 0; text-transform: none; }
+html.silo-phone .sb-build[data-phone-panel="columns"] .sb-col-more { opacity: 1; }
+html.silo-phone #silo-app .sb-build .sb-col-menu { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 12px; }
+html.silo-phone #silo-app .sb-build .sb-col-menu > :is(input, select) { grid-column: 1 / -1; width: 100%; }
+
+/* ---- folded to one line: notices, and a board's filters ----------------- */
+.tc-phone-fold { display: none; }
+html.silo-phone #silo-app .tc-phone-fold { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 48px; padding: 0 2px; color: var(--bcn-ink); font: 500 14.5px var(--bcn-font); text-align: left; background: none; border: 0; cursor: pointer; }
+html.silo-phone .tc-phone-fold > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.silo-phone .tc-phone-fold > b { font-weight: 600; }
+html.silo-phone .tc-phone-fold > i { margin-left: auto; color: var(--bcn-accent); font-style: normal; font-size: 18px; }
+html.silo-phone .tc-phone-fold[aria-expanded="true"] > i { transform: rotate(90deg); }
+html.silo-phone #silo-app .tc-onyou[data-board-needs] { margin: 0 0 8px; padding: 0 0; background: none; border-width: 1px 0; border-radius: 0; box-shadow: none; }
+html.silo-phone #silo-app .tc-onyou[data-board-needs]:not(.is-phone-open) > :not(.tc-phone-fold) { display: none; }
+html.silo-phone #silo-app .tc-onyou.is-phone-open > .tc-phone-fold + .tc-onyou-title { display: none; }
+html.silo-phone #silo-app #slicerBar:not(.is-phone-open) > :not(.tc-phone-fold) { display: none; }
+html.silo-phone #silo-app .tc-board-host .v3-canvas { padding-top: 8px; }
+html.silo-phone #silo-app #slicerBar:not([hidden]) { display: block; }
+html.silo-phone #silo-app #slicerBar { margin: 0; padding: 0; border-width: 0 0 1px; }
+
+/* ---- a board: its figures first ----------------------------------------- */
+html.silo-phone #silo-app .tc-board-host > .bcn-header { display: flex; flex-flow: row nowrap; align-items: center; gap: 8px; min-height: 48px; padding: 2px 0; border: 0; }
+html.silo-phone #silo-app .tc-board-host .bcn-header-title { flex: 1 1 auto; min-width: 0; }
+html.silo-phone #silo-app .tc-phone-in .tc-board-host #headerName { display: none; }
+html.silo-phone #silo-app .tc-board-host .bcn-header-actions { flex: 0 1 auto; width: auto; margin: 0; }
+html.silo-phone #silo-app :is(.v3-slicer-row, .v3-slicer-fields) { flex-wrap: wrap; width: 100%; }
+html.silo-phone #silo-app .tc-board-host .v3-info-btn { background: none; border-color: transparent; font-size: 14px; }
+html.silo-phone body:not(.is-editing-dashboard) .tc-board-host .bcn-header-actions > :not(.tc-phone-more) { display: none; }
+html.silo-phone body:not(.is-editing-dashboard) .tc-board-host .bcn-header-actions > .tc-phone-more { background: var(--bcn-surface); border: 1px solid var(--bcn-border); }
+html.silo-phone body.is-editing-dashboard .tc-phone-more { display: none; }
+
+/* ---- wide tables: the first column stays, and an edge says there is more - */
+html.silo-phone :is(.tc-beacon-answer, .dw-body, .dw-table-wrap) table:not(.sb-table) :is(th, td):first-child { position: sticky; left: 0; z-index: 1; background: var(--bcn-surface); }
+html.silo-phone .tc-beacon-answer table :is(th, td) { white-space: nowrap; }
+html.silo-phone .tc-beacon-answer table td { max-width: 60vw; overflow-wrap: normal; }
+html.silo-phone .tc-beacon-answer table td:not(:first-child) { white-space: normal; min-width: max-content; }
+html.silo-phone [data-ph-more] { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
+
+/* ---- reviews: the full width, and the press that sends in view ---------- */
+html.silo-phone #silo-app .sf:has(.sf-review) > .sf-sec:not(:has(.sf-review)),
+html.silo-phone #silo-app .sf-sec:has(.sf-review) > :not(:has(.sf-review)),
+html.silo-phone #silo-app .sf-item:has(.sf-review) > .sf-row,
+html.silo-phone #silo-app .sf-in:has(> .sf-review) > :not(.sf-review),
+html.silo-phone #silo-app .sf-review .tc-review-head .tc-review-title,
+html.silo-phone #silo-app .sf-review [data-review-back],
+html.silo-phone #silo-app .sf-review .tc-review-mark { display: none; }
+html.silo-phone #silo-app .sf-home > .sf:has(.sf-review) ~ *, html.silo-phone #silo-app .tc-focus:has(.sf-review) .tc-pickup { display: none; }
+html.silo-phone #silo-app .sf-item:has(.sf-review), html.silo-phone #silo-app .sf-item .sf-in:has(> .sf-review) { margin: 0; padding: 0; background: none; border: 0; overflow: visible; }
+html.silo-phone #silo-app .sf-review > .tc-review { background: none; border: 0; box-shadow: none; overflow: visible; }
+html.silo-phone #silo-app .tc-review-head { padding: 8px 0; }
+html.silo-phone #silo-app .tc-review-body { padding: 0; border: 0; }
+html.silo-phone #silo-app :not(.sf-review) > .tc-review > :is(.tc-review-head, .tc-review-body) { padding-inline: 12px; }
+html.silo-phone #silo-app .tc-review-row { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 8px 0; border: 0; }
+html.silo-phone #silo-app .tc-review-row[hidden] { display: none; }
+html.silo-phone #silo-app .tc-review-row > * { grid-column: 1 / -1 !important; min-width: 0; }
+html.silo-phone #silo-app .tc-review-row > :is(input, select, textarea) { width: 100%; }
+html.silo-phone #silo-app .tc-review-arrow { display: none; }
+html.silo-phone #silo-app .tc-review-foot { position: sticky; bottom: 69px; z-index: 5; margin: 0; padding: 8px 12px; background: var(--bcn-surface); border-top: 1px solid var(--bcn-border); }
+html.silo-phone #silo-app .sf-review .tc-review-foot { margin: 0 -12px; }
+html.silo-phone-turned #silo-app .tc-review-foot { bottom: calc(61px + env(safe-area-inset-bottom, 0px)); }
+html.silo-phone-typing.silo-phone-review #silo-app .tc-review-foot { bottom: 0 !important; }
+
+/* ---- sheets clear the home line ----------------------------------------- */
+html.silo-phone .tc-phone-sheet { padding-bottom: env(safe-area-inset-bottom, 0px); }
+html.silo-phone #silo-app .tc-workflows-dialog .sb-find { width: 100%; }
+html.silo-phone #silo-app .sb-build .sb-panel > :is(select, input) { flex: 1 1 40%; width: auto; }

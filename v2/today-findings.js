@@ -159,7 +159,7 @@
     b.addEventListener('click', fn);
     return b;
   }
-  var PHONE = window.matchMedia ? window.matchMedia('(max-width: 760px)') : { matches: false };
+  var PHONE = window.SiloPhone ? window.SiloPhone.media() : window.matchMedia ? window.matchMedia('(max-width: 760px)') : { matches: false };
 
   function create(o) {
     var root = el('div', 'sf');
@@ -246,7 +246,7 @@
       if (b) b.focus({ preventScroll: true });
       if (waiting) { waiting = false; o.reload(); }
     }
-    function backButton(f) { return button('Back', 'bcn-btn--ghost', function () { leave(f.id); }); }
+    function backButton(f) { var b = button('Back', 'bcn-btn--ghost', function () { leave(f.id); }); b.dataset.reviewBack = ''; return b; }
 
     async function openReview(f, step) {
       var host = el('div', 'sf-review');

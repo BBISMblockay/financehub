@@ -812,7 +812,8 @@ async function startSuite(options = {}) {
     // the way a Windows browser does asks for them.
     ...(options.scrollbars ? { ignoreDefaultArgs: ['--hide-scrollbars'] } : {}),
   });
-  const context = await browser.newContext({ viewport });
+  // options.context: touch, a phone's kind of page, less motion.
+  const context = await browser.newContext({ viewport, ...(options.context || {}) });
 
   // Registered FIRST on purpose: Playwright matches the most recently added
   // route first, so every specific stub below overrides this. Anything
