@@ -92,10 +92,11 @@ export function createHandler({ createDb, env, now = () => Date.now(), waitUntil
     };
 
     let companyId = null;
+    const leftBy = plan.action === 'redact_shop' ? uninstalledBy(req.headers.get('X-Shopify-Triggered-At'), now()) : null;
     const log = async (status, rows, note) => {
       const { error } = await db.from('shopify_compliance_requests').insert({
         topic: topic || '(none)', shop_domain: plan.shop ?? null, company_entity_id: companyId, action: plan.action,
-        status, rows_redacted: rows, payload: loggedPayload(plan, payload), note: note || null,
+        status, rows_redacted: rows, uninstalled_by: leftBy, payload: loggedPayload(plan, payload), note: note || null,
         handled_at: ['needs_response', 'in_progress', 'error'].includes(status) ? null : new Date(now()).toISOString(),
       });
       if (error) throw new Error(`shopify_compliance_requests: ${error.message}`);
@@ -120,7 +121,7 @@ export function createHandler({ createDb, env, now = () => Date.now(), waitUntil
         status = 'redacted';
       } else if (plan.action === 'redact_shop') {
         const shut = await call('shopify_close_uninstalled', {
-          p_shop: plan.shop, p_app: app, p_uninstalled_by: uninstalledBy(req.headers.get('X-Shopify-Triggered-At'), now()),
+          p_shop: plan.shop, p_app: app, p_uninstalled_by: leftBy,
         });
         let kept = 0;
         const run = async (until) => {

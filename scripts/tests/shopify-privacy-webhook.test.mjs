@@ -64,6 +64,7 @@ const MUTATIONS = {
   'refresh-token-kept': [MIG, 'refresh_token = null, refresh_token_expires_at = null,\n', ''],
   'no-triggered-at': [HANDLER, "uninstalledBy(req.headers.get('X-Shopify-Triggered-At'), now())", 'uninstalledBy(null, now())'],
   'no-delay': [HANDLER, 'export const REDACT_DELAY_MS = 48 * 60 * 60 * 1000;', 'export const REDACT_DELAY_MS = 0;'],
+  'uninstall-not-logged': [HANDLER, ' uninstalled_by: leftBy,', ''],
   'pii-in-log': [HANDLER, "if (plan.action !== 'redact_customer') return payload;", 'return payload;'],
   'partial-says-ok': [HANDLER, "unfinished ? new Response('In progress', { status: 503 })", "unfinished ? new Response('OK')"],
   'errors-say-ok': [HANDLER, "return new Response('Error', { status: 500 });", "return new Response('OK');"],
@@ -440,7 +441,8 @@ await test('uninstalled, reinstalled 20 minutes later, shop/redact 48 hours afte
 });
 await test('the same event delivered hours late keeps its own time', async () => {
   const c = await connect(CO, S1, { authorized: at(-47.6) }); await seedShop(CO, S1, 4);
-  await kept(await send('shop/redact', { shop_domain: S1 }, { triggered: at(0), now: T0 + 4 * HOUR }), c);
+  const r = await send('shop/redact', { shop_domain: S1 }, { triggered: at(0), now: T0 + 4 * HOUR });
+  await kept(r, c); assert.equal(last(r).uninstalled_by.toISOString(), at(-48), 'and logs the uninstall, not the delivery');
 });
 await test('Shopify raising it days late: a token renewed since proves the app is back', async () => {
   const c = await connect(CO, S1, { authorized: at(-100), expires: at(0.5) }); await seedShop(CO, S1, 4);

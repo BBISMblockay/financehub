@@ -63,6 +63,11 @@ grant select (authorized_at) on public.shopify_connections to authenticated;
 -- No backfill: reopened_at and created_at stand in for the rows before this
 -- one, and touching every row would wipe updated_by (its trigger stamps it).
 
+-- The latest moment the uninstall behind a shop/redact can have happened, from
+-- the time Shopify raised it. A delayed delivery is logged days later, and the
+-- 30 days a store's data may be kept run from the uninstall.
+alter table public.shopify_compliance_requests add column if not exists uninstalled_by timestamptz;
+
 create or replace function public.shopify_stamp_authorized()
 returns trigger language plpgsql set search_path = public as $$
 begin
