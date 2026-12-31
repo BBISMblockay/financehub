@@ -21,7 +21,7 @@
 const { startSuite } = require('../lib/harness');
 const { createReporter } = require('../lib/assert');
 const { tables, rpc, edge, CO, BOARD } = require('../lib/canvas-phone-fixtures');
-const { measure, downThePage, problems } = require('../lib/canvas-phone-measure');
+const { measure, downThePage, problems, footPlace } = require('../lib/canvas-phone-measure');
 
 const R = createReporter('canvas-phone');
 const MUT = process.env.CANVAS_PHONE_MUTATION || '';
@@ -65,6 +65,8 @@ const MUTATIONS = { // the part that must fail, the file, what is broken in it
   keyboardturn: [5, JS, 'tallest[w] < 700;', 'window.innerHeight < 700;'],
   // The send of an open review is under Ask.
   footunder: [1, CSS, '.tc-review-foot { position: sticky;', '.tc-review-foot { position: static;'],
+  // A task's own card cuts its foot off, so the send stands over a field.
+  cardclips: [1, CSS, '.sf-review .tc-review { background: none;', '.sf-review > .tc-review { background: none;'],
   // A review's fields share their line with their names.
   narrowfields: [1, CSS, 'grid-column: 1 / -1 !important; min-width: 0;', ''],
   // A tile cuts a tracker's rows off.
@@ -118,6 +120,8 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
     const p = await suite.open('/v2/today.html?canvas=beacon' + query, { ...tables(meta), ...more }, { cachedCompany: CO, rpc, edge, ready: () => !!document.querySelector('.tc-cmd input') });
     p.setDefaultTimeout(9000);
     await p.setViewportSize({ width: p0[0], height: p0[1] });
+    // Laid out for that size before anything is looked for on it.
+    if (meta.canvas_phone === 'on') await p.waitForFunction((t) => innerWidth === t[0] && document.documentElement.classList.contains('silo-phone-turned') === t[1], [p0[0], p0[0] > 760 && p0[1] < 700]);
     return p;
   };
   await suite.context.route('https://cdn.example.com/**', (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
@@ -140,6 +144,8 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
     tracker: async (p) => { await settled(p); await tracker(p); },
     row: async (p) => { await settled(p); await tracker(p); await p.locator('.tc-phone-open').first().click(); await p.waitForSelector('tr.is-phone-open'); },
     review: async (p) => { await settled(p); await p.getByRole('button', { name: 'Review email' }).first().click(); await p.waitForFunction(() => { const n = document.querySelector('.sf-review textarea'); return n && !n.disabled; }); },
+    // A task takes a form of its own, a card inside the review.
+    hand: async (p) => { await settled(p); await p.locator('.sf-sec .sf-row').filter({ hasText: 'Meta Trail Cap' }).first().click(); await p.locator('.sf-open .bcn-btn--primary').first().click(); await p.waitForSelector('.tc-review-foot .bcn-btn--primary'); },
     board: async (p) => { await p.waitForSelector('#grid .dw-table tbody tr'); await p.waitForSelector('#slicerBar:not([hidden])'); },
   };
   const top = (p, sel) => p.evaluate((s) => { const n = [...document.querySelectorAll(s)].find((e) => e.checkVisibility()); return n ? Math.round(n.getBoundingClientRect().top) : 9999; }, sel);
@@ -147,7 +153,7 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
   const sizes = async ([width, height]) => {
     const turned = width > 760, tag = `${width}x${height}`;
     for (const screen of Object.keys(GO)) {
-      const p = await open([width, height], screen === 'board' ? '&board=' + BOARD : '');
+      const p = await open([width, height], screen === 'board' ? '&board=' + BOARD : '', screen === 'hand' ? { ...META, handoffs: 'on' } : META);
       try {
         await GO[screen](p); await p.waitForTimeout(150);
         const m = await p.evaluate(measure);
@@ -163,6 +169,7 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
         }
         if (screen === 'tracker') { const y = await top(p, 'tr[data-row]'); R.ok(`${tag} tracker: the first row starts at ${y}, in the top half`, y <= height / 2); }
         if (screen === 'board') { const y = await top(p, '#grid .grid-stack-item'); R.ok(`${tag} board: the first figure starts at ${y}, in the top half`, y <= height / 2); }
+        if (screen === 'hand') same(await p.evaluate(footPlace), '', `${tag} hand: the send ends its form, or stands on Ask`);
         if (screen === 'review') {
           const s = await p.evaluate(() => { const b = [...document.querySelectorAll('.tc-review-foot .bcn-btn--primary')][0].getBoundingClientRect(), a = document.querySelector('.tc-bottom').getBoundingClientRect(), f = [...document.querySelectorAll('.tc-review-row > .bcn-field')].map((n) => n.getBoundingClientRect().width), m0 = document.querySelector('.silo-main').clientWidth; return { seen: b.top > 0 && b.bottom <= a.top + 1, wide: Math.min(...f) >= m0 - 40, f, m0 }; });
           R.ok(`${tag} review: the send is in view and its fields take the width`, s.seen && s.wide, JSON.stringify(s));

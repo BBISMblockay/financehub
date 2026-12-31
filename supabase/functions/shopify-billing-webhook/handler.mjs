@@ -44,7 +44,14 @@ export function subscriptionStatus(payload) {
   return s || null;
 }
 
-export function createHandler({ createDb, env = {}, verify = null }) {
+/** When Shopify raised the event; a retry carries the original time. Absent,
+ *  unreadable or in the future reads as now. */
+export function triggeredAt(headers, now) {
+  const t = Date.parse(headers.get('X-Shopify-Triggered-At') ?? '');
+  return new Date(Number.isFinite(t) ? Math.min(t, now) : now).toISOString();
+}
+
+export function createHandler({ createDb, env = {}, verify = null, now = () => Date.now() }) {
   const verifySignature = verify
     ?? (async (raw, header) => (await webhookSigningApp(raw, header, env)) ?? null);
 
@@ -93,41 +100,20 @@ export function createHandler({ createDb, env = {}, verify = null }) {
     }
 
     if (topic === 'app/uninstalled') {
-      const { data, error } = await db.rpc('shopify_app_subscription_upsert', {
-        p_shop_domain: shop,
-        p_status: 'CANCELLED',
-        p_subscription_gid: null,
-        p_plan_handle: null,
-        p_plan_name: null,
-        p_trial_ends_at: null,
-        p_cycle_start_at: null,
-        p_cycle_end_at: null,
-        p_price_amount: null,
-        p_price_currency: null,
-        p_is_test: false,
-        p_shop_gid: null,
-        p_raw: { webhook: topic },
-      });
-      if (error) return json({ error: 'mirror_write_failed', detail: error.message }, 503);
-
-      let closed = 0;
       // Only the app that was actually uninstalled. SILO's public app being
-      // removed says nothing about a store's own custom app, and closing that
-      // connection would stop a sync nobody asked to stop.
-      if (app === 'public') {
-        const { data: rows, error: connErr } = await db
-          .from('shopify_connections')
-          .update({ is_active: false, sync_enabled: false })
-          .eq('shop_domain', shop)
-          .eq('oauth_app', 'public')
-          .eq('is_active', true)
-          .select('id');
-        if (connErr) return json({ error: 'connection_close_failed', detail: connErr.message }, 503);
-        closed = rows?.length ?? 0;
+      // removed says nothing about a store's own custom app, and the other way
+      // round: neither its sync nor its subscription is ours to stop.
+      if (app !== 'public') {
+        return json({ ok: true, topic, handled: false, reason: 'not_the_public_app', connections_closed: 0, signed_by: app });
       }
-
+      // This can arrive after the store has reinstalled. The database closes
+      // only what was connected by the time the app was removed.
+      const { data, error } = await db.rpc('shopify_app_uninstalled', {
+        p_shop: shop, p_uninstalled_at: triggeredAt(request.headers, now()),
+      });
+      if (error) return json({ error: 'uninstall_write_failed', detail: error.message }, 503);
       return json({ ok: true, topic, handled: data?.applied === true,
-        reason: data?.reason ?? null, connections_closed: closed, signed_by: app });
+        reason: data?.reason ?? null, connections_closed: data?.closed ?? 0, signed_by: app });
     }
 
     // A topic this function is not for. Answer 200 so Shopify stops retrying;

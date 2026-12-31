@@ -8,7 +8,7 @@ import { must } from '../run.mjs';
 import { settle, visible as shown } from '../week-run.mjs';
 import { filled, samples } from '../look.mjs';
 
-const need = createRequire(import.meta.url), { measure, downThePage, problems } = need('../../../v2/tests/lib/canvas-phone-measure.js'), { tables } = need('../../../v2/tests/lib/canvas-phone-fixtures.js');
+const need = createRequire(import.meta.url), { measure, downThePage, problems, footPlace } = need('../../../v2/tests/lib/canvas-phone-measure.js'), { tables } = need('../../../v2/tests/lib/canvas-phone-fixtures.js');
 
 export const who = 'finance';
 const size = (width, height) => ({ viewport: { width, height }, isMobile: true, hasTouch: true });
@@ -109,6 +109,8 @@ export async function play({ page, visit, admin, company, userId, check, shot, r
   await page.waitForSelector('.tc-review-foot .bcn-btn--primary', { timeout: 30_000 });
   await screen('review');
   check('review: its press is in view', await page.evaluate(() => { const b = [...document.querySelectorAll('.tc-review-foot .bcn-btn--primary')].find((n) => n.checkVisibility()), a = document.querySelector('.tc-bottom'); return !!b && b.getBoundingClientRect().bottom <= a.getBoundingClientRect().top + 1; }));
+  const place = await page.evaluate(footPlace);
+  check('review: it ends its form, or stands on Ask', !place, place);
   await page.unroute('**/rest/v1/rpc/silo_finding*');
 
   await visit(); await library(); await screen('library', false);

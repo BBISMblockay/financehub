@@ -125,8 +125,11 @@ Deno.serve(async (req: Request) => {
       .from('redo_returns')
       .upsert(row, { onConflict: 'company_entity_id,redo_return_id' })
       .select('id')
-      .single();
+      .maybeSingle();
     if (upsertErr) throw upsertErr;
+    // The database refuses a return whose customer was erased. Nothing to
+    // retry, so Redo gets a yes.
+    if (!savedReturn) return reply({ ok: true, skipped: 'erased' });
 
     const orderItemsById = new Map((event?.order?.items || []).map((oi: any) => [oi.id, oi]));
     const items = (ret.items || []).map((it: any) => {

@@ -28,7 +28,7 @@
 </head>
 <body>
   <h1>SILO — Privacy Policy</h1>
-  <p class="meta">Last updated 2 December 2026</p>
+  <p class="meta">Last updated 31 December 2026</p>
 
   <p>SILO is an operations workspace operated by Baseballism (&ldquo;we&rdquo;, &ldquo;us&rdquo;).
   Companies use SILO to bring their sales, inventory, purchasing, finance and marketing data into
@@ -36,9 +36,14 @@
 
   <h2>Who this policy covers</h2>
   <p>SILO is used by the employees, contractors and agents of companies that use SILO
-  (&ldquo;customer companies&rdquo;). Access is by invitation from a customer company&rsquo;s
-  administrator; there is no public sign-up and no consumer use. SILO does not display
-  advertising, set advertising cookies, or track users across other websites.</p>
+  (&ldquo;customer companies&rdquo;). Accounts are created by invitation from SILO or a
+  customer company&rsquo;s administrator. A person with a SILO account can also set up a workspace
+  for a store where they installed SILO&rsquo;s Shopify app. There is no consumer use.
+  SILO does not display advertising, set advertising cookies, or track users across other websites.
+  Its public pages use Google Analytics, described under <a href="#analytics">Public website analytics</a>.</p>
+
+  <p>SILO also holds information about people who do not use it, such as the shoppers of a
+  connected store and creators a company may want to work with. The sections below say what.</p>
 
   <p>This policy also covers people who submit the public early-access interest form.
   Submitting that form does not create a SILO account or workspace.</p>
@@ -51,6 +56,18 @@
   automated marketing mailing list.</p>
   <p>We retain these details while handling your early-access interest. You can ask to review,
   correct or delete them by emailing <a href="mailto:support@get-silo.com">support@get-silo.com</a>.</p>
+
+  <h2 id="analytics">Public website analytics</h2>
+  <p>SILO&rsquo;s public pages (the home, early-access and legal pages) load Google Tag Manager and
+  Google Analytics to measure visits. Google Analytics sets the first-party cookies
+  <code>_ga</code> and <code>_ga_&lt;id&gt;</code>, which last up to 400 days, and sends Google a random
+  visitor id, the page address and title, browser, device, screen size and language, and actions
+  such as scrolling, link clicks, downloads and starting a form. Google receives the visitor&rsquo;s
+  IP address as part of each request. The current Google setting also allows it to detect contact
+  details entered in a form on those pages. You can block these cookies in your browser and the
+  pages still work.</p>
+  <p>The sign-in page and the SILO application do not load Google Tag Manager or Google
+  Analytics.</p>
 
   <h2>What we collect</h2>
   <table>
@@ -76,6 +93,19 @@
           QuickBooks Online; website, search and advertising metrics from Google and other
           advertising platforms</td>
       <td>Reporting, reconciliation, and preparing accounting entries</td>
+    </tr>
+    <tr>
+      <td>Store customer data</td>
+      <td>A shopper&rsquo;s name, email address, phone number, city, state or province, country,
+          marketing consent and purchase history from a connected Shopify store (see
+          <a href="#shopify">Shopify data</a>)</td>
+      <td>Sales and customer reporting, and the company&rsquo;s affiliate marketing</td>
+    </tr>
+    <tr>
+      <td>Affiliate and creator data</td>
+      <td>Names, public social media profiles, follower counts, and contact and payout emails of creators,
+          found by public web search or provided by them or the company</td>
+      <td>Finding, inviting and working with the company&rsquo;s affiliates</td>
     </tr>
   </table>
   <p>Each customer company&rsquo;s data is kept separate. A user can see only the data of the
@@ -126,11 +156,18 @@
     <li>OAuth access and refresh tokens are stored encrypted at rest, are never exposed to
         the browser, and are readable only by our server-side functions and by
         administrators of the connected company.</li>
-    <li><strong>We do not sell, rent, or share QuickBooks data with any third party</strong>,
-        and we do not use it for advertising, profiling, or any purpose other than the
-        accounting and reporting described here.</li>
-    <li>Disconnecting the integration in SILO deletes the stored tokens and the mirrored
-        QuickBooks reference data.</li>
+    <li><strong>We do not sell or rent QuickBooks data</strong>, and we do not use it for
+        advertising, profiling, or any purpose other than the accounting and reporting described
+        here.</li>
+    <li>We share it only with the service providers listed under <a href="#sharing">Sharing</a>
+        and with applications a user connects. Our AI provider (Anthropic) receives QuickBooks
+        data in two ways: when SILO suggests how to code card and bank transactions, it sends the
+        chart of accounts, locations and how similar transactions were coded before; and when a
+        user asks SILO&rsquo;s assistant about accounting, it sends the results that user is allowed
+        to see. An AI application a user connects to SILO can read the same results.</li>
+    <li>Disconnecting the integration in SILO deletes the stored tokens and the copied chart of
+        accounts and locations. Saved QuickBooks reports, imported ledger history and accounting
+        entries made in SILO stay after the integration is disconnected.</li>
   </ul>
 
   <h2 id="meta">Meta (Facebook and Instagram) data</h2>
@@ -159,14 +196,47 @@
 
   <h2 id="shopify">Shopify data</h2>
   <p>A customer company can install SILO&rsquo;s Shopify app on its own store. SILO reads orders,
-  products, inventory, locations, draft orders, reports, publications and Shopify Payments
-  payouts, read-only, to show that company its sales, inventory and payout reporting. Order
-  records include the customer&rsquo;s name, email address and customer id as Shopify provides
-  them; SILO does not read customer addresses, phone numbers or payment details. SILO does not
-  change anything in the store. SILO honours Shopify&rsquo;s privacy requests automatically: a
-  customer redaction request blanks that customer&rsquo;s name and email on stored orders, and
-  uninstalling the app closes the store&rsquo;s connection and, 48 hours later on Shopify&rsquo;s
-  shop redaction request, blanks the store&rsquo;s customer details.</p>
+  draft orders, customers, products, inventory, locations, discounts, reports, publications and
+  Shopify Payments payouts to provide sales, inventory, payout, customer and affiliate features to
+  that company.</p>
+  <p>What SILO stores about the store&rsquo;s customers:</p>
+  <ul>
+    <li><strong>From orders and draft orders:</strong> the customer&rsquo;s name, email address and
+        Shopify customer id, the order&rsquo;s amounts, dates, tags and discount codes, and draft
+        order notes. For attribution reporting, SILO also stores how the visits before an order
+        reached the store, such as the referring site, landing page and campaign.</li>
+    <li><strong>From customer records:</strong> name, email address, phone number, city, state or
+        province, country, tags, email and SMS marketing consent, number of orders and amount
+        spent.</li>
+  </ul>
+  <p>Shopify can include street addresses and postal codes in the order records it sends. SILO does
+  not save them to its order and customer records. SILO does not collect a shopper&rsquo;s device
+  location, and it does not store card or bank account numbers from Shopify orders.</p>
+  <p><strong>Customer profiles and affiliate marketing.</strong> SILO combines this data into a
+  profile for each customer, with their purchase history. A company that uses SILO&rsquo;s affiliate
+  features can use those profiles to find customers it may want to invite as affiliates. SILO then
+  searches the public web for a customer&rsquo;s social media profiles, using their name with their
+  city and state, and sometimes the part of their email address before the @. Where a search returns
+  several possible profiles, an AI model can choose the likely match. SILO saves the matched profile
+  and can prepare an invitation for the company to review. This is a marketing use. It can include
+  customers who have unsubscribed from marketing email, and searches can run on a schedule when the
+  company turns that on. The company can keep a do-not-contact list, which SILO uses to leave
+  people out when it selects customers to search. A search that is already queued or under way when
+  someone is added may still run. &ldquo;Sharing&rdquo; below names the providers involved.</p>
+  <p><strong>What SILO changes in the store.</strong> SILO can create discount codes for the
+  company&rsquo;s affiliates, change when an affiliate&rsquo;s code is active, and turn it off or
+  on again. It also registers with Shopify to be notified of store events. The app does not change
+  products, inventory, orders, customer records or themes.</p>
+  <p><strong>Shopify privacy requests.</strong> SILO receives Shopify&rsquo;s customer data request,
+  customer deletion and store deletion notices. A customer data request is recorded for a person to
+  answer. For a deletion notice, automated handling removes the customer name, email address and
+  Shopify customer id from the stored orders and draft orders it covers. A store deletion notice
+  leaves them in place if the company still has that store connected to SILO another way. This
+  handling does not remove every record described above, such as customer records, profiles and affiliate matches. SILO also keeps a
+  restricted log of each request Shopify sends, which can include the customer&rsquo;s id, email
+  address and phone number, as a record of what was asked and what was done. To ask for a
+  copy of those records or for their deletion, email
+  <a href="mailto:support@get-silo.com">support@get-silo.com</a>.</p>
 
   <h2 id="data-deletion">Deleting your data</h2>
   <p>To delete data SILO holds about you or your company:</p>
@@ -176,7 +246,8 @@
         further syncing. You can also remove SILO from the service itself (for Meta: Business
         Settings &rarr; Integrations &rarr; Connected apps; for Facebook personal settings:
         Settings &amp; privacy &rarr; Settings &rarr; Business integrations; for Shopify: uninstall
-        the app).</li>
+        the app, which ends SILO&rsquo;s access to the store. To delete the stored connection
+        as well, remove it in SILO).</li>
     <li><strong>Ask us to delete what was synced.</strong> Email
         <a href="mailto:support@get-silo.com">support@get-silo.com</a> from an address belonging
         to the connected company, naming the service. We delete the synced records within 30 days
@@ -230,17 +301,35 @@
   <p>To report a suspected security incident or vulnerability, email
   <a href="mailto:support@get-silo.com">support@get-silo.com</a>.</p>
 
-  <h2>Sharing</h2>
+  <h2 id="sharing">Sharing</h2>
   <p>We do not sell personal information. We share data only with the service providers
   required to operate SILO, and only to the extent needed to provide their service:</p>
   <ul>
     <li>our database, hosting and authentication provider (Supabase, on Amazon Web Services);</li>
     <li>our transactional email provider, for invitations and notifications;</li>
-    <li>our AI provider (Anthropic), when a user asks SILO&rsquo;s assistant a question: the
-        relevant results of that company&rsquo;s own data are sent to answer it. Anthropic does
-        not use this data to train its models under its commercial terms;</li>
-    <li>the connected services listed above, when SILO reads from or writes to them on the
-        customer company&rsquo;s instruction.</li>
+    <li>our AI provider (Anthropic). When a user asks SILO&rsquo;s assistant a question, the
+        relevant results of that company&rsquo;s own data are sent to answer it, which can include
+        customer details. SILO also sends data for other AI features, some of which run in the
+        background: reading invoices and payment requests, categorizing card transactions,
+        preparing projections and suggested work, and affiliate marketing. To match customers to
+        social media profiles, it sends their names, cities and states with the public search
+        results. To find new creators, it sends the affiliate program&rsquo;s description and
+        public creator profiles, and the AI searches the web. Anthropic&rsquo;s commercial terms
+        do not allow it to train its models on this data;</li>
+    <li>our search provider (DataForSEO), which runs web searches for SILO. For affiliate marketing
+        these can contain a store customer&rsquo;s name, city and state, or the part of their email
+        address before the @. Other searches, for creators and for search ranking reports, use
+        keywords. DataForSEO states that it keeps this task data for 365 days and then deletes
+        it;</li>
+    <li>Google, which provides Google Analytics on our <a href="#analytics">public pages</a>;</li>
+    <li>YouTube&rsquo;s public API, for searches for creators and their public channel details;</li>
+    <li>payment providers: Stripe, for billing, and PayPal, where a company pays its affiliates
+        through SILO;</li>
+    <li>AI applications a user chooses to connect to SILO, which can read the company data that user
+        can see, including customer details, and are governed by their own terms;</li>
+    <li>the services a customer company or its users connect, when SILO reads from or writes to
+        them on their instruction, including a connected email account used to send
+        invitations.</li>
   </ul>
   <p>We may disclose data where required by law.</p>
 
@@ -248,7 +337,7 @@
   <p>Business records are retained while the customer company uses SILO and as needed for
   operational, accounting and legal purposes. Account records are retained while a person has
   access and for a period afterwards for audit and attribution. Connected-service tokens are
-  deleted when the integration is disconnected.</p>
+  deleted when the integration is removed in SILO.</p>
 
   <h2>Your choices</h2>
   <p>People who use SILO can ask to review, correct, or delete their account information,

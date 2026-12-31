@@ -627,13 +627,13 @@ await test('wiring: every function and entry point uses the rules in the right o
   assert.doesNotMatch(dev, /from\('shopify_(connections|client_credentials)'\)\s*\.(insert|update|upsert|delete)/,
     'token and secret are saved together by one RPC, never by separate writes');
 
-  const hook = read('supabase/functions/shopify-compliance-webhook/index.ts');
-  assert.ok(hook.indexOf("return new Response('Unauthorized', { status: 401 })") < hook.indexOf('createClient('),
+  // Behaviour is covered by shopify-privacy-webhook.test.mjs; this is the order.
+  const hook = read('supabase/functions/shopify-compliance-webhook/handler.mjs');
+  assert.ok(hook.indexOf("return new Response('Unauthorized', { status: 401 })") > 0
+    && hook.indexOf("return new Response('Unauthorized', { status: 401 })") < hook.indexOf('createDb()'),
     'the webhook checks the signature before touching the database');
-  assert.match(hook, /admin\.rpc\('shopify_close_connections'/, 'credentials and token are closed in one transaction');
-  assert.match(hook, /if \(connErr\) errors\.push/, 'a failed connection lookup is a failure');
-  assert.match(hook, /if \(logErr\) errors\.push/, 'a failed log insert is a failure (Shopify retries)');
-  assert.match(hook, /status: errors\.length \? 500 : 200/);
+  assert.match(hook, /shopify_close_uninstalled/, 'credentials and token are closed in one transaction');
+  assert.match(hook, /status: 500/, 'a failure is a 5xx, so Shopify sends it again');
 
   // The in-app "Connect with Shopify" button has its own exchange, separate
   // from the Shopify-initiated install. Once the legacy pin is removed it
