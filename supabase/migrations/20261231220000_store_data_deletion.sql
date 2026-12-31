@@ -56,6 +56,32 @@ drop policy if exists store_deletion_requests_platform_read on public.store_dele
 create policy store_deletion_requests_platform_read on public.store_deletion_requests
   for select to authenticated using ((select public.is_platform_admin()));
 
+-- Which company has ever had which store, and when it was last authorized.
+-- A store's data only arrives through a connection, so this names every owner,
+-- and it outlives the connection: removing a store keeps its history, and an
+-- approval given before the store came back must still be refused afterwards.
+create table if not exists public.shopify_store_installs (
+  company_entity_id uuid not null references public.entities(id),
+  shop_domain text not null,
+  last_granted_at timestamptz not null default '-infinity',
+  primary key (shop_domain, company_entity_id)
+);
+alter table public.shopify_store_installs enable row level security;
+revoke all on public.shopify_store_installs from anon, authenticated;
+
+create or replace function public.store_deletion_note_install()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  insert into shopify_store_installs as i (company_entity_id, shop_domain, last_granted_at)
+  values (new.company_entity_id, new.shop_domain, greatest(new.created_at, new.reopened_at, new.authorized_at))
+  on conflict (shop_domain, company_entity_id) do update set last_granted_at = greatest(i.last_granted_at, excluded.last_granted_at);
+  return null;
+end $$;
+drop trigger if exists store_deletion_note_install on public.shopify_connections;
+create trigger store_deletion_note_install after insert or update
+  on public.shopify_connections for each row
+  when (new.company_entity_id is not null and new.shop_domain is not null) execute function public.store_deletion_note_install();
+
 -- match: 'shop' compares key_column with the store's domain; 'connection'
 -- finds rows through the company's connections to that store.
 create or replace function public.store_deletion_scope()
@@ -99,6 +125,7 @@ language sql immutable set search_path = public as $$
     (90, 'shopify_connections',             'shop', 'shop_domain', 'delete', 'the closed connection, last'),
     (99, 'shopify_compliance_requests',     'shop', 'shop_domain', 'keep', 'the record that a request was handled'),
     (99, 'shopify_redaction_fences',        'shop', 'shop_domain', 'keep', 'stops a running sync refilling what was erased; holds no name or address'),
+    (99, 'shopify_store_installs',          'shop', 'shop_domain', 'keep', 'which company had the store and when; refuses an old approval'),
     (99, 'store_deletion_requests',         'shop', 'shop_domain', 'keep', 'the record that a request was handled'),
     (99, 'shopify_install_states',          'shop', 'shop_domain', 'keep', 'names no company; expires'),
     (99, 'shopify_pending_installs',        'shop', 'shop_domain', 'keep', 'names no company; expires')
@@ -139,14 +166,17 @@ begin
     from store_deletion_scope() s where s.handling <> 'keep' order by s.ord, s.table_name;
 end $$;
 
--- One open request per store. Asked twice, the earlier date stands. Asked
--- after the store had come back, it is a new request and the old one is closed:
--- its date and any approval were about an install that is gone.
+-- One open request per store. Asked twice about the same install, the earlier
+-- date stands. Asked about a later install, it is a new request and the old one
+-- is closed: its date and any approval were about an install that is gone. A
+-- late notice about an earlier install leaves a later request as it is.
 create or replace function public.store_deletion_record(p_company uuid, p_shop text, p_via text, p_asked_at timestamptz)
 returns uuid language plpgsql security definer set search_path = public as $$
-declare r store_deletion_requests; v_id uuid;
+declare r store_deletion_requests; v_id uuid; v_granted timestamptz;
 begin
   perform pg_advisory_xact_lock(hashtext('store_deletion:' || p_company || p_shop));
+  insert into shopify_store_installs (company_entity_id, shop_domain) values (p_company, p_shop) on conflict do nothing;
+  select last_granted_at into v_granted from shopify_store_installs where company_entity_id = p_company and shop_domain = p_shop;
   select * into r from store_deletion_requests
    where company_entity_id = p_company and shop_domain = p_shop and status in ('open', 'approved') for update;
   if r.id is null then
@@ -154,14 +184,13 @@ begin
     values (p_company, p_shop, p_via, p_asked_at, p_asked_at + interval '30 days') returning id into v_id;
     return v_id;
   end if;
-  if p_asked_at > r.asked_at and exists (select 1 from shopify_connections c
-      where c.company_entity_id = p_company and c.shop_domain = p_shop and greatest(c.created_at, c.reopened_at, c.authorized_at) > r.asked_at) then
+  if r.asked_at < v_granted and p_asked_at >= v_granted then
     -- The old one keeps its approver, decisions and counts, and cannot run.
     update store_deletion_requests set status = 'superseded', finished_at = now() where id = r.id;
     insert into store_deletion_requests (company_entity_id, shop_domain, asked_via, asked_at, due_at)
     values (p_company, p_shop, p_via, p_asked_at, p_asked_at + interval '30 days') returning id into v_id;
     return v_id;
-  elsif p_asked_at < r.asked_at then
+  elsif p_asked_at < r.asked_at and (r.asked_at < v_granted or p_asked_at >= v_granted) then
     update store_deletion_requests set asked_at = p_asked_at, due_at = p_asked_at + interval '30 days' where id = r.id;
   end if;
   return r.id;
@@ -240,19 +269,23 @@ declare
 begin
   if not store_deletion_allowed() then raise exception 'store_deletion: platform admins only' using errcode = '42501'; end if;
   if p_limit is null or p_limit not between 1 and 20000 then raise exception 'store_deletion: limit must be 1..20000' using errcode = '22023'; end if;
-  -- The erasure's own lock first, in its order: a shop/redact arriving now
-  -- takes it before the connections, and the reverse would deadlock.
+  -- The erasure's own locks first, in its order: everything, the store, then
+  -- its connections. A shop/redact takes them that way, and a sync holds the
+  -- store's while it checks the connection. The reverse would deadlock.
   perform pg_advisory_xact_lock(hashtext('shopify_privacy_redaction'));
   select * into r from store_deletion_requests where id = p_id for update;
   if r.id is null or r.status <> 'approved' then raise exception 'store_deletion: this request is not approved' using errcode = '22023'; end if;
+  perform pg_advisory_xact_lock(hashtextextended('shopify_redaction:' || r.shop_domain, 0));
 
   -- Held until this batch commits, so a reconnect waits and the next batch
   -- sees it. A store connected again since it asked has new data nobody asked
   -- to delete: that needs a new request.
   perform 1 from shopify_connections where shop_domain = r.shop_domain order by id for update;
+  perform 1 from shopify_store_installs where shop_domain = r.shop_domain and company_entity_id = r.company_entity_id for update;
   if exists (select 1 from shopify_connections c
-              where c.company_entity_id = r.company_entity_id and c.shop_domain = r.shop_domain
-                and (c.is_active is true or greatest(c.created_at, c.reopened_at, c.authorized_at) > r.asked_at)) then
+              where c.company_entity_id = r.company_entity_id and c.shop_domain = r.shop_domain and c.is_active is true)
+     or exists (select 1 from shopify_store_installs i
+                 where i.company_entity_id = r.company_entity_id and i.shop_domain = r.shop_domain and i.last_granted_at > r.asked_at) then
     raise exception 'store_deletion: the store is connected, or was connected again after it asked' using errcode = '55000';
   end if;
 
@@ -296,39 +329,17 @@ begin
   return jsonb_build_object('done', true, 'deleted', v_deleted, 'left', v_after);
 end $$;
 
--- Every company holding anything from a store, connected or not: removing a
--- connection keeps its history. Shopify waits five seconds for the webhook, and
--- reading every order of the largest store takes 28. So the three largest tables
--- answer with the first company found, and silo_orders_day, which has a row per
--- company, store and day of orders, answers for any other.
-create or replace function public.store_deletion_owners(p_shop text)
-returns setof uuid language plpgsql stable security definer set search_path = public as $$
-declare s record; v uuid[] := '{}'; v_more uuid[];
-begin
-  for s in select * from store_deletion_scope() x where x.handling <> 'keep' and x.match = 'shop' loop
-    if s.table_name in ('shopify_orders', 'shopify_order_lines', 'sales_by_day') then
-      execute format('select array(select company_entity_id from public.%I where %I = $1%s limit 1)', s.table_name, s.key_column,
-                     case when s.table_name = 'sales_by_day' then ' and source = ''shopify_api''' else '' end)
-        into v_more using p_shop;
-    else
-      execute format('select array(select e.id from entities e where exists (select 1 from public.%I t where t.company_entity_id = e.id and t.%I = $1))',
-                     s.table_name, s.key_column) into v_more using p_shop;
-    end if;
-    v := v || v_more;
-  end loop;
-  return query select distinct x from unnest(v) x where x is not null;
-end $$;
-
 -- Shopify's 30 days run from the uninstall, which the webhook logs. A row
 -- without it is dated 48 hours before it arrived, the latest it can have been.
 -- This only writes the request down.
 create or replace function public.store_deletion_from_shopify()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  perform store_deletion_record(o, new.shop_domain, 'shopify', least(new.uninstalled_by, new.received_at - interval '48 hours'))
-    from store_deletion_owners(new.shop_domain) o
-   where not exists (select 1 from shopify_connections c
-                      where c.company_entity_id = o and c.shop_domain = new.shop_domain and c.is_active is true);
+  perform store_deletion_record(i.company_entity_id, new.shop_domain, 'shopify', least(new.uninstalled_by, new.received_at - interval '48 hours'))
+    from shopify_store_installs i
+   where i.shop_domain = new.shop_domain
+     and not exists (select 1 from shopify_connections c
+                      where c.company_entity_id = i.company_entity_id and c.shop_domain = new.shop_domain and c.is_active is true);
   return null;
 end $$;
 drop trigger if exists store_deletion_from_shopify on public.shopify_compliance_requests;
@@ -337,7 +348,7 @@ create trigger store_deletion_from_shopify after insert on public.shopify_compli
   execute function public.store_deletion_from_shopify();
 
 revoke all on function public.store_deletion_where(text, text), public.store_deletion_counts(uuid, text),
-  public.store_deletion_record(uuid, text, text, timestamptz), public.store_deletion_owners(text),
+  public.store_deletion_record(uuid, text, text, timestamptz), public.store_deletion_note_install(),
   public.store_deletion_check_ledger(uuid, text, jsonb), public.store_deletion_from_shopify() from public, anon, authenticated, service_role;
 revoke all on function public.store_deletion_scope(), public.store_deletion_allowed(), public.store_deletion_preview(uuid, text),
   public.store_deletion_open(uuid, text, timestamptz, text), public.store_deletion_approve(uuid, jsonb),
@@ -345,5 +356,21 @@ revoke all on function public.store_deletion_scope(), public.store_deletion_allo
 grant execute on function public.store_deletion_scope(), public.store_deletion_allowed(), public.store_deletion_preview(uuid, text),
   public.store_deletion_open(uuid, text, timestamptz, text), public.store_deletion_approve(uuid, jsonb),
   public.store_deletion_cancel(uuid), public.store_deletion_step(uuid, integer) to authenticated, service_role;
+
+-- The stores already here, after the trigger so none slips between: every
+-- connection, and every table a removed one left rows in. Reads the large
+-- tables once each.
+set local statement_timeout = '15min';
+insert into public.shopify_store_installs as i (company_entity_id, shop_domain, last_granted_at)
+select company_entity_id, shop_domain, max(greatest(created_at, reopened_at, authorized_at)) from public.shopify_connections
+ where company_entity_id is not null and shop_domain is not null group by 1, 2
+on conflict (shop_domain, company_entity_id) do update set last_granted_at = greatest(i.last_granted_at, excluded.last_granted_at);
+do $$ declare s record; begin
+  for s in select * from public.store_deletion_scope() x where x.handling <> 'keep' and x.match = 'shop' loop
+    execute format('insert into public.shopify_store_installs (company_entity_id, shop_domain)
+      select t.company_entity_id, t.%1$I from public.%2$I t where t.%1$I is not null and t.company_entity_id is not null group by 1, 2
+      on conflict do nothing', s.key_column, s.table_name);
+  end loop;
+end $$;
 
 select public.attach_stamp_company_entity_id_triggers();

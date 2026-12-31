@@ -14,6 +14,9 @@ uninstall. For an emailed request, a platform admin opens it. In order:
    after it asked. It counts again before it says done, and stores that count.
 
 - Customer details go through `shopify_redact_shop_step` (20261230220000). This migration refuses to apply before it.
+- `shopify_store_installs` keeps which company had which store and when it was last authorized. It outlives the
+  connection, so a removed store is still found and an approval from before a reinstall is still refused. Filled from
+  the existing connections and tables on apply, then by a trigger on `shopify_connections`.
 - A store that asks again after coming back gets a new request. The old one becomes `superseded`, keeps its approver,
   decisions and counts, and cannot run.
 - Affiliate credits behind recorded commissions cannot be deleted, because the commission ledger is append-only.
@@ -22,5 +25,5 @@ uninstall. For an emailed request, a platform admin opens it. In order:
   with no store on them (`silo_sales_day`, `silo_product_day`; the next sales sync rebuilds those), backups, and what
   a provider keeps.
 - The verify fragment reads `INCOMPLETE` when a table holding store data is missing from the scope.
-- Rollback: drop the trigger on `shopify_compliance_requests`, then the functions and table. Deleted rows return only
+- Rollback: drop the trigger on `shopify_compliance_requests`, the one on `shopify_connections`, then the functions and both tables. Deleted rows return only
   from a backup.

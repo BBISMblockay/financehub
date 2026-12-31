@@ -5,11 +5,13 @@ select 'Store data deletion' as check_name,
        case
          when to_regclass('public.store_deletion_requests') is null
            or to_regprocedure('public.store_deletion_step(uuid,integer)') is null
+           or not exists (select 1 from pg_trigger where tgname = 'store_deletion_note_install' and tgrelid = to_regclass('public.shopify_connections'))
            then 'MISSING: 20261231220000 is owed'
          when exists (select 1 from pg_proc p
                        where p.pronamespace = 'public'::regnamespace and p.proname like 'store\_deletion\_%'
                          and has_function_privilege('anon', p.oid, 'execute'))
            or has_table_privilege('authenticated', to_regclass('public.store_deletion_requests'), 'insert, update, delete')
+           or has_table_privilege('authenticated', to_regclass('public.shopify_store_installs'), 'select, insert, update, delete')
            then 'CRITICAL: a client can write or run a store deletion'
          when exists (
            -- A table that holds a store's rows and is not on the list would be
