@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { BY_SHOP, BY_CONNECTION, SCHEMA } from './store-data-deletion-schema.mjs';
+import { BY_SHOP, BY_CONNECTION, KEPT_LINKS, SCHEMA } from './store-data-deletion-schema.mjs';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const read = (p) => readFile(new URL(`../../${p}`, import.meta.url), 'utf8');
@@ -23,7 +23,6 @@ const MUTATIONS = {
   'undecided-passes': ['if v_missing is not null then', 'if false then'],
   'unknown-passes': ['if v_unknown is not null then', 'if false then'],
   'half-an-order': ["if (p_decisions ->> 'shopify_orders' = 'delete') <> (p_decisions ->> 'shopify_order_lines' = 'delete') then", 'if false then'],
-  'kept-is-deleted': ["(x.handling = 'decide' and r.decisions ->> x.table_name = 'delete')\n              order by", "x.handling = 'decide'\n              order by"],
   'other-company': ["else format('company_entity_id = $1 and %I = $2', p_key)", "else format('$1 is not null and %I = $2', p_key)"],
   'other-store': ["else format('company_entity_id = $1 and %I = $2', p_key)", "else format('company_entity_id = $1 and $2 is not null and %I is not null', p_key)"],
   'connection-first': ["(90, 'shopify_connections'", "(1, 'shopify_connections'"],
@@ -31,6 +30,18 @@ const MUTATIONS = {
   'anyone-runs': ["select coalesce(auth.role() = 'service_role', false) or public.is_platform_admin()", 'select true'],
   'unverified-done': ['if v_remaining > 0 then', 'if false then'],
   'no-customer-step': ["v_step := shopify_redact_shop_step(r.shop_domain, least(v_left, 5000), r.company_entity_id);", `v_step := '{"rows":0,"done":true}';`],
+  'kept-is-deleted': ["(x.handling = 'decide' and r.decisions ->> x.table_name = 'delete')\n                order by", "x.handling = 'decide'\n                order by"],
+  'done-at-first-empty': ["    if r.clean_since is null then\n", '    if false then\n'],
+  'no-day-between': ["  if r.counts_after is null and r.clean_since > now() - interval '24 hours' then", '  if false then'],
+  'late-rows-keep-clock': ['set deleted = v_deleted, clean_since = null where', 'set deleted = v_deleted where'],
+  'count-once-for-all': ["    exit when clock_timestamp() - v_from > interval '5 seconds';\n", ''],
+  'runs-half-counted': ["then return jsonb_build_object('done', false, 'counting', true); end if;", 'then null; end if;'],
+  'rebuilt-figures-deleted': ["if p_decisions ->> 'shopify_orders' <> 'delete' and", 'if false and'],
+  'shared-product-deleted': ["if s.table_name = 'products_master' then", 'if false then'],
+  'unlink-unbounded': ["if s.table_name = 'shopify_connections' then", 'if false then'],
+  'past-notices-missed': ['    perform public.store_deletion_from_notice(q.shop_domain, q.at);', '    null;'],
+  'past-notices-again': ["              and not exists (select 1 from public.store_deletion_requests d where d.shop_domain = n.shop_domain)\n", ''],
+  'grant-not-backfilled': ['max(greatest(created_at, reopened_at, authorized_at)) from public.shopify_connections', "'-infinity'::timestamptz from public.shopify_connections"],
   'customers-everywhere': ['5000), r.company_entity_id)', '5000), (select max(id::text)::uuid from entities where id <> r.company_entity_id))'],
   'webhook-date': ["new.received_at - interval '48 hours'", 'new.received_at'],
   'delivery-date': ["least(new.uninstalled_by, new.received_at - interval '48 hours')", "new.received_at - interval '48 hours'"],
@@ -38,7 +49,7 @@ const MUTATIONS = {
   'ledger-unchecked-later': ['perform store_deletion_check_ledger(r.company_entity_id, r.shop_domain, r.decisions);', ''],
   'evidence-rewritten': ["set status = 'superseded', finished_at = now() where", "set status = 'superseded', finished_at = now(), decisions = null, approved_by = null where"],
   'applies-first': ["raise exception '20261231220000 needs", "raise notice '20261231220000 needs"],
-  'live-store-opened': ["and c.is_active is true);", 'and false);'],
+  'live-store-opened': ['c.shop_domain = p_shop and c.is_active is true)', 'false)'],
   'table-left-out': ["    (17, 'shopify_sessions_daily',          'shop', 'shop_domain', 'delete', 'visit figures'),\n", ''],
   'grants-open': ['public.store_deletion_step(uuid, integer) from public, anon;', 'public.store_deletion_step(uuid, integer) from public;'],
 };
@@ -73,7 +84,8 @@ const all = (v, o = {}) => JSON.stringify({ ...Object.fromEntries(DECIDE.map((t)
 const seed = async (co, shop, rows = 3) => {
   const c = await one(`insert into shopify_connections (company_entity_id, shop_domain, is_active, created_at) values ($1,$2,false,$3) returning id`, [co, shop, ago(5000)]);
   for (const t of BY_SHOP) await q(`insert into ${t} (company_entity_id, shop_domain) select $1, $2 from generate_series(1, ${rows})`, [co, shop]);
-  for (const t of BY_CONNECTION) await q(`insert into ${t} select $1 from generate_series(1, ${rows})`, [c]);
+  for (const t of [...BY_CONNECTION, 'integration_bootstrap_jobs', 'integration_feed_health']) await q(`insert into ${t} (connection_id) select $1 from generate_series(1, ${rows})`, [c]);
+  for (const t of KEPT_LINKS) await q(`update ${t} set connection_id = $1 where company_entity_id = $2 and shop_domain = $3`, [c, co, shop]);
   await q('insert into shopify_webhook_events values ($1,$2,$3)', [co, shop, c]);
   await q('insert into product_cost_cache values ($1,$2,$3)', [co, 'x', shop]);
   await q('insert into company_customer_profiles values ($1)', [co]);
@@ -83,12 +95,13 @@ const total = async (co, shop) => Object.values(await one('select store_deletion
 const open = (co = CO, shop = S1, at = ago(100)) => one('select store_deletion_open($1,$2,$3)', [co, shop, at]);
 const approve = (id, d) => one('select store_deletion_approve($1,$2::jsonb)', [id, d]);
 const step = (id, n = 2000) => one('select store_deletion_step($1,$2)', [id, n]);
-const runAll = async (id, n) => { for (let i = 1; i < 500; i += 1) { const r = await step(id, n); if (r.done) return { ...r, steps: i }; } throw new Error('never finishes'); };
+const aDayLater = (id) => q(`update store_deletion_requests set clean_since = clean_since - interval '25 hours' where id = $1`, [id]);
+const runAll = async (id, n) => { for (let i = 1; i < 500; i += 1) { const r = await step(id, n); if (r.done) return { ...r, steps: i }; if (r.waiting_until) await aDayLater(id); } throw new Error('never finishes'); };
 const request = async (id) => (await q('select * from store_deletion_requests where id=$1', [id]))[0];
 
 let passed = 0;
 const test = async (name, fn) => {
-  await pg.exec(`truncate ${[...BY_SHOP, ...BY_CONNECTION, 'shopify_webhook_events', 'product_cost_cache', 'company_customer_profiles', 'shopify_compliance_requests', 'store_deletion_requests', 'affiliate_commission_ledger', 'shopify_store_installs', 'shopify_connections'].join(',')} cascade`);
+  await pg.exec(`truncate ${[...BY_SHOP, ...BY_CONNECTION, 'integration_bootstrap_jobs', 'integration_feed_health', 'shopify_webhook_events', 'product_cost_cache', 'company_customer_profiles', 'shopify_compliance_requests', 'store_deletion_requests', 'affiliate_commission_ledger', 'shopify_store_installs', 'shopify_connections'].join(',')} cascade`);
   await as(ADMIN); await fn(); passed += 1; console.log(`ok ${passed} - ${name}`);
 };
 
@@ -140,6 +153,63 @@ await test('what is kept for a stated reason stays, and the reason is on the rec
   for (const t of ['shopify_orders', 'shopify_order_lines', 'shopify_payouts', 'products_master']) assert.equal(await one(`select count(*)::int from ${t}`), 3, t);
   for (const t of ['sales_by_day', 'shopify_customers', 'shopify_draft_orders', 'inventory_on_hand', 'shopify_attribution_orders']) assert.equal(await one(`select count(*)::int from ${t}`), 0, t);
   const x = await request(id); assert.equal(x.decisions.shopify_payouts, 'made-up legal reason'); assert.equal(x.counts_after.shopify_payouts, 3);
+});
+await test('rows a sync writes after the first empty pass are caught before it says done', async () => {
+  await seed(CO, S1); const id = await open(); await approve(id, all('delete'));
+  let r = await step(id); assert.equal(r.done, false); r = await step(id); assert.ok(r.waiting_until, 'nothing left, not yet done');
+  await q('insert into sales_by_day (company_entity_id, shop_domain) values ($1,$2)', [CO, S1]);
+  assert.ok((await step(id)).waiting_until, 'nothing runs while it waits'); assert.equal(await total(CO, S1), 1);
+  await aDayLater(id); r = await step(id); assert.equal(r.waiting_until, undefined); assert.equal(await total(CO, S1), 0);
+  r = await step(id); assert.ok(r.waiting_until, 'and a new day starts'); assert.ok(Date.parse(r.waiting_until) > Date.now() + 23 * 3600e3);
+  await aDayLater(id); assert.equal((await step(id)).done, true); assert.equal((await request(id)).deleted.sales_by_day, 4);
+});
+await test('figures rebuilt from the orders cannot be deleted while the orders stay', async () => {
+  const id = await open();
+  for (const t of ['silo_orders_day', 'affiliate_attributions']) await assert.rejects(approve(id, all('reason', { [t]: 'delete' })), /rebuilt from the orders/, t);
+  await approve(id, all('delete', { silo_orders_day: 'reason', affiliate_attributions: 'reason' }));
+});
+await test('a product another store of the company sells moves to that store', async () => {
+  await seed(CO, S1, 0); await q(`insert into products_master (company_entity_id, shop_domain, sku, notes) values ($1,$2,'BOTH','typed by hand'), ($1,$2,'ONLY','')`, [CO, S1]);
+  await q(`insert into shopify_product_skus (company_entity_id, shop_domain, sku) values ($1,$2,'BOTH'), ($1,$2,'ONLY'), ($1,$3,'BOTH')`, [CO, S1, S2]);
+  await q(`insert into shopify_product_skus (company_entity_id, shop_domain, sku) values ($1,'three.myshopify.com','ONLY')`, [CO2]);
+  const id = await open(); await approve(id, all('delete')); await runAll(id);
+  assert.deepEqual(await q('select sku, shop_domain, notes from products_master'), [{ sku: 'BOTH', shop_domain: S2, notes: 'typed by hand' }]);
+  assert.equal((await request(id)).deleted.products_moved_to_another_store, 1);
+});
+await test('kept orders let go of the connection in batches, not all at once', async () => {
+  await seed(CO, S1, 12); const id = await open(); await approve(id, all('reason'));
+  const linked = () => one('select count(*)::int from shopify_orders where connection_id is not null');
+  let last = await linked(), most = 0;
+  for (let i = 0; i < 200; i += 1) { const r = await step(id, 5); const now = await linked(); most = Math.max(most, last - now); last = now; if (r.waiting_until) break; }
+  assert.equal(last, 0); assert.ok(most <= 5, `${most} orders changed in one batch of 5`);
+  assert.equal(await one('select count(*)::int from shopify_orders'), 12); assert.equal(await one('select count(*)::int from shopify_connections'), 0);
+});
+await test('a store too large to count in one call is counted over several, before anything goes', async () => {
+  await seed(CO, S1); const before = await total(CO, S1); const id = await open(); await approve(id, all('delete'));
+  const slow = migration.match(/create or replace function public\.store_deletion_count_more[\s\S]*?end \$\$;/)[0];
+  await pg.exec(slow.replace("interval '5 seconds'", "interval '-1 second'"));
+  try {
+    let calls = 0; while ((await step(id)).counting) { calls += 1; assert.equal(await total(CO, S1), before); assert.ok(calls < 100); }
+    assert.ok(calls > 20);
+    // A row that lands while the last count is under way starts the day again.
+    while (!(await request(id)).counts_after) { if ((await step(id)).waiting_until) await aDayLater(id); }
+    await q('insert into products_master (company_entity_id, shop_domain) values ($1,$2)', [CO, S1]);
+    let r; do { r = await step(id); } while (r.counting);
+    assert.equal(r.done, false); assert.equal((await request(id)).clean_since, null); await runAll(id);
+  } finally { await pg.exec(slow); }
+  const x = await request(id); assert.equal(x.counts_before.shopify_orders, 3); assert.ok(Object.values(x.counts_after).every((n) => n === 0));
+  assert.equal(Object.keys(x.counts_before).length, Object.keys(x.counts_after).length);
+});
+await test('a notice that came before this existed gets its request, once', async () => {
+  const c = await seed(CO, S1); const at = ago(240);
+  await pg.exec('alter table shopify_compliance_requests disable trigger store_deletion_from_shopify; alter table shopify_connections disable trigger store_deletion_note_install; truncate shopify_store_installs');
+  await q('update shopify_connections set authorized_at = $2 where id = $1', [c, ago(2000)]);
+  await q(`insert into shopify_compliance_requests (topic, shop_domain, received_at) values ('shop/redact',$1,$2)`, [S1, at]);
+  await pg.exec(migration);
+  assert.equal(await one('select last_granted_at from shopify_store_installs').then((d) => d.toISOString().slice(0, 13)), ago(2000).slice(0, 13), 'the last grant is known too');
+  const [x] = await q('select * from store_deletion_requests'); assert.equal(x.status, 'open'); assert.equal(x.asked_at.getTime(), Date.parse(at) - 48 * 3600e3);
+  await approve(x.id, all('delete')); await runAll(x.id); await pg.exec(migration);
+  assert.equal(await one('select count(*)::int from store_deletion_requests'), 1);
 });
 await test('customers and their copies go even with every decision set to keep', async () => {
   await seed(CO, S1); const id = await open(); await approve(id, all('reason')); await runAll(id);

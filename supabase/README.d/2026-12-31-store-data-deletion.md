@@ -10,8 +10,10 @@ uninstall. For an emailed request, a platform admin opens it. In order:
 2. `store_deletion_open(company, shop, asked_at)`.
 3. `store_deletion_approve(id, decisions)`: a signed-in platform admin, never a job. Every `decide` table in
    `store_deletion_scope()` needs `"delete"` or the reason it is kept. There is no default.
-4. `store_deletion_step(id)` until it answers `done`. It refuses a store that is connected, or was connected again
-   after it asked. It counts again before it says done, and stores that count.
+4. `store_deletion_step(id)` until it answers `done`. It counts first, over several calls on a large store
+   (`counting`). When nothing is left it answers `waiting_until`, 24 hours later: a sync that was already running can
+   still write. Call it again then. If rows came back it deletes them and the day starts again. It refuses a store that
+   is connected, or was connected again after it asked, and stores the count before and after.
 
 - Customer details go through `shopify_redact_shop_step` (20261230220000). This migration refuses to apply before it.
 - `shopify_store_installs` keeps which company had which store and when it was last authorized. It outlives the
@@ -19,11 +21,18 @@ uninstall. For an emailed request, a platform admin opens it. In order:
   the existing connections and tables on apply, then by a trigger on `shopify_connections`.
 - A store that asks again after coming back gets a new request. The old one becomes `superseded`, keeps its approver,
   decisions and counts, and cannot run.
+- The step takes the lock that 20261230220000 uses, alone, so a sync waits for a batch and the two cannot deadlock.
+- `silo_orders_day` and `affiliate_attributions` are rebuilt from the orders, so they cannot be deleted while the orders
+  are kept. Rows that are kept lose their link to the connection, in batches.
+- A product another store of the same company also sells moves to that store instead of being deleted.
+- Shopify notices received before this was applied get a request when it is applied.
 - Affiliate credits behind recorded commissions cannot be deleted, because the commission ledger is append-only.
   Approval refuses that choice and says how many there are.
 - Not reached: accounting entries already made from payouts, product names inside purchase orders, SILO's own rollups
-  with no store on them (`silo_sales_day`, `silo_product_day`; the next sales sync rebuilds those), backups, and what
+  with no store on them (`silo_sales_day`, `silo_product_day`; a day with no rows left waits for the weekly rebuild), sync logs of a
+  store already removed, rows staged in `sales_by_day_rebuild`, backups, and what
   a provider keeps.
+- On the largest company one empty pass reads its sales rows for several seconds while holding the lock.
 - The verify fragment reads `INCOMPLETE` when a table holding store data is missing from the scope.
 - Rollback: drop the trigger on `shopify_compliance_requests`, the one on `shopify_connections`, then the functions and both tables. Deleted rows return only
   from a backup.

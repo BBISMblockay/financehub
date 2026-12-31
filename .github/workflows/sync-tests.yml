@@ -2246,7 +2246,7 @@ jobs:
         run: |
           set -u
           node scripts/tests/store-data-deletion-concurrency.test.mjs
-          for m in store-lock-late install-unlocked; do
+          for m in $(node scripts/tests/store-data-deletion-concurrency.test.mjs --list); do
             if STORE_DELETION_RACE="$m" node scripts/tests/store-data-deletion-concurrency.test.mjs > /tmp/deletion-race.log 2>&1; then
               echo "::error::the deletion survived $m -- the race it prevents is untested"; exit 1
             fi

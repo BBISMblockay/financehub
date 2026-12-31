@@ -43,6 +43,8 @@ create table if not exists public.store_deletion_requests (
   approved_at timestamptz,
   counts_before jsonb,
   deleted jsonb not null default '{}',
+  -- when a run first found nothing left; done needs that to hold for a day
+  clean_since timestamptz,
   counts_after jsonb,
   finished_at timestamptz,
   created_at timestamptz not null default now()
@@ -61,7 +63,7 @@ create policy store_deletion_requests_platform_read on public.store_deletion_req
 -- and it outlives the connection: removing a store keeps its history, and an
 -- approval given before the store came back must still be refused afterwards.
 create table if not exists public.shopify_store_installs (
-  company_entity_id uuid not null references public.entities(id),
+  company_entity_id uuid not null references public.entities(id) on delete cascade,
   shop_domain text not null,
   last_granted_at timestamptz not null default '-infinity',
   primary key (shop_domain, company_entity_id)
@@ -77,11 +79,6 @@ begin
   on conflict (shop_domain, company_entity_id) do update set last_granted_at = greatest(i.last_granted_at, excluded.last_granted_at);
   return null;
 end $$;
-drop trigger if exists store_deletion_note_install on public.shopify_connections;
-create trigger store_deletion_note_install after insert or update
-  on public.shopify_connections for each row
-  when (new.company_entity_id is not null and new.shop_domain is not null) execute function public.store_deletion_note_install();
-
 -- match: 'shop' compares key_column with the store's domain; 'connection'
 -- finds rows through the company's connections to that store.
 create or replace function public.store_deletion_scope()
@@ -113,6 +110,8 @@ language sql immutable set search_path = public as $$
     (32, 'shopify_location_mappings',       'connection', 'connection_id', 'delete', 'location links'),
     (33, 'shopify_client_credentials',      'connection', 'connection_id', 'delete', 'app secret'),
     (34, 'sync_jobs',                       'connection', 'connection_id', 'delete', 'sync log'),
+    (35, 'integration_bootstrap_jobs',      'connection', 'connection_id', 'delete', 'first import log'),
+    (36, 'integration_feed_health',         'connection', 'connection_id', 'delete', 'sync state'),
     (50, 'shopify_order_lines',             'shop', 'shop_domain', 'decide', 'orders'),
     (51, 'shopify_orders',                  'shop', 'shop_domain', 'decide', 'orders'),
     (52, 'shopify_payouts',                 'shop', 'shop_domain', 'decide', 'payouts behind the accounting'),
@@ -164,6 +163,21 @@ begin
   v := store_deletion_counts(p_company, p_shop);
   return query select s.table_name, s.handling, s.why, (v ->> s.table_name)::bigint
     from store_deletion_scope() s where s.handling <> 'keep' order by s.ord, s.table_name;
+end $$;
+
+-- The same counts, a few seconds at a time: the largest store takes longer
+-- than one call may. Carries on from p_have; finished when it adds nothing.
+create or replace function public.store_deletion_count_more(p_company uuid, p_shop text, p_have jsonb)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare s record; n bigint; v jsonb := coalesce(p_have, '{}'); v_from timestamptz := clock_timestamp();
+begin
+  for s in select * from store_deletion_scope() x where x.handling <> 'keep' and not coalesce(p_have, '{}') ? x.table_name order by x.ord, x.table_name loop
+    execute format('select count(*) from public.%I where %s', s.table_name, store_deletion_where(s.match, s.key_column))
+      into n using p_company, p_shop;
+    v := v || jsonb_build_object(s.table_name, n);
+    exit when clock_timestamp() - v_from > interval '5 seconds';
+  end loop;
+  return v;
 end $$;
 
 -- One open request per store. Asked twice about the same install, the earlier
@@ -226,8 +240,8 @@ end $$;
 
 -- p_decisions: {"shopify_orders": "delete", "shopify_payouts": "<why it is kept>", ...}
 create or replace function public.store_deletion_approve(p_id uuid, p_decisions jsonb)
-returns jsonb language plpgsql security definer set search_path = public as $$
-declare r store_deletion_requests; v_missing text; v_unknown text; v_counts jsonb;
+returns void language plpgsql security definer set search_path = public as $$
+declare r store_deletion_requests; v_missing text; v_unknown text;
 begin
   -- A signed-in person, never a job: approving is the decision.
   if auth.uid() is null or not is_platform_admin() then
@@ -246,11 +260,13 @@ begin
   if (p_decisions ->> 'shopify_orders' = 'delete') <> (p_decisions ->> 'shopify_order_lines' = 'delete') then
     raise exception 'store_deletion: orders and their lines are kept or deleted together' using errcode = '22023';
   end if;
+  -- Both are worked out again from the orders, so they would come back.
+  if p_decisions ->> 'shopify_orders' <> 'delete' and 'delete' in (p_decisions ->> 'silo_orders_day', p_decisions ->> 'affiliate_attributions') then
+    raise exception 'store_deletion: silo_orders_day and affiliate_attributions are rebuilt from the orders; keep them too, or delete the orders' using errcode = '22023';
+  end if;
   perform store_deletion_check_ledger(r.company_entity_id, r.shop_domain, p_decisions);
-  v_counts := store_deletion_counts(r.company_entity_id, r.shop_domain);
   update store_deletion_requests set status = 'approved', decisions = p_decisions, approved_by = auth.uid(),
-         approved_at = now(), counts_before = v_counts where id = p_id;
-  return v_counts;
+         approved_at = now() where id = p_id;
 end $$;
 
 create or replace function public.store_deletion_cancel(p_id uuid)
@@ -261,21 +277,34 @@ begin
   if not found then raise exception 'store_deletion: no open request with that id' using errcode = '22023'; end if;
 end $$;
 
+-- One batch. Call it until it answers done. It is done only when nothing is
+-- left a day after nothing was left: a sync or a nightly rebuild that had
+-- already read the store can write rows after the first empty pass.
 create or replace function public.store_deletion_step(p_id uuid, p_limit integer default 2000)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
-  r store_deletion_requests; s record; v_left integer := p_limit; n integer; v_step jsonb;
-  v_deleted jsonb; v_after jsonb; v_remaining bigint;
+  r store_deletion_requests; s record; t record; v_left integer := p_limit; n integer; v_step jsonb;
+  v_deleted jsonb; v_counts jsonb; v_tables integer; v_remaining bigint;
 begin
   if not store_deletion_allowed() then raise exception 'store_deletion: platform admins only' using errcode = '42501'; end if;
   if p_limit is null or p_limit not between 1 and 20000 then raise exception 'store_deletion: limit must be 1..20000' using errcode = '22023'; end if;
-  -- The erasure's own locks first, in its order: everything, the store, then
-  -- its connections. A shop/redact takes them that way, and a sync holds the
-  -- store's while it checks the connection. The reverse would deadlock.
-  perform pg_advisory_xact_lock(hashtext('shopify_privacy_redaction'));
   select * into r from store_deletion_requests where id = p_id for update;
   if r.id is null or r.status <> 'approved' then raise exception 'store_deletion: this request is not approved' using errcode = '22023'; end if;
-  perform pg_advisory_xact_lock(hashtextextended('shopify_redaction:' || r.shop_domain, 0));
+  select count(*) into v_tables from store_deletion_scope() x where x.handling <> 'keep';
+
+  -- Counted before anything goes, and outside the lock below.
+  if (select count(*) from jsonb_object_keys(coalesce(r.counts_before, '{}'))) < v_tables then
+    v_counts := store_deletion_count_more(r.company_entity_id, r.shop_domain, r.counts_before);
+    update store_deletion_requests set counts_before = v_counts where id = p_id;
+    if (select count(*) from jsonb_object_keys(v_counts)) < v_tables then return jsonb_build_object('done', false, 'counting', true); end if;
+  end if;
+  if r.counts_after is null and r.clean_since > now() - interval '24 hours' then
+    return jsonb_build_object('done', false, 'waiting_until', r.clean_since + interval '24 hours', 'deleted', r.deleted);
+  end if;
+
+  -- The erasure's lock first, before any row: every writer of a table that
+  -- hangs from a connection shares it, so neither can hold what the other wants.
+  perform shopify_redaction_lock();
 
   -- Held until this batch commits, so a reconnect waits and the next batch
   -- sees it. A store connected again since it asked has new data nobody asked
@@ -289,67 +318,109 @@ begin
     raise exception 'store_deletion: the store is connected, or was connected again after it asked' using errcode = '55000';
   end if;
 
-  -- Again, before anything goes: a commission can be recorded after approval.
-  perform store_deletion_check_ledger(r.company_entity_id, r.shop_domain, r.decisions);
+  if r.counts_after is null then
+    -- Again, before anything goes: a commission can be recorded after approval.
+    perform store_deletion_check_ledger(r.company_entity_id, r.shop_domain, r.decisions);
 
-  v_deleted := r.deleted;
-  -- Customers first, with every copy made from them. Its own rule skips a
-  -- company still connected; this one is not.
-  v_step := shopify_redact_shop_step(r.shop_domain, least(v_left, 5000), r.company_entity_id);
-  if (v_step ->> 'rows')::int > 0 then
-    v_deleted := v_deleted || jsonb_build_object('customer_details', coalesce((v_deleted ->> 'customer_details')::bigint, 0) + (v_step ->> 'rows')::bigint);
-  end if;
+    v_deleted := r.deleted;
+    -- Customers first, with every copy made from them. Its own rule skips a
+    -- company still connected; this one is not.
+    v_step := shopify_redact_shop_step(r.shop_domain, least(v_left, 5000), r.company_entity_id);
+    n := (v_step ->> 'rows')::int;
+    if n > 0 then
+      v_deleted := v_deleted || jsonb_build_object('customer_details', coalesce((v_deleted ->> 'customer_details')::bigint, 0) + n);
+    end if;
+    v_left := v_left - least(n, v_left);
 
-  if (v_step ->> 'done')::boolean then
-    for s in select * from store_deletion_scope() x
-              where x.handling = 'delete' or (x.handling = 'decide' and r.decisions ->> x.table_name = 'delete')
-              order by x.ord, x.table_name loop
-      exit when v_left <= 0;
-      execute format('delete from public.%1$I where ctid = any (array(select ctid from public.%1$I where %2$s limit $3))',
-                     s.table_name, store_deletion_where(s.match, s.key_column))
-        using r.company_entity_id, r.shop_domain, v_left;
-      get diagnostics n = row_count;
-      v_left := v_left - n;
-      if n > 0 then
-        v_deleted := v_deleted || jsonb_build_object(s.table_name, coalesce((v_deleted ->> s.table_name)::bigint, 0) + n);
-      end if;
-    end loop;
-  end if;
-  update store_deletion_requests set deleted = v_deleted where id = p_id;
-  if v_left <= 0 or not (v_step ->> 'done')::boolean then
-    return jsonb_build_object('done', false, 'deleted', v_deleted);
+    if (v_step ->> 'done')::boolean then
+      for s in select * from store_deletion_scope() x
+                where x.handling = 'delete' or (x.handling = 'decide' and r.decisions ->> x.table_name = 'delete')
+                order by x.ord, x.table_name loop
+        exit when v_left <= 0;
+        -- One row per SKU, under whichever store synced it last. A product
+        -- another store of this company sells moves to that store.
+        if s.table_name = 'products_master' then
+          update products_master p set shop_domain = o.shop_domain
+            from (select distinct on (k.sku) k.sku, k.shop_domain from shopify_product_skus k
+                   where k.company_entity_id = r.company_entity_id and k.shop_domain <> r.shop_domain
+                   order by k.sku, k.last_seen_at desc nulls last) o
+           where p.company_entity_id = r.company_entity_id and p.shop_domain = r.shop_domain and p.sku = o.sku;
+          get diagnostics n = row_count;
+          if n > 0 then
+            v_deleted := v_deleted || jsonb_build_object('products_moved_to_another_store', coalesce((v_deleted ->> 'products_moved_to_another_store')::bigint, 0) + n);
+          end if;
+        end if;
+        -- Rows that are kept let go of the connection in batches. Left to the
+        -- foreign key, one delete would rewrite every kept order at once.
+        if s.table_name = 'shopify_connections' then
+          for t in select c.conrelid::regclass tbl, a.attname col from pg_constraint c
+                     join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+                    where c.contype = 'f' and c.confrelid = 'public.shopify_connections'::regclass and c.confdeltype = 'n' order by 1 loop
+            exit when v_left <= 0;
+            execute format('update %1$s set %2$I = null where ctid = any (array(select ctid from %1$s where %3$s limit $3))',
+                           t.tbl, t.col, store_deletion_where('connection', t.col)) using r.company_entity_id, r.shop_domain, v_left;
+            get diagnostics n = row_count; v_left := v_left - n;
+          end loop;
+          exit when v_left <= 0;
+        end if;
+        execute format('delete from public.%1$I where ctid = any (array(select ctid from public.%1$I where %2$s limit $3))',
+                       s.table_name, store_deletion_where(s.match, s.key_column))
+          using r.company_entity_id, r.shop_domain, v_left;
+        get diagnostics n = row_count;
+        v_left := v_left - n;
+        if n > 0 then
+          v_deleted := v_deleted || jsonb_build_object(s.table_name, coalesce((v_deleted ->> s.table_name)::bigint, 0) + n);
+        end if;
+      end loop;
+    end if;
+    if v_left < p_limit or not (v_step ->> 'done')::boolean then
+      update store_deletion_requests set deleted = v_deleted, clean_since = null where id = p_id;
+      return jsonb_build_object('done', false, 'deleted', v_deleted);
+    end if;
+    -- Nothing was left to do.
+    if r.clean_since is null then
+      update store_deletion_requests set deleted = v_deleted, clean_since = now() where id = p_id;
+      return jsonb_build_object('done', false, 'waiting_until', now() + interval '24 hours', 'deleted', v_deleted);
+    end if;
   end if;
 
   -- Counted again rather than assumed: this is the evidence.
-  v_after := store_deletion_counts(r.company_entity_id, r.shop_domain);
-  select coalesce(sum((v_after ->> x.table_name)::bigint), 0) into v_remaining from store_deletion_scope() x
+  v_counts := store_deletion_count_more(r.company_entity_id, r.shop_domain, r.counts_after);
+  if (select count(*) from jsonb_object_keys(v_counts)) < v_tables then
+    update store_deletion_requests set counts_after = v_counts where id = p_id;
+    return jsonb_build_object('done', false, 'counting', true);
+  end if;
+  select coalesce(sum((v_counts ->> x.table_name)::bigint), 0) into v_remaining from store_deletion_scope() x
    where x.handling = 'delete' or (x.handling = 'decide' and r.decisions ->> x.table_name = 'delete');
-  if v_remaining > 0 then return jsonb_build_object('done', false, 'deleted', v_deleted); end if;
-  update store_deletion_requests set status = 'done', counts_after = v_after, finished_at = now() where id = p_id;
-  return jsonb_build_object('done', true, 'deleted', v_deleted, 'left', v_after);
+  if v_remaining > 0 then
+    update store_deletion_requests set counts_after = null, clean_since = null where id = p_id;
+    return jsonb_build_object('done', false, 'deleted', r.deleted);
+  end if;
+  update store_deletion_requests set status = 'done', counts_after = v_counts, finished_at = now() where id = p_id;
+  return jsonb_build_object('done', true, 'deleted', r.deleted, 'left', v_counts);
 end $$;
 
 -- Shopify's 30 days run from the uninstall, which the webhook logs. A row
 -- without it is dated 48 hours before it arrived, the latest it can have been.
 -- This only writes the request down.
+create or replace function public.store_deletion_from_notice(p_shop text, p_uninstalled_by timestamptz)
+returns void language sql security definer set search_path = public as $$
+  select store_deletion_record(i.company_entity_id, p_shop, 'shopify', p_uninstalled_by)
+    from shopify_store_installs i
+   where i.shop_domain = p_shop
+     and not exists (select 1 from shopify_connections c
+                      where c.company_entity_id = i.company_entity_id and c.shop_domain = p_shop and c.is_active is true)
+$$;
 create or replace function public.store_deletion_from_shopify()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  perform store_deletion_record(i.company_entity_id, new.shop_domain, 'shopify', least(new.uninstalled_by, new.received_at - interval '48 hours'))
-    from shopify_store_installs i
-   where i.shop_domain = new.shop_domain
-     and not exists (select 1 from shopify_connections c
-                      where c.company_entity_id = i.company_entity_id and c.shop_domain = new.shop_domain and c.is_active is true);
+  perform store_deletion_from_notice(new.shop_domain, least(new.uninstalled_by, new.received_at - interval '48 hours'));
   return null;
 end $$;
-drop trigger if exists store_deletion_from_shopify on public.shopify_compliance_requests;
-create trigger store_deletion_from_shopify after insert on public.shopify_compliance_requests
-  for each row when (new.topic = 'shop/redact' and new.shop_domain is not null)
-  execute function public.store_deletion_from_shopify();
-
 revoke all on function public.store_deletion_where(text, text), public.store_deletion_counts(uuid, text),
   public.store_deletion_record(uuid, text, text, timestamptz), public.store_deletion_note_install(),
-  public.store_deletion_check_ledger(uuid, text, jsonb), public.store_deletion_from_shopify() from public, anon, authenticated, service_role;
+  public.store_deletion_check_ledger(uuid, text, jsonb), public.store_deletion_from_shopify(),
+  public.store_deletion_from_notice(text, timestamptz), public.store_deletion_count_more(uuid, text, jsonb) from public, anon, authenticated, service_role;
 revoke all on function public.store_deletion_scope(), public.store_deletion_allowed(), public.store_deletion_preview(uuid, text),
   public.store_deletion_open(uuid, text, timestamptz, text), public.store_deletion_approve(uuid, jsonb),
   public.store_deletion_cancel(uuid), public.store_deletion_step(uuid, integer) from public, anon;
@@ -357,14 +428,11 @@ grant execute on function public.store_deletion_scope(), public.store_deletion_a
   public.store_deletion_open(uuid, text, timestamptz, text), public.store_deletion_approve(uuid, jsonb),
   public.store_deletion_cancel(uuid), public.store_deletion_step(uuid, integer) to authenticated, service_role;
 
--- The stores already here, after the trigger so none slips between: every
--- connection, and every table a removed one left rows in. Reads the large
--- tables once each.
+-- The stores already here: every table a removed connection left rows in, then
+-- every connection. The large tables are read before the triggers exist, so
+-- nothing that writes a connection waits for them.
 set local statement_timeout = '15min';
-insert into public.shopify_store_installs as i (company_entity_id, shop_domain, last_granted_at)
-select company_entity_id, shop_domain, max(greatest(created_at, reopened_at, authorized_at)) from public.shopify_connections
- where company_entity_id is not null and shop_domain is not null group by 1, 2
-on conflict (shop_domain, company_entity_id) do update set last_granted_at = greatest(i.last_granted_at, excluded.last_granted_at);
+set local lock_timeout = '2min';
 do $$ declare s record; begin
   for s in select * from public.store_deletion_scope() x where x.handling <> 'keep' and x.match = 'shop' loop
     execute format('insert into public.shopify_store_installs (company_entity_id, shop_domain)
@@ -373,4 +441,38 @@ do $$ declare s record; begin
   end loop;
 end $$;
 
+drop trigger if exists store_deletion_note_install on public.shopify_connections;
+create trigger store_deletion_note_install after insert or update
+  on public.shopify_connections for each row
+  when (new.company_entity_id is not null and new.shop_domain is not null) execute function public.store_deletion_note_install();
+drop trigger if exists store_deletion_from_shopify on public.shopify_compliance_requests;
+create trigger store_deletion_from_shopify after insert on public.shopify_compliance_requests
+  for each row when (new.topic = 'shop/redact' and new.shop_domain is not null)
+  execute function public.store_deletion_from_shopify();
+
+-- Everything that hangs from a connection shares the erasure's lock.
+do $$ declare t regclass; begin
+  for t in select distinct conrelid::regclass from pg_constraint
+            where contype = 'f' and confrelid = 'public.shopify_connections'::regclass and confdeltype in ('n', 'c') loop
+    execute format('drop trigger if exists shopify_redaction_writer on %s', t);
+    execute format('create trigger shopify_redaction_writer before insert or update on %s for each statement execute function public.shopify_redaction_writer()', t);
+  end loop;
+end $$;
+
+insert into public.shopify_store_installs as i (company_entity_id, shop_domain, last_granted_at)
+select company_entity_id, shop_domain, max(greatest(created_at, reopened_at, authorized_at)) from public.shopify_connections
+ where company_entity_id is not null and shop_domain is not null group by 1, 2
+on conflict (shop_domain, company_entity_id) do update set last_granted_at = greatest(i.last_granted_at, excluded.last_granted_at);
+
+-- Notices that arrived before this. Their 30 days are already running.
+do $$ declare q record; begin
+  for q in select shop_domain, least(uninstalled_by, received_at - interval '48 hours') at from public.shopify_compliance_requests n
+            where topic = 'shop/redact' and shop_domain is not null
+              and not exists (select 1 from public.store_deletion_requests d where d.shop_domain = n.shop_domain)
+            order by received_at loop
+    perform public.store_deletion_from_notice(q.shop_domain, q.at);
+  end loop;
+end $$;
+
 select public.attach_stamp_company_entity_id_triggers();
+select public.refresh_chat_schema_catalog();
