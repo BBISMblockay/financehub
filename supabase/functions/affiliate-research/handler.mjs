@@ -551,7 +551,9 @@ export function createResearchHandler({
   // Rows already stored are re-checked against CURRENT consent, suppression
   // and team before anything more is done with them: searching (the queue)
   // or sending their name and profiles to the model (carried ambiguous rows).
-  async function recheck(company, left, { suppressed, isTeam }) {
+  // `latest`, when given, is read after everything else and can only exclude
+  // more people.
+  async function recheck(company, left, { suppressed, isTeam }, latest = null) {
     // A queued customer is re-checked before it is resumed: consent can
     // change between the press that queued them and the one that finishes
     // them, and somebody whose data has since been erased (or been added to
@@ -565,15 +567,26 @@ export function createResearchHandler({
       if (cErr) throw new Error(`could not re-check queued customers: ${cErr.message || cErr}`);
       for (const c of cur || []) now_.set(c.customer_key, c);
     }
+    const added = latest ? await latest() : () => false;
     const eligible = (r) => {
       const c = now_.get(r.customer_key);
-      return !!c && !NEVER_SCAN_CONSENT.includes(c.email_consent_state) && !suppressed(c.email_lc) && !isTeam(c.email_lc);
+      return !!c && !NEVER_SCAN_CONSENT.includes(c.email_consent_state) && !suppressed(c.email_lc) && !added(c.email_lc) && !isTeam(c.email_lc);
     };
     return eligible;
   }
   // The same check at the moment a customer's details leave SILO: a queue can
   // wait minutes, or for a later run, and the list can change in between.
-  const allowedNow = async (company, rows) => recheck(company, rows, await scanGuards(company));
+  // The list's newest entries are read once more as the very last thing, in
+  // one request, so somebody added while the other reads ran is caught too.
+  // By age, not by address: entries are stored as they were typed, so a lookup
+  // by exact address could miss one that differs only in capitals.
+  const newestSuppressed = async (company) => {
+    const { data, error } = await service.from('affiliate_suppressions').select('kind, value_normalized')
+      .eq('company_entity_id', company).order('created_at', { ascending: false }).limit(1000);
+    if (error || !data) throw new Error(`could not read the do-not-contact list: ${error?.message || error || 'no answer'}`);
+    return suppressionFilter(data);
+  };
+  const allowedNow = async (company, rows) => recheck(company, rows, await scanGuards(company), () => newestSuppressed(company));
 
   // The customers to scan, written as pending rows. Rows an earlier run left
   // pending (or that failed) come first; then new customers from the slice.
@@ -741,7 +754,11 @@ export function createResearchHandler({
         const mine = gone.filter((b) => !b.carried).length;
         t.ambiguous -= mine; t.checked -= mine;
       };
-      if (!batch.length) { await clearGone(); return; }
+      // Cleared last, whatever happened: a failed delete is still reported,
+      // but never at the price of an answer already paid for.
+      try { if (batch.length) await askModel(batch); } finally { await clearGone(); }
+    }
+    async function askModel(batch) {
       const request = buildAiRequest({ rows: batch, model });
       let answer;
       try {
@@ -758,7 +775,7 @@ export function createResearchHandler({
           return;
         }
         answer = await res.json();
-      } catch (err) { console.warn(`customer_scan: model call threw ${String(err?.message || err).slice(0, 200)}`); return; } finally { await clearGone(); }
+      } catch (err) { console.warn(`customer_scan: model call threw ${String(err?.message || err).slice(0, 200)}`); return; }
       usages.push(answer?.usage || {});
       for (const b of batch) asked.add(b.id);
       const at = now().toISOString();
@@ -826,9 +843,10 @@ export function createResearchHandler({
           return (acks || []).filter((a) => a?.id).length;
         } });
         if (!metered) { limitHit = 'credit'; return; }
-        if (gone.length) { await clearRows(gone); requested -= gone.length; }
-        if (!part.length) continue;
-        if (!acks) return;
+        // After what was accepted is on its rows: a delete that fails must not
+        // lose a task id, or the next press would pay for that search again.
+        const clearGone = async () => { if (gone.length) { await clearRows(gone); requested -= gone.length; } };
+        if (!acks) { await clearGone(); if (part.length) return; continue; }
         const at = now().toISOString();
         await each(part.map((x, i) => ({ x, a: acks[i] })), 10, async ({ x, a }) => {
           cost += Number(a?.cost) || 0;
@@ -838,6 +856,7 @@ export function createResearchHandler({
           // username search leaves the name search's answer as it is.
           if (x.kind === 'name') { await write(x.row.id, { status: 'error', checked_at: at }); t.checked += 1; t.error += 1; }
         });
+        await clearGone();
       }
     }
 

@@ -87,6 +87,9 @@
 //   AFFILIATE_SCAN_MUTATION=dncfailopen  a do-not-contact list that cannot be read counts as an empty one
 //   AFFILIATE_SCAN_MUTATION=dncfirstpage only the first page of a long do-not-contact list is read
 //   AFFILIATE_SCAN_MUTATION=dncoffset    a do-not-contact entry removed mid-read hides another one
+//   AFFILIATE_SCAN_MUTATION=dncstale     a customer listed during the last reads before a send is still searched
+//   AFFILIATE_SCAN_MUTATION=dncclearfirst a failed delete loses the ids of searches already accepted
+//   AFFILIATE_SCAN_MUTATION=dncmodelclear a failed delete loses the model answer already paid for
 //   AFFILIATE_SCAN_MUTATION=dncbeforehold the list is checked before the credit hold, not after it
 //   AFFILIATE_SCAN_MUTATION=dncnotrechecked a customer listed after being queued is still searched
 //   AFFILIATE_SCAN_MUTATION=legcpu       a leg reads every result due, however many (killed for CPU in production)
@@ -133,6 +136,9 @@ const MUTS = {
   dncfirstpage: ['handler.mjs', "      sup.push(...data);\n    }", "      sup.push(...data); break;\n    }"],
   dncoffset: ['handler.mjs', "      if (sup.length) q = q.gt('id', sup[sup.length - 1].id);\n      const { data, error } = await q.order('id', { ascending: true }).limit(1000);", "      const { data, error } = await q.order('id', { ascending: true }).range(sup.length, sup.length + 999);"],
   dncnotrechecked: ['handler.mjs', "          const ok = await allowedNow(company, lined.map((x) => x.row));", '          const ok = () => true;'],
+  dncstale: ['handler.mjs', ", () => newestSuppressed(company));", ');'],
+  dncclearfirst: ['handler.mjs', "        if (!acks) { await clearGone(); if (part.length) return; continue; }", "        await clearGone(); gone = [];\n        if (!acks) { if (part.length) return; continue; }"],
+  dncmodelclear: ['handler.mjs', "      try { if (batch.length) await askModel(batch); } finally { await clearGone(); }", "      await clearGone(); if (batch.length) await askModel(batch);"],
   dncbeforehold: ['handler.mjs', "        let acks; let part = []; let gone = [];\n        // Metered as Affiliate Studio usage: a hold for this batch first.\n        const metered = await meteredSearches({ company, callerId, sourceRef: scanId, n: lined.length, run: async () => {\n          // Opted out since they were lined up: never searched. A customer\n          // not searched yet leaves the queue; one already answered only\n          // loses the follow-up search. Checked once the hold is granted, as\n          // the last thing awaited before the searches go out.\n          const ok = await allowedNow(company, lined.map((x) => x.row));", "        const ok = await allowedNow(company, lined.map((x) => x.row));\n        let acks; let part = []; let gone = [];\n        // Metered as Affiliate Studio usage: a hold for this batch first.\n        const metered = await meteredSearches({ company, callerId, sourceRef: scanId, n: lined.length, run: async () => {\n          // Opted out since they were lined up: never searched. A customer\n          // not searched yet leaves the queue; one already answered only\n          // loses the follow-up search. Checked once the hold is granted, as\n          // the last thing awaited before the searches go out."],
   nochain: ['handler.mjs', "      if ((status === 'stopped' || (status === 'done' && aiOwed)) && !error && selfInvoke && authHeader && leg + 1 < SCAN_MAX_LEGS) {", '      if (false) {'],
   nohandoff: ['handler.mjs', " || row.filters?.handoff !== handoff) return reply(", ") return reply("],
@@ -403,6 +409,7 @@ function fakeService(seed) {
         return { data: single ? { id: last.id } : null, error: null };
       }
       if (op === 'update') { rows.filter(match).forEach((r) => Object.assign(r, payload)); return { data: null, error: null }; }
+      if (op === 'delete' && tables.__undeletable?.(rows.filter(match))) return { data: null, error: { message: 'delete failed' } };
       if (op === 'delete') { tables[table] = rows.filter((r) => !match(r)); return { data: null, error: null }; }
       throw new Error(op);
     };
@@ -697,7 +704,7 @@ const beforeFirstPost = (s, fn) => {
     return rpc(name, args);
   };
 };
-const listed = (value, kind = 'email') => ({ id: `s-${value}`, company_entity_id: CO, kind, value_normalized: value });
+const listed = (value, kind = 'email') => ({ id: `s-${value}`, created_at: '2026-11-24T04:00:00Z', company_entity_id: CO, kind, value_normalized: value });
 
 await test('a do-not-contact list that cannot be read stops the scan: nobody is searched on a guess', async () => {
   const s = setup({ data: seed({ __unreadable: 'affiliate_suppressions' }) });
@@ -811,6 +818,65 @@ await test('a customer listed while the credit hold is being opened is not sent 
   assert.ok(hitB(), 'the model hold was opened');
   assert.equal(b.modelCalls.length, 0, 'their profiles never reach the model');
   assert.equal(row(b, 'twins'), undefined);
+});
+
+await test('a customer listed during the very last reads before a send is not searched, however the address was typed', async () => {
+  const s = setup();
+  const from = s.service.from; let armed = false; let done = false;
+  beforeFirstPost(s, () => { armed = true; });
+  s.service.from = (table) => {
+    const b = from(table);
+    if (table !== 'company_customer_profiles') return b;
+    const then = b.then;
+    // The list has been read already; this is the profile read after it.
+    b.then = (res, rej) => then((out) => {
+      if (armed && !done) { done = true; s.service.tables.affiliate_suppressions.push(listed('Emily@Buyer.invalid')); }
+      res(out);
+    }, rej);
+    return b;
+  };
+  await s.call({ filters: { minOrders: 2 } });
+  await s.settle();
+  assert.ok(done);
+  assert.ok(!s.searches.some((t) => /Emily/.test(t.keyword)));
+  assert.ok(s.searches.some((t) => /Quiet Person/.test(t.keyword)));
+});
+
+await test('a delete that fails never loses a search or a model answer already paid for', async () => {
+  const s = setup();
+  beforeFirstPost(s, (t) => { t.affiliate_suppressions.push(listed('emily@buyer.invalid')); t.__undeletable = (rows) => rows.some((r) => r.customer_key === 'emily'); });
+  await s.call({ filters: { minOrders: 2 } });
+  await s.settle();
+  assert.equal(s.service.tables.affiliate_customer_scans[0].status, 'error', 'the failed delete is reported');
+  assert.ok(s.searches.some((t) => /Quiet Person/.test(t.keyword)));
+  assert.ok(row(s, 'nobody').serp_task_id, 'the accepted search is on its row');
+  const { __undeletable, ...kept } = s.service.tables;
+  const next = setup({ data: structuredClone(kept) });
+  next.tick(60 * 60_000);
+  await next.call({ filters: { minOrders: 2 } });
+  await next.settle();
+  assert.ok(!next.searches.some((t) => /^"(Quiet Person|Sam Twin)"/.test(t.keyword)), 'collected by the next press, never paid for twice');
+  assert.ok(!next.searches.some((t) => /Emily/.test(t.keyword)));
+  assert.equal(row(next, 'emily'), undefined, 'and she leaves the queue then');
+
+  // The model: one of two unclear customers is listed as the hold opens.
+  const data = seed();
+  data.company_customer_profiles = [cust('twins', 'sam twin', { order_count: 6 }), cust('twina', 'sam twin', { order_count: 5 })];
+  const m = setup({ data });
+  const rpc = m.service.rpc;
+  m.service.rpc = async (name, args) => {
+    const out = await rpc(name, args);
+    if (name === 'ai_credit_open' && args.p_model !== H.SEARCH_RATE_MODEL) {
+      m.service.tables.affiliate_suppressions.push(listed('twina@buyer.invalid'));
+      m.service.tables.__undeletable = (rows) => rows.some((r) => r.customer_key === 'twina');
+    }
+    return out;
+  };
+  await m.call({ filters: { minOrders: 2 } });
+  await m.settle();
+  assert.equal(m.modelCalls.length, 1);
+  assert.equal(row(m, 'twins').decided_by, 'ai', 'the answer that was paid for is kept');
+  assert.equal(m.service.tables.affiliate_customer_scans[0].status, 'error');
 });
 
 await test('a press while a scan runs joins it; a dead worker\'s scan is taken over', async () => {
