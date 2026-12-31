@@ -306,6 +306,8 @@ on:
       - 'v2/shopify-install.html'
       - 'v2/shopify-install.js'
       - 'scripts/tests/shopify-auth.test.mjs'
+      - 'scripts/tests/store-data-deletion-*.mjs'
+      - 'supabase/migrations/*store_data_deletion.sql'
       - 'scripts/tests/shopify-privacy-*.mjs'
       - 'supabase/functions/shopify-billing-webhook/**'
       - 'supabase/migrations/*shopify_privacy_redaction.sql'
@@ -2242,6 +2244,19 @@ jobs:
       - name: Interleave two sessions against the workspace membership functions
         run: node scripts/tests/workspace-settings-concurrency.test.mjs
 
+      # A store's data deleted while a sync runs, or while the store comes back.
+      - name: Interleave a store deletion with a sync and a reconnect
+        run: |
+          set -u
+          node scripts/tests/store-data-deletion-concurrency.test.mjs
+          for m in $(node scripts/tests/store-data-deletion-concurrency.test.mjs --list); do
+            if STORE_DELETION_RACE="$m" node scripts/tests/store-data-deletion-concurrency.test.mjs > /tmp/deletion-race.log 2>&1; then
+              echo "::error::the deletion survived $m -- the race it prevents is untested"; exit 1
+            fi
+            grep -q 'AssertionError' /tmp/deletion-race.log && ! grep -q 'pattern missing' /tmp/deletion-race.log || { cat /tmp/deletion-race.log; echo "::error::$m failed for the wrong reason"; exit 1; }
+            echo "$m failed the race suite, as it must"
+          done
+
       # A sync that already fetched a customer, against their erasure. Either
       # may commit first; the details must be gone at the end of both.
       - name: Interleave a Shopify sync with a customer erasure
@@ -2983,6 +2998,22 @@ jobs:
             out="$(BOARDS_MUTATION=$m node scripts/tests/built-in-dashboards-rebuilt-database.test.mjs 2>&1)" && { echo "mutation $m passed"; exit 1; }
             if grep -q 'could not find its target' <<<"$out"; then echo "mutation $m is stale"; exit 1; fi
           done
+      # Deleting a store's data within 30 days: nothing runs unapproved, kept
+      # records need a reason, another store or company is never touched.
+      - name: Execute the store data deletion regressions
+        run: node scripts/tests/store-data-deletion-database.test.mjs
+      - name: Each store deletion guard, removed one at a time, must break it
+        run: |
+          set -u
+          guard() {
+            out="$(STORE_DELETION_MUTATION="$1" node scripts/tests/store-data-deletion-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then echo "::error::mutation $1 did not fail the suite -- the guard it removes is untested"; return 255; fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then echo "::error::mutation $1 no longer matches the source"; return 255; fi
+            echo "$1 failed the suite, as it must"
+          }
+          export -f guard
+          node scripts/tests/store-data-deletion-database.test.mjs --list | xargs -P 4 -I{} bash -c 'guard "$1"' _ {}
+
       - name: Every step above has passed
         if: ${{ !cancelled() }}
         shell: bash
