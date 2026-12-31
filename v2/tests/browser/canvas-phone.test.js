@@ -69,6 +69,10 @@ const MUTATIONS = { // the part that must fail, the file, what is broken in it
   narrowfields: [1, CSS, 'grid-column: 1 / -1 !important; min-width: 0;', ''],
   // A tile cuts a tracker's rows off.
   cutoff: [3, CSS, '[data-reader-kind="own"] { height: auto !important;', '[data-reader-kind="own"] { --none: 0;'],
+  // Back leaves a record open, which opens its row again.
+  recordstays: [3, JS, ".tc-row-open[aria-expanded=\"true\"]'", ".none'"],
+  // A brief loses the press that writes it.
+  nobrief: [3, CSS, '[data-build-grid] .sb-grid-head:not(:has([data-build-filter]))', '.sb-grid-head:not(:has([data-build-filter]))'],
   // Ask cannot grow for what was picked.
   askfixed: [3, CSS, 'max-width: none; min-height: 52px;', 'max-width: none; height: 52px;'],
   // A wide table does not say there is more of it, or loses its first column.
@@ -208,6 +212,8 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
       same(await p.evaluate(downThePage), '', 'with Ask and the header all the way down');
       await p.setViewportSize({ width: 844, height: 390 }); await p.waitForTimeout(150);
       same(await p.evaluate(downThePage), '', 'also turned, where the row is longer than the screen');
+      await p.setViewportSize({ width: 390, height: 844 }); await back(p); await p.waitForTimeout(150);
+      same(await p.evaluate(() => [document.querySelector('.tc-phone-title').textContent, document.querySelectorAll('tr.tc-row-work').length, [...document.querySelectorAll('tr[data-row]')].filter((n) => n.checkVisibility()).length].join()), 'Late orders,0,4', 'one press back closes the record and shows the cards');
       await p.close();
       const b = await open(SIZES[0], '&board=' + BOARD);
       await GO.board(b);
@@ -225,12 +231,13 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
       // A tracker laid out in tiles, asked about by one of its rows.
       const laid = tables({ ...META, build_arrange: 'on', build_briefs: 'on' }), blocks = laid.silo_builds[0].spec.blocks;
       Object.assign(blocks[0], { id: 'b1', at: { x: 0, y: 3, w: 12, h: 5 } });
-      blocks.unshift({ type: 'notes', id: 'b3', title: 'Notes', text: 'Chase daily', at: { x: 0, y: 0, w: 12, h: 3 } });
+      blocks.unshift({ type: 'notes', id: 'b3', title: 'Notes', text: 'Chase daily', at: { x: 0, y: 0, w: 12, h: 3 } }, { type: 'brief', id: 'b4', title: 'Today', view: { open: true }, at: { x: 0, y: 8, w: 12, h: 3 } });
       for (const size of [SIZES[0], SIZES[4]]) {
       const a = await open(size, '', { ...META, build_arrange: 'on', build_briefs: 'on' }, { silo_builds: laid.silo_builds });
       await GO.tracker(a);
       await a.waitForSelector('.grid-stack [data-build-grid]');
       same(problems(await a.evaluate(measure)), '', `laid out in tiles at ${size.join('x')}, it fits`);
+      R.ok('a brief that is due can still be written', await a.locator('[data-brief-write]').isVisible());
       R.ok('and no tile cuts its rows off', await a.evaluate(() => { const t = document.querySelector('.grid-stack-item:has([data-build-grid])').getBoundingClientRect(), rows = [...document.querySelectorAll('tr[data-row]')]; return rows[rows.length - 1].getBoundingClientRect().bottom <= t.bottom + 1; }));
       await a.locator('td.tc-askrow input').first().click();
       const picked = await a.evaluate(() => { const c = document.querySelector('.tc-cmd').getBoundingClientRect(), i = document.querySelector('.tc-cmd input').getBoundingClientRect(), bar = document.querySelector('[data-silo-tabbar]').getBoundingClientRect(); return [i.bottom <= c.bottom, c.bottom <= (bar.height > bar.width ? innerHeight : bar.top)].join(); });

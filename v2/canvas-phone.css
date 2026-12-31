@@ -124,9 +124,9 @@ html.silo-phone #silo-app .sb-arranged .v3-tiles > .grid-stack-item[data-reader-
 html.silo-phone #silo-app .sb-arranged .v3-tiles > .grid-stack-item > .grid-stack-item-content:has([data-build-grid]) { border: 0 !important; background: none !important; }
 html.silo-phone #silo-app .sb-arranged :is(.grid-stack-item-content, .dw-body):has([data-build-grid]) { height: auto; overflow: visible; background: none; border: 0; box-shadow: none; }
 html.silo-phone #silo-app .sb-build .sb-grid { background: none; border: 0; box-shadow: none; overflow: visible; }
-html.silo-phone .sb-build .sb-grid-head > h3, html.silo-phone .sb-build .sb-grid-head .bcn-pill, html.silo-phone .sb-build .sb-grid [data-col-add],
-html.silo-phone .sb-build .sb-grid > .bcn-card-foot, html.silo-phone .sb-build .sb-grid-head:not(:has([data-build-filter])) { display: none; }
-html.silo-phone .sb-build .sb-grid-head { padding: 0; background: none; border: 0; }
+html.silo-phone .sb-build [data-build-grid] .sb-grid-head > h3, html.silo-phone .sb-build [data-build-grid] .sb-grid-head .bcn-pill, html.silo-phone .sb-build [data-build-grid] [data-col-add],
+html.silo-phone .sb-build [data-build-grid] > .bcn-card-foot, html.silo-phone .sb-build [data-build-grid] .sb-grid-head:not(:has([data-build-filter])) { display: none; }
+html.silo-phone .sb-build [data-build-grid] .sb-grid-head { padding: 0; background: none; border: 0; }
 html.silo-phone #silo-app .sb-build .sb-body .sb-grid-scroll { max-height: none; overflow: visible; }
 html.silo-phone #silo-app .sb-build table.sb-table, html.silo-phone #silo-app .sb-build table.sb-table > tbody { display: block; width: 100%; min-width: 0; }
 html.silo-phone #silo-app .sb-build:not([data-phone-panel="columns"]) table.sb-table > thead { display: none; }
