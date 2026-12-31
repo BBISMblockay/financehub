@@ -230,8 +230,8 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
       await b.close();
       // A tracker laid out in tiles, asked about by one of its rows.
       const laid = tables({ ...META, build_arrange: 'on', build_briefs: 'on' }), blocks = laid.silo_builds[0].spec.blocks;
-      Object.assign(blocks[0], { id: 'b1', at: { x: 0, y: 3, w: 12, h: 5 } });
-      blocks.unshift({ type: 'notes', id: 'b3', title: 'Notes', text: 'Chase daily', at: { x: 0, y: 0, w: 12, h: 3 } }, { type: 'brief', id: 'b4', title: 'Today', view: { open: true }, at: { x: 0, y: 8, w: 12, h: 3 } });
+      Object.assign(blocks[0], { id: 'b1', at: { x: 0, y: 3, w: 12, h: 3 } });
+      blocks.unshift({ type: 'notes', id: 'b3', title: 'Notes', text: 'Chase daily', at: { x: 0, y: 0, w: 12, h: 3 } }, { type: 'brief', id: 'b4', title: 'Today', view: { open: true }, at: { x: 0, y: 6, w: 12, h: 3 } });
       for (const size of [SIZES[0], SIZES[4]]) {
       const a = await open(size, '', { ...META, build_arrange: 'on', build_briefs: 'on' }, { silo_builds: laid.silo_builds });
       await GO.tracker(a);
