@@ -4,7 +4,7 @@
 #   defaults: { run: { shell: 'bash scripts/lib/at-once.sh keep {0}' } }
 #   ... the job's steps, written as usual ...
 #   - name: Every step above has passed
-#     if: always()
+#     if: ${{ !cancelled() }}
 #     shell: bash
 #     run: bash scripts/lib/at-once.sh run 4
 #
@@ -14,7 +14,8 @@
 #
 # A step that must really happen where it stands -- an install -- names
 # `shell: bash`. ci-scope-gate.test.mjs holds the shape: the last step is
-# always there, always runs, and nothing follows it.
+# always there, runs whatever failed before it, and nothing follows it. It is not
+# `always()`: GitHub does not stop such a step when it cancels the run.
 set -uo pipefail
 
 kept=${AT_ONCE_DIR:-${RUNNER_TEMP:?}/at-once-${GITHUB_JOB:-job}}
