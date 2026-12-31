@@ -233,10 +233,11 @@ html.silo-phone #silo-app .sf-review [data-review-back],
 html.silo-phone #silo-app .sf-review .tc-review-mark { display: none; }
 html.silo-phone #silo-app .sf-home > .sf:has(.sf-review) ~ *, html.silo-phone #silo-app .tc-focus:has(.sf-review) .tc-pickup { display: none; }
 html.silo-phone #silo-app .sf-item:has(.sf-review), html.silo-phone #silo-app .sf-item .sf-in:has(> .sf-review) { margin: 0; padding: 0; background: none; border: 0; overflow: visible; }
-html.silo-phone #silo-app .sf-review > .tc-review { background: none; border: 0; box-shadow: none; overflow: visible; }
+html.silo-phone #silo-app .sf-review .tc-review { background: none; border: 0; box-shadow: none; overflow: visible; }
 html.silo-phone #silo-app .tc-review-head { padding: 8px 0; }
 html.silo-phone #silo-app .tc-review-body { padding: 0; border: 0; }
-html.silo-phone #silo-app :not(.sf-review) > .tc-review > :is(.tc-review-head, .tc-review-body) { padding-inline: 12px; }
+html.silo-phone #silo-app .tc-review:not(.sf-review *) { overflow: visible; }
+html.silo-phone #silo-app .tc-review:not(.sf-review *) > :is(.tc-review-head, .tc-review-body) { padding-inline: 12px; }
 html.silo-phone #silo-app .tc-review-row { grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 8px 0; border: 0; }
 html.silo-phone #silo-app .tc-review-row[hidden] { display: none; }
 html.silo-phone #silo-app .tc-review-row > * { grid-column: 1 / -1 !important; min-width: 0; }
