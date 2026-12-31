@@ -137,7 +137,12 @@ logs every request to `shopify_compliance_requests` and:
   `shopify_orders`, `shopify_draft_orders` (notes and tags too), `shopify_customers`,
   `company_customer_profiles`, `affiliate_customer_social`, `affiliate_prospects` and any outreach to them,
   `shopify_attribution_orders` for their orders, and this request log itself. Send the answer to the
-  merchant only after Blake approves it
+  merchant only after Blake approves it.
+  **Stay inside the requesting store:** take the shop from the signed request, find its company, and look
+  up rows by that company, that `shop_domain` and the request's customer and order ids, never by email
+  alone. `company_customer_profiles`, `affiliate_customer_social` and `affiliate_prospects` cover all of a
+  company's stores, so use them only to find records: rebuild the figures from that store's own orders, and
+  ask Blake about any match that is not certain. The same limits apply to anything cleared by hand
 - `customers/redact` -- blanks name, email and id on the customer's orders and draft orders. It does
   not touch the other tables above, and the log keeps the request's payload, which can hold the customer's
   id, email and phone. Clearing those is a manual step that needs Blake's approval
