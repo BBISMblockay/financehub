@@ -306,6 +306,9 @@ on:
       - 'v2/shopify-install.html'
       - 'v2/shopify-install.js'
       - 'scripts/tests/shopify-auth.test.mjs'
+      - 'scripts/tests/shopify-privacy-*.mjs'
+      - 'supabase/functions/shopify-billing-webhook/**'
+      - 'supabase/migrations/*shopify_privacy_redaction.sql'
       # Product cost of record and margin (product-cost-margin-database.test.mjs,
       # shopify-variant-costs.test.mjs). The cost pass rides the catalog sync,
       # and the margin RPCs are read by one page, so both the sync core and the
@@ -2239,6 +2242,20 @@ jobs:
       - name: Interleave two sessions against the workspace membership functions
         run: node scripts/tests/workspace-settings-concurrency.test.mjs
 
+      # A sync that already fetched a customer, against their erasure. Either
+      # may commit first; the details must be gone at the end of both.
+      - name: Interleave a Shopify sync with a customer erasure
+        run: |
+          set -u
+          node scripts/tests/shopify-privacy-concurrency.test.mjs
+          for m in $(node scripts/tests/shopify-privacy-concurrency.test.mjs --list); do
+            if SHOPIFY_PRIVACY_RACE="$m" node scripts/tests/shopify-privacy-concurrency.test.mjs > /tmp/privacy-race.log 2>&1; then
+              echo "::error::the erasure survived $m -- the race it prevents is untested"; exit 1
+            fi
+            grep -Eq 'still named|deadlock detected' /tmp/privacy-race.log || { cat /tmp/privacy-race.log; echo "::error::$m failed for the wrong reason"; exit 1; }
+            echo "$m failed the race suite, as it must"
+          done
+
       # One day, two rebuilds. The swap in 20261214190000 is atomic, and
       # atomic alone still let the LATER rebuild leave a row it never built:
       # its delete began before the earlier swap committed, so its snapshot
@@ -3343,6 +3360,23 @@ jobs:
 
       - name: Execute the Shopify App Pricing rail database regressions
         run: node scripts/tests/shopify-app-pricing-database.test.mjs
+
+      # Shopify's deletion requests and app/uninstalled, end to end: both
+      # shipped handlers against the real migration, made-up people only. A
+      # notice that arrives after a reinstall must leave the new connection.
+      - name: Execute the Shopify customer deletion and reinstall regressions
+        run: node scripts/tests/shopify-privacy-webhook.test.mjs
+      - name: Each deletion and reinstall guard, removed one at a time, must break it
+        run: |
+          set -u
+          check() {
+            out="$(SHOPIFY_PRIVACY_MUTATION="$1" node scripts/tests/shopify-privacy-webhook.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then echo "::error::mutation $1 did not fail the suite -- the guard it removes is untested"; return 255; fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then echo "::error::mutation $1 no longer matches the source"; return 255; fi
+            echo "$1 failed the suite, as it must"
+          }
+          export -f check
+          node scripts/tests/shopify-privacy-webhook.test.mjs --list | xargs -P 4 -I{} bash -c 'check "$1"' _ {}
 
       # AI credit: the ledger a customer's balance is charged against. Clients
       # cannot read it or call a metering RPC; nothing is charged that was not

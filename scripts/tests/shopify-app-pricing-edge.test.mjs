@@ -27,7 +27,7 @@
 //   APP_PRICING_MUTATION=write-on-failed-read   (a failed Partner read writes 'none')
 //   APP_PRICING_MUTATION=any-rail               (the rail is not checked)
 //   APP_PRICING_MUTATION=webhook-trusts-caller  (the HMAC is not checked)
-//   APP_PRICING_MUTATION=uninstall-closes-all   (an uninstall closes every connection)
+//   APP_PRICING_MUTATION=uninstall-closes-all   (removing any app closes the public one)
 //   APP_PRICING_MUTATION=trust-any-shape        (a 200 of the wrong shape is believed)
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -75,7 +75,9 @@ if (mutation === 'webhook-trusts-caller') {
   webhookSrc = webhookSrc.replace('if (!app) return json({ error: \'unauthorized\' }, 401);', '');
 }
 if (mutation === 'uninstall-closes-all') {
-  webhookSrc = webhookSrc.replace("          .eq('oauth_app', 'public')", '');
+  const from = "if (app !== 'public') {";
+  assert.ok(webhookSrc.includes(from), 'pattern missing');
+  webhookSrc = webhookSrc.replace(from, 'if (false) {');
 }
 const webhook = await import(
   'data:text/javascript;base64,' + Buffer.from(webhookSrc).toString('base64'));
@@ -136,6 +138,7 @@ function makeDb({ rail = 'shopify', connections, mirror = [], upsert = null } = 
       if (name === 'shopify_app_subscription_upsert') {
         return upsert ?? { data: { applied: true, company_entity_id: CO }, error: null };
       }
+      if (name === 'shopify_app_uninstalled') return { data: { applied: true, closed: 1 }, error: null };
       throw new Error(`unexpected rpc ${name}`);
     },
   };
@@ -352,16 +355,18 @@ await test('webhook: a status change is mirrored in Shopify\'s own words', async
   assert.equal(up.args.p_shop_gid, 'gid://shopify/Shop/99');
 });
 
-await test('webhook: an uninstall cancels the charge and closes only the public app', async () => {
+// What the database then does with it, on time and late, is run for real in
+// shopify-privacy-webhook.test.mjs.
+await test('webhook: an uninstall hands the shop and the time to the database, in one call', async () => {
   const db = makeDb();
   const res = await hook(db, { topic: 'app/uninstalled', payload: { domain: SHOP } });
   assert.equal(res.status, 200);
-  assert.equal(db.rpcs.find((c) => c.name === 'shopify_app_subscription_upsert').args.p_status,
-    'CANCELLED');
-  const conn = db.tables.shopify_connections.calls;
-  assert.ok(conn.some(([op, patch]) => op === 'update' && patch.is_active === false));
-  assert.ok(conn.some(([op, col, val]) => op === 'eq' && col === 'oauth_app' && val === 'public'),
-    "an uninstall of SILO's app must not close a store's own custom app");
+  assert.deepEqual(db.rpcs.map((c) => c.name), ['shopify_app_uninstalled']);
+  assert.equal(db.rpcs[0].args.p_shop, SHOP);
+  assert.ok(Number.isFinite(Date.parse(db.rpcs[0].args.p_uninstalled_at)));
+  const other = makeDb();
+  await hook(other, { topic: 'app/uninstalled', secret: 'legacy-secret' });
+  assert.equal(other.rpcs.length, 0, "removing another app touches neither this app's plan nor its connection");
 });
 
 await test('webhook: a topic it is not for is a 200 that says so', async () => {
