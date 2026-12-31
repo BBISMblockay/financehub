@@ -126,4 +126,3 @@ jobs:
       # own resolution, which is what `playwright install` just set up.
       - name: Run browser suites
         run: node v3/tests/run.js --browser
-# Live test of the cleanup; reverted in the next commit.

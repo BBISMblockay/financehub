@@ -740,4 +740,3 @@ jobs:
       # The ticket queue on real PostgreSQL. The function is granted to every
       # signed-in member, so what it accepts is an assertion: each mutation
       # lets a caller say something for themselves and must turn the suite red.
-# Live test of the cleanup; reverted in the next commit.
