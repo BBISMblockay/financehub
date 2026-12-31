@@ -39,7 +39,8 @@
   (&ldquo;customer companies&rdquo;). Accounts are created by invitation from SILO or a
   customer company&rsquo;s administrator. A person with a SILO account can also set up a workspace
   for a store where they installed SILO&rsquo;s Shopify app. There is no consumer use.
-  SILO does not display advertising, set advertising cookies, or track users across other websites.</p>
+  SILO does not display advertising, set advertising cookies, or track users across other websites.
+  Its public pages use Google Analytics, described under <a href="#analytics">Public website analytics</a>.</p>
 
   <p>SILO also holds information about people who do not use it, such as the shoppers of a
   connected store and creators a company may want to work with. The sections below say what.</p>
@@ -55,6 +56,18 @@
   automated marketing mailing list.</p>
   <p>We retain these details while handling your early-access interest. You can ask to review,
   correct or delete them by emailing <a href="mailto:support@get-silo.com">support@get-silo.com</a>.</p>
+
+  <h2 id="analytics">Public website analytics</h2>
+  <p>SILO&rsquo;s public pages (the home, early-access and legal pages) load Google Tag Manager and
+  Google Analytics to measure visits. Google Analytics sets the first-party cookies
+  <code>_ga</code> and <code>_ga_&lt;id&gt;</code>, which last up to 400 days, and sends Google a random
+  visitor id, the page address and title, browser, device, screen size and language, and actions
+  such as scrolling, link clicks, downloads and starting a form. Google receives the visitor&rsquo;s
+  IP address as part of each request. The current Google setting also allows it to detect contact
+  details entered in a form on those pages. You can block these cookies in your browser and the
+  pages still work.</p>
+  <p>The sign-in page and the SILO application do not load Google Tag Manager or Google
+  Analytics.</p>
 
   <h2>What we collect</h2>
   <table>
@@ -143,11 +156,18 @@
     <li>OAuth access and refresh tokens are stored encrypted at rest, are never exposed to
         the browser, and are readable only by our server-side functions and by
         administrators of the connected company.</li>
-    <li><strong>We do not sell, rent, or share QuickBooks data with any third party</strong>,
-        and we do not use it for advertising, profiling, or any purpose other than the
-        accounting and reporting described here.</li>
-    <li>Disconnecting the integration in SILO deletes the stored tokens and the mirrored
-        QuickBooks reference data.</li>
+    <li><strong>We do not sell or rent QuickBooks data</strong>, and we do not use it for
+        advertising, profiling, or any purpose other than the accounting and reporting described
+        here.</li>
+    <li>We share it only with the service providers listed under <a href="#sharing">Sharing</a>
+        and with applications a user connects. Our AI provider (Anthropic) receives QuickBooks
+        data in two ways: when SILO suggests how to code card and bank transactions, it sends the
+        chart of accounts, locations and how similar transactions were coded before; and when a
+        user asks SILO&rsquo;s assistant about accounting, it sends the results that user is allowed
+        to see. An AI application a user connects to SILO can read the same results.</li>
+    <li>Disconnecting the integration in SILO deletes the stored tokens and the copied chart of
+        accounts and locations. Saved QuickBooks reports, imported ledger history and accounting
+        entries made in SILO stay after the integration is disconnected.</li>
   </ul>
 
   <h2 id="meta">Meta (Facebook and Instagram) data</h2>
@@ -281,7 +301,7 @@
   <p>To report a suspected security incident or vulnerability, email
   <a href="mailto:support@get-silo.com">support@get-silo.com</a>.</p>
 
-  <h2>Sharing</h2>
+  <h2 id="sharing">Sharing</h2>
   <p>We do not sell personal information. We share data only with the service providers
   required to operate SILO, and only to the extent needed to provide their service:</p>
   <ul>
@@ -299,7 +319,9 @@
     <li>our search provider (DataForSEO), which runs web searches for SILO. For affiliate marketing
         these can contain a store customer&rsquo;s name, city and state, or the part of their email
         address before the @. Other searches, for creators and for search ranking reports, use
-        keywords;</li>
+        keywords. DataForSEO states that it keeps this task data for 365 days and then deletes
+        it;</li>
+    <li>Google, which provides Google Analytics on our <a href="#analytics">public pages</a>;</li>
     <li>YouTube&rsquo;s public API, for searches for creators and their public channel details;</li>
     <li>payment providers: Stripe, for billing, and PayPal, where a company pays its affiliates
         through SILO;</li>
