@@ -54,7 +54,7 @@ const MUTATIONS = {
   'live-company-erased': [MIG, 'from entities where id <> all (v_kept) and', 'from entities where'],
   'own-app-not-live': [MIG, " or auth_method = 'client_credentials')", ')'],
   'one-company-ignored': [MIG, ' and id = coalesce(p_company, id);', ';'],
-  'one-batch': [MIG, 'v_done := n_orders < p_limit and n_drafts < p_limit and n_customers < p_limit;', 'v_done := true;'],
+  'one-batch': [MIG, 'v_done := n_orders < p_limit and n_drafts < p_limit and n_customers < p_limit and n_returns < p_limit;', 'v_done := true;'],
   'orphans-kept': [MIG, '  if v_done then\n', '  if false then\n'],
   'grants-open': [MIG, 'revoke all on function public.shopify_redact_shop_step(text, integer, uuid) from public, anon, authenticated;', ''],
   'reinstall-closed': [MIG, "<= p_uninstalled_by)\n    returning", '<= now())\n    returning'],
@@ -82,6 +82,25 @@ const MUTATIONS = {
   'uninstall-time-ignored': [BILLING, "Date.parse(headers.get('X-Shopify-Triggered-At') ?? '')", 'NaN'],
   'other-app-uninstall': [BILLING, "if (app !== 'public') {", 'if (false) {'],
   'uninstall-error-ok': [BILLING, "detail: error.message }, 503);\n      return json({ ok: true, topic, handled: data?.applied === true,\n        reason: data?.reason ?? null, connections_closed", "detail: error.message }, 200);\n      return json({ ok: true, topic, handled: data?.applied === true,\n        reason: data?.reason ?? null, connections_closed"],
+  'returns-kept': [MIG, 'r.shopify_order_id = any (p_orders)', 'false'],
+  'returns-listed-only': [MIG, "v_orders || array(select order_id from shopify_orders where id = any (v_order_rows))", 'v_orders'],
+  'returns-no-address': [MIG, "p_shop, '{}', v_emails, v_id, v_at);", "p_shop, '{}', '{}', v_id, v_at);"],
+  'returns-new-one-too': [MIG, " and coalesce(r.redo_created_at, '-infinity') <= p_at\n", '\n'],
+  'returns-other-shop': [MIG, 'c.shop_domain <> p_shop or (p_id', '(p_id'],
+  'returns-other-customer': [MIG, ' or (p_id is not null and o.customer_id <> p_id)', ''],
+  'returns-refilled': [MIG, "if exists (select 1 from shopify_redaction_fences f where f.kind in ('order', 'return') and", "if false and exists (select 1 from shopify_redaction_fences f where f.kind in ('order', 'return') and"],
+  'returns-unfenced': [MIG, "perform shopify_redaction_fence(p_shop, 'return', p_orders || v_gone);", ''],
+  'returns-address-refilled': [MIG, "c.shop_domain and f.kind = 'email'", "c.shop_domain and f.kind = 'none'"],
+  'returns-address-forever': [MIG, " and coalesce(new.redo_created_at, '-infinity') <= f.fenced_at", ''],
+  'returns-address-other': [MIG, '(k.shop_domain <> c.shop_domain or o.customer_id is not null)', 'false'],
+  'returns-shop-kept': [MIG, 'and exists (select 1 from shopify_orders o where o.shop_domain = p_shop and o.order_id = r.shopify_order_id', 'and false and exists (select 1 from shopify_orders o where o.shop_domain = p_shop and o.order_id = r.shopify_order_id'],
+  'returns-every-shop': [MIG, 'where o.shop_domain = p_shop and o.order_id = r.shopify_order_id', 'where o.order_id = r.shopify_order_id'],
+  'returns-one-batch': [MIG, ' and n_returns < p_limit;', ';'],
+  'returns-orderless-kept': [MIG, 'select id from redo_returns where company_entity_id = v_company limit', 'select id from redo_returns where false limit'],
+  'returns-shop-refilled': [MIG, "if exists (select 1 from shopify_redaction_fences f where f.kind = 'shop' and", "if false and exists (select 1 from shopify_redaction_fences f where f.kind = 'shop' and"],
+  'returns-live-store-refused': [MIG, "and o.order_id = new.shopify_order_id and o.company_entity_id = c.company_entity_id\n                      where", "and o.order_id = new.shopify_order_id and o.company_entity_id = c.company_entity_id\n                      where false and"],
+  'returns-reinstall-refused': [MIG, "and not exists (select 1 from shopify_connections c where c.company_entity_id = new.company_entity_id and c.shop_domain = f.shop_domain", "and not exists (select 1 from shopify_connections c where false and c.shop_domain = f.shop_domain"],
+  'fence-twice': [MIG, 'from (select distinct u v from', 'from (select u v from'],
   'unsigned-ok': [HANDLER, "if (!app) return new Response('Unauthorized', { status: 401 });", ''],
 };
 const MUT = process.env.SHOPIFY_PRIVACY_MUTATION || '';
@@ -130,7 +149,7 @@ const HOUR = 3600e3, T0 = Date.now();
 const at = (h) => new Date(T0 + h * HOUR).toISOString();
 
 const wipe = () => pg.exec(`truncate shopify_redaction_fences, shopify_app_subscriptions, shopify_connections, shopify_client_credentials, shopify_orders, shopify_draft_orders, shopify_customers, company_customer_profiles,
-  affiliate_customer_social, affiliates, affiliate_prospects, affiliate_access_tokens, affiliate_outreach_drafts, affiliate_prospect_observations, affiliate_suppressions, shopify_compliance_requests cascade`);
+  redo_returns, redo_return_items, affiliate_customer_social, affiliates, affiliate_prospects, affiliate_access_tokens, affiliate_outreach_drafts, affiliate_prospect_observations, affiliate_suppressions, shopify_compliance_requests cascade`);
 const connect = async (co, shop, o = {}) => {
   const c = { app: 'public', auth: 'oauth', token: 't', active: true, created: at(-500), ...o };
   const id = await one(`insert into shopify_connections (company_entity_id, shop_domain, access_token, refresh_token, auth_method, oauth_app, is_active, created_at)
@@ -142,6 +161,13 @@ const order = (co, shop, n, id, email, name, price = 10) => q(`insert into shopi
   values ($1,$2,$3,$4,$5,$6,$7)`, [co, shop, String(n), id, email, name, price]);
 const customer = (co, shop, id, email, name, city = 'Town') => q(`insert into shopify_customers (company_entity_id, shop_domain, customer_id, email, phone, customer_name, city)
   values ($1,$2,$3,$4,'555',$5,$6)`, [co, shop, id, email, name, city]);
+const ret = async (co, id, orderId, email, at = '2026-01-01') => {
+  const [x] = await q(`insert into redo_returns (company_entity_id, redo_return_id, shopify_order_id, customer_email, customer_name, raw, redo_created_at) values ($1,$2,$3,$4,'Somebody','{"a":1}',$5)
+    on conflict (company_entity_id, redo_return_id) do update set customer_email = excluded.customer_email returning id`, [co, id, orderId && String(orderId), email, at]);
+  if (x) await q('insert into redo_return_items (company_entity_id, return_id, customer_comment) values ($1,$2,$3)', [co, x.id, 'a comment']);
+  return Boolean(x);
+};
+const returns = async () => (await q('select redo_return_id r from redo_returns order by 1')).map((x) => x.r).join(',');
 const copies = async (co, key, name, { orders = 1, consent = null } = {}) => {
   await q(`insert into company_customer_profiles (company_entity_id, customer_key, customer_id, email_lc, name_lc, order_count, lifetime_spend, email_consent_state) values ($1,$2,'old',$2,lower($3),$4,99,$5)`, [co, key, name, orders, consent]);
   await q(`insert into affiliate_customer_social (company_entity_id, customer_key, email_lc, display_name, city, query) values ($1,$2,$2,$3,'Oldtown','"${name}" Oldtown')`, [co, key, name]);
@@ -301,6 +327,50 @@ await test('a sync that fetched the person before the erasure cannot write them 
   await annGone(); assert.equal(await one('select note from shopify_draft_orders'), null);
   assert.equal(await one('select sum(total_price)::int from shopify_orders'), 40, 'the sales are still written');
   assert.doesNotMatch(JSON.stringify(await q('select * from shopify_redaction_fences')), /ann|example/i, 'the fence does not keep the person');
+});
+await test('a person\'s returns go with them, and Redo cannot send them back', async () => {
+  await fullPerson(); await connect(CO, S2); await order(CO, S2, 501, null, 'ann@example.com', 'Ann Lee'); await order(CO, S1, 104, '9', 'old@example.com', 'Old Owner');
+  const all = () => Promise.all([ret(CO, 'r1', 101, 'other@example.com'), ret(CO, 'r2', 102, 'Ann@Example.com '), ret(CO, 'r3', 990, 'ANN@example.com'), ret(CO, 'r7', 991, null), ret(CO, 'ra', 102, 'other@example.com')]);
+  await all(); await ret(CO, 'r4', 103, 'bob@example.com'); await ret(CO, 'r5', 501, 'ann@example.com'); await ret(CO, 'r6', 104, 'ann@example.com');
+  await ret(CO, 'r8', 992, 'ann@example.com', at(1)); await ret(CO2, 'r9', 993, 'ann@example.com');
+  const r = await send('customers/redact', { shop_domain: S1, customer: { id: 7, email: 'ann@example.com' }, orders_to_redact: [101, 991] });
+  const left = 'r4,r5,r6,r8,r9';
+  assert.equal(last(r).status, 'redacted'); assert.equal(await returns(), left, 'not bob, the other store, the other customer, a later one or another company');
+  assert.equal(await one('select count(*)::int from redo_return_items'), 5, 'comments go with their return');
+  assert.deepEqual(await all(), [false, false, false, false, false]); assert.equal(await returns(), left);
+  assert.ok(await ret(CO, 'r4', 103, 'bob@example.com'), 'others are still updated');
+  assert.equal(await ret(CO, 'rb', 994, 'ANN@example.com'), false, 'nor one it had not seen');
+  assert.ok(await ret(CO, 'rc', 994, 'ann@example.com', at(1)), 'a later one is new');
+  assert.ok(await ret(CO, 'r5', 501, 'ann@example.com')); assert.ok(await ret(CO, 'r6', 104, 'ann@example.com'));
+});
+await test('a store\'s returns go with it, and a store still connected keeps its own', async () => {
+  await connect(CO, S1); await connect(CO, S2); await connect(CO2, S1); await connect(CO3, S2);
+  for (let i = 1; i <= 5; i += 1) { await order(CO, S1, i, String(i), `p${i}@example.com`, 'P'); await ret(CO, `a${i}`, i, null); }
+  await q('update shopify_orders set customer_id = null, customer_email = null, customer_name = null where order_id in ($1,$2)', ['1', '2']);
+  await order(CO, S2, 50, '50', 'q@example.com', 'Q'); await ret(CO, 'b', 50, 'q@example.com'); await ret(CO2, 'c', 60, 'z@example.com'); await ret(CO3, 'd', 70, null);
+  await q('update shopify_connections set is_active = false, access_token = null where shop_domain = $1', [S1]);
+  let x; let calls = 0; do { x = await one('select shopify_redact_shop_step($1, 2)', [S1]); calls += 1; assert.ok(calls < 20); } while (!x.done);
+  assert.equal(await returns(), 'b,d', 'a company left with no customer keeps no return either');
+  await q('delete from shopify_orders where shop_domain = $1', [S1]);
+  assert.deepEqual([await ret(CO, 'a1', 1, null), await ret(CO, 'a9', null, null), await ret(CO2, 'c', 60, null)], [false, false, false]);
+  assert.ok(await ret(CO, 'b2', 50, null), 'the connected store still works'); assert.ok(await ret(CO3, 'd2', 71, null), 'and so does another company');
+  await q('update shopify_connections set is_active = true, access_token = $2 where company_entity_id = $1 and shop_domain = $3', [CO, 'new', S1]);
+  assert.ok(await ret(CO, 'a10', 1000, null), 'a store that came back works again');
+});
+await test('a returned count below the batch size is what ends the returns', async () => {
+  await connect(CO, S1); await connect(CO, S2); await order(CO, S2, 50, '50', 'q@example.com', 'Q');
+  for (let i = 1; i <= 3; i += 1) { await q(`insert into shopify_orders (company_entity_id, shop_domain, order_id) values ($1,$2,$3)`, [CO, S1, String(i)]); await ret(CO, `a${i}`, i, null); }
+  await q('update shopify_connections set is_active = false, access_token = null where shop_domain = $1', [S1]);
+  assert.equal((await one('select shopify_redact_shop_step($1, 3)', [S1])).done, false);
+  assert.equal((await one('select shopify_redact_shop_step($1, 3)', [S1])).done, true); assert.equal(await returns(), '');
+});
+await test('the Redo webhook answers yes to a return the database refuses', async () => {
+  const src = await read('supabase/functions/redo-webhook/index.ts');
+  assert.match(src, /\.maybeSingle\(\);\s*if \(upsertErr\) throw upsertErr;[^;]*if \(!savedReturn\) return reply\(\{ ok: true/);
+});
+await test('an order named more than once is erased once', async () => {
+  await fullPerson(); await q(`select shopify_redact_customer($1, '7', null, $2)`, [S1, Array(500).fill('101')]);
+  assert.equal(await one(`select count(*)::int from shopify_redaction_fences where kind = 'order'`), 1);
 });
 await test('a person who comes back after an erasure is a new customer', async () => {
   await fullPerson(); await send('customers/redact', { shop_domain: S1, customer: { id: 7, email: 'ann@example.com' } });

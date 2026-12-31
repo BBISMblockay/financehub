@@ -20,8 +20,10 @@ Adds `shopify_connections.authorized_at` (when the store last granted access; a 
   new social match or customer prospect with no customer behind it, for two days after any erasure.
 - An update that brings no details is never judged, so removing a store later keeps its order history.
 - A repeated request reaches only what existed when Shopify first raised it.
-- Not covered: returns imported from Redo (`redo_returns`, `redo_return_items`) hold a name, email and comments.
-  Whether a Shopify request covers them is undecided. The data request note tells the person answering to look there.
+- Returns imported from Redo are deleted whole, with their items: those of an erased order, and those carrying the
+  erased address. `shopify_redaction_guard` on `redo_returns` refuses them if Redo sends them again. Once a store is
+  erased and not reconnected, its company also takes no return it cannot tie to an order of a store it still has.
+  Where that company still has another store, an older return whose order SILO never held stays.
 - Kept: order, line, payout, product and sales figures; signed-up affiliates; the do-not-contact list.
 - The index builds inside the migration and blocks writes to `shopify_orders` while it runs. Merge it away from
   the nightly sync.

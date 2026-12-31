@@ -54,7 +54,9 @@ const write = `insert into shopify_orders (company_entity_id, shop_domain, order
   values ('${CO}','${S}','1','7','ann@example.com','Ann Lee', now() - interval '1 day')
   on conflict (shop_domain, order_id, company_entity_id) do update set customer_id = excluded.customer_id, customer_email = excluded.customer_email, customer_name = excluded.customer_name;
   insert into shopify_customers (company_entity_id, shop_domain, customer_id, email, customer_name, shopify_created_at) values ('${CO}','${S}','7','ann@example.com','Ann Lee', now() - interval '1 day')
-  on conflict (company_entity_id, shop_domain, customer_id) do update set email = excluded.email;`;
+  on conflict (company_entity_id, shop_domain, customer_id) do update set email = excluded.email;
+  insert into redo_returns (company_entity_id, redo_return_id, shopify_order_id, customer_email, redo_created_at) values ('${CO}','r','1','ann@example.com', now() - interval '1 day')
+  on conflict (company_entity_id, redo_return_id) do update set customer_email = excluded.customer_email;`;
 const ERASE = { customer: `select shopify_redact_customer('${S}', '7', 'ann@example.com');`, store: `select shopify_redact_shop_step('${S}', 500);` };
 // The first one holds its transaction open while the second arrives.
 const held = (sql) => `begin; ${sql} select pg_sleep(1.2); commit;`;
@@ -70,18 +72,18 @@ try {
   for (const [what, erase] of Object.entries(ERASE)) {
     for (const [name, first, second] of [['the sync commits first', write, erase], ['the erasure commits first', erase, write]]) {
       for (const had of [false, true]) {
-        psql(conn, `truncate shopify_orders, shopify_customers, shopify_redaction_fences, shopify_connections cascade;
+        psql(conn, `truncate redo_returns, redo_return_items, shopify_orders, shopify_customers, shopify_redaction_fences, shopify_connections cascade;
           insert into shopify_connections (company_entity_id, shop_domain, is_active) values ('${CO}','${S}', false); ${had ? write : ''}`);
         const a = start(held(first)); await pause(500); await Promise.all([a, start(second)]);
-        const left = psql(conn, `select (select count(*) from shopify_orders), (select count(*) from shopify_orders where customer_id is not null or customer_email is not null or customer_name is not null), (select count(*) from shopify_customers)`);
-        assert.equal(left, '1|0|0', `${what}, ${name}, ${had ? 'known' : 'new'} person: orders | still named | customers`);
+        const left = psql(conn, `select (select count(*) from shopify_orders), (select count(*) from shopify_orders where customer_id is not null or customer_email is not null or customer_name is not null), (select count(*) from shopify_customers), (select count(*) from redo_returns)`);
+        assert.equal(left, '1|0|0|0', `${what}, ${name}, ${had ? 'known' : 'new'} person: orders | still named | customers | returns`);
         console.log(`ok - ${what}: ${name}, ${had ? 'known' : 'new'} person`);
       }
     }
   }
   // Copies made from the orders: the nightly refresh, and a customer scan.
   const count = (t) => psql(conn, `select count(*) from ${t}`);
-  const seed = `truncate shopify_orders, shopify_customers, shopify_redaction_fences, shopify_connections, company_customer_profiles, affiliate_customer_social cascade;
+  const seed = `truncate redo_returns, redo_return_items, shopify_orders, shopify_customers, shopify_redaction_fences, shopify_connections, company_customer_profiles, affiliate_customer_social cascade;
     insert into shopify_connections (company_entity_id, shop_domain, is_active) values ('${CO}','${S}', false); ${write}`;
   const refresh = `select refresh_company_customer_profiles('${CO}', now() - interval '30 days');`;
   const scan = `insert into affiliate_customer_social (company_entity_id, customer_key, display_name) values ('${CO}','ann@example.com','Ann Lee');`;

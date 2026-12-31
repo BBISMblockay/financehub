@@ -42,6 +42,10 @@ create table affiliate_access_tokens(id uuid primary key default gen_random_uuid
 create table affiliate_outreach_drafts(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, prospect_id uuid not null references affiliate_prospects(id) on delete cascade,
   recipient_email text, body text, foreign key (prospect_id, company_entity_id) references affiliate_prospects(id, company_entity_id));
 create table affiliate_prospect_observations(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, prospect_id uuid not null references affiliate_prospects(id) on delete cascade, payload jsonb);
+create table redo_returns(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null references entities(id) on delete cascade, redo_return_id text not null, shopify_order_id text,
+  customer_email text, customer_name text, raw jsonb not null default '{}', redo_created_at timestamptz default now(), unique (company_entity_id, redo_return_id));
+create index on redo_returns(company_entity_id, shopify_order_id);
+create table redo_return_items(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, return_id uuid not null references redo_returns(id) on delete cascade, customer_comment text);
 create table affiliate_suppressions(id uuid primary key default gen_random_uuid(), company_entity_id uuid, value_normalized text);
 create table shopify_compliance_requests(id uuid primary key default gen_random_uuid(), received_at timestamptz not null default clock_timestamp(), topic text not null, shop_domain text,
   company_entity_id uuid references entities(id), action text not null, status text not null, rows_redacted int, payload jsonb not null, note text, handled_at timestamptz);
