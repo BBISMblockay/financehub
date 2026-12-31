@@ -13,7 +13,11 @@ uninstall. For an emailed request, a platform admin opens it. In order:
 4. `store_deletion_step(id)` until it answers `done`. It refuses a store that is connected, or was connected again
    after it asked. It counts again before it says done, and stores that count.
 
-- Customer details go through `shopify_redact_shop_step` (20261230220000). Without it a step refuses to run.
+- Customer details go through `shopify_redact_shop_step` (20261230220000). This migration refuses to apply before it.
+- A store that asks again after coming back gets a new request. The old one becomes `superseded`, keeps its approver,
+  decisions and counts, and cannot run.
+- Affiliate credits behind recorded commissions cannot be deleted, because the commission ledger is append-only.
+  Approval refuses that choice and says how many there are.
 - Not reached: accounting entries already made from payouts, product names inside purchase orders, SILO's own rollups
   with no store on them (`silo_sales_day`, `silo_product_day`; the next sales sync rebuilds those), backups, and what
   a provider keeps.

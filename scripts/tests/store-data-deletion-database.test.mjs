@@ -13,7 +13,7 @@ const read = (p) => readFile(new URL(`../../${p}`, import.meta.url), 'utf8');
 const MUTATIONS = {
   'unapproved-runs': ["if r.id is null or r.status <> 'approved' then", 'if r.id is null then'],
   'connected-runs': ['and (c.is_active is true or ', 'and (false or '],
-  'came-back-runs': [' or greatest(c.created_at, c.reopened_at) > r.asked_at)) then\n    raise', ')) then\n    raise'],
+  'came-back-runs': [' or greatest(c.created_at, c.reopened_at, c.authorized_at) > r.asked_at)) then\n    raise', ')) then\n    raise'],
   'undecided-passes': ['if v_missing is not null then', 'if false then'],
   'unknown-passes': ['if v_unknown is not null then', 'if false then'],
   'half-an-order': ["if (p_decisions ->> 'shopify_orders' = 'delete') <> (p_decisions ->> 'shopify_order_lines' = 'delete') then", 'if false then'],
@@ -26,9 +26,16 @@ const MUTATIONS = {
   'unverified-done': ['if v_remaining > 0 then', 'if false then'],
   'no-customer-step': ["v_step := shopify_redact_shop_step(r.shop_domain, least(v_left, 5000), r.company_entity_id);", `v_step := '{"rows":0,"done":true}';`],
   'customers-everywhere': ['5000), r.company_entity_id)', '5000), (select max(id::text)::uuid from entities where id <> r.company_entity_id))'],
-  'late-due-date': ["values (p_company, p_shop, p_via, p_asked_at, p_asked_at + interval '30 days')", "values (p_company, p_shop, p_via, p_asked_at, now() + interval '30 days')"],
+  'late-due-date': ["values (p_company, p_shop, p_via, p_asked_at, p_asked_at + interval '30 days') returning id into v_id;\n    return v_id;\n  end if;\n  if p_asked_at >", "values (p_company, p_shop, p_via, p_asked_at, now() + interval '30 days') returning id into v_id;\n    return v_id;\n  end if;\n  if p_asked_at >"],
   'webhook-date': ["new.received_at - interval '48 hours'", 'new.received_at'],
-  'stale-approval': ["status = 'open', decisions = null, approved_by = null, approved_at = null, counts_before = null where id = r.id", 'counts_before = null where id = r.id'],
+  'delivery-date': ["least(new.uninstalled_by, new.received_at - interval '48 hours')", "new.received_at - interval '48 hours'"],
+  'new-grant-runs': ['c.reopened_at, c.authorized_at) > r.asked_at)) then\n    raise', 'c.reopened_at) > r.asked_at)) then\n    raise'],
+  'new-grant-same-request': ['c.reopened_at, c.authorized_at) > r.asked_at) then\n', 'c.reopened_at) > r.asked_at) then\n'],
+  'ledger-unchecked': ['perform store_deletion_check_ledger(r.company_entity_id, r.shop_domain, p_decisions);', ''],
+  'ledger-unchecked-later': ['perform store_deletion_check_ledger(r.company_entity_id, r.shop_domain, r.decisions);', ''],
+  'owners-by-order-only': ["x.handling <> 'keep' and x.match = 'shop' loop", "x.table_name in ('shopify_connections', 'shopify_orders') loop"],
+  'evidence-rewritten': ["set status = 'superseded', finished_at = now() where", "set status = 'superseded', finished_at = now(), decisions = null, approved_by = null where"],
+  'applies-first': ["raise exception '20261231220000 needs", "raise notice '20261231220000 needs"],
   'live-store-opened': ["and c.is_active is true);", 'and false);'],
   'table-left-out': ["    (17, 'shopify_sessions_daily',          'shop', 'shop_domain', 'delete', 'visit figures'),\n", ''],
   'grants-open': ['public.store_deletion_step(uuid, integer) from public, anon;', 'public.store_deletion_step(uuid, integer) from public;'],
@@ -65,12 +72,16 @@ create function is_platform_admin() returns boolean language sql stable security
 create function attach_stamp_company_entity_id_triggers() returns void language sql as $$ select $$;
 create table entities(id uuid primary key);
 create table shopify_connections(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, shop_domain text not null, is_active boolean not null default true,
-  created_at timestamptz not null default now(), reopened_at timestamptz);
-create table shopify_compliance_requests(id uuid primary key default gen_random_uuid(), received_at timestamptz not null default now(), topic text not null, shop_domain text, company_entity_id uuid);
+  created_at timestamptz not null default now(), reopened_at timestamptz, authorized_at timestamptz);
+create table shopify_compliance_requests(id uuid primary key default gen_random_uuid(), received_at timestamptz not null default now(), topic text not null, shop_domain text, company_entity_id uuid, uninstalled_by timestamptz);
 create table shopify_install_states(shop_domain text); create table shopify_pending_installs(shop_domain text);
 create table product_cost_cache(company_entity_id uuid not null, sku text, shopify_shop_domain text);
 create table shopify_webhook_events(company_entity_id uuid, shop_domain text, connection_id uuid references shopify_connections(id) on delete cascade);
-${BY_SHOP.map((t) => `create table ${t}(id bigint generated always as identity primary key, company_entity_id uuid not null, shop_domain text not null);`).join('\n')}
+create table affiliate_commission_ledger(id bigint generated always as identity primary key, attribution_id bigint);
+create function affiliate_ledger_append_only() returns trigger language plpgsql as $$ begin raise exception 'append-only'; end $$;
+create trigger affiliate_ledger_append_only_trg before update or delete on affiliate_commission_ledger for each row execute function affiliate_ledger_append_only();
+${BY_SHOP.map((t) => `create table ${t}(id bigint generated always as identity primary key, company_entity_id uuid not null, shop_domain text not null${t === 'sales_by_day' ? ", source text default 'shopify_api'" : ''});`).join('\n')}
+alter table affiliate_commission_ledger add foreign key (attribution_id) references affiliate_attributions(id) on delete set null;
 ${BY_CONNECTION.map((t) => `create table ${t}(connection_id uuid references shopify_connections(id) on delete ${t === 'sync_jobs' ? 'set null' : 'cascade'});`).join('\n')}
 create table company_customer_profiles(company_entity_id uuid);
 -- Stands in for 20261230220000, whose own test proves the erasure.
@@ -82,6 +93,9 @@ declare n integer; begin
 alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
 alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
 `);
+await pg.exec('alter function shopify_redact_shop_step(text, integer, uuid) rename to parked');
+await assert.rejects(pg.exec(migration), /needs 20261230220000/, 'refuses to apply before the migration it is built on');
+await pg.exec('alter function parked(text, integer, uuid) rename to shopify_redact_shop_step');
 await pg.exec(migration); await pg.exec(migration);
 
 const CO = randomUUID(), CO2 = randomUUID(), ADMIN = randomUUID(), MEMBER = randomUUID();
@@ -110,7 +124,7 @@ const request = async (id) => (await q('select * from store_deletion_requests wh
 
 let passed = 0;
 const test = async (name, fn) => {
-  await pg.exec(`truncate ${[...BY_SHOP, ...BY_CONNECTION, 'shopify_webhook_events', 'product_cost_cache', 'company_customer_profiles', 'shopify_compliance_requests', 'store_deletion_requests', 'shopify_connections'].join(',')} cascade`);
+  await pg.exec(`truncate ${[...BY_SHOP, ...BY_CONNECTION, 'shopify_webhook_events', 'product_cost_cache', 'company_customer_profiles', 'shopify_compliance_requests', 'store_deletion_requests', 'affiliate_commission_ledger', 'shopify_connections'].join(',')} cascade`);
   await as(ADMIN); await fn(); passed += 1; console.log(`ok ${passed} - ${name}`);
 };
 
@@ -173,10 +187,31 @@ await test('a store that is connected, or came back after asking, is refused', a
   await assert.rejects(step(id), /connected/);
   await q('update shopify_connections set is_active = false, reopened_at = $2 where id=$1', [c, ago(50)]);
   await assert.rejects(step(id), /connected again/); assert.equal(await total(CO, S1), before);
-  // Asked again after it left for good: a new request, so the approval is void.
-  assert.equal(await open(CO, S1, ago(5)), id);
-  const x = await request(id); assert.equal(x.status, 'open'); assert.equal(x.decisions, null); assert.ok(x.asked_at > new Date(ago(6)));
-  await assert.rejects(step(id), /not approved/); await approve(id, all('delete')); await runAll(id); assert.equal(await total(CO, S1), 0);
+  // Asked again after it left for good: a new request. The old approval cannot run.
+  const next = await open(CO, S1, ago(5)); assert.notEqual(next, id);
+  await assert.rejects(step(id), /not approved/); await assert.rejects(approve(id, all('delete')), /no open request/); await assert.rejects(step(next), /not approved/);
+  await approve(next, all('delete')); await runAll(next); assert.equal(await total(CO, S1), 0);
+});
+await test('a store authorized again on the same row, then gone, needs a new decision', async () => {
+  const c = await seed(CO, S1); const id = await open(); await approve(id, all('delete')); await step(id, 5);
+  const before = await request(id); assert.ok(Object.keys(before.deleted).length > 0);
+  // Its uninstall was never heard, so the row was never closed or reopened.
+  await q('update shopify_connections set authorized_at = $2 where id = $1', [c, ago(50)]);
+  await assert.rejects(step(id), /connected again/);
+  const next = await open(CO, S1, ago(5)); assert.notEqual(next, id);
+  const old = await request(id);
+  assert.equal(old.status, 'superseded'); for (const k of ['decisions', 'approved_by', 'counts_before', 'deleted']) assert.deepEqual(old[k], before[k], k);
+  const x = await request(next); assert.equal(x.status, 'open'); assert.deepEqual(x.deleted, {}); assert.equal(x.decisions, null);
+});
+await test('credits behind recorded commissions cannot be deleted, and it says so before anything goes', async () => {
+  await seed(CO, S1); const before = await total(CO, S1); const id = await open();
+  const cite = () => q('insert into affiliate_commission_ledger (attribution_id) select min(id) from affiliate_attributions');
+  await approve(id, all('delete')); await cite();
+  await assert.rejects(step(id), /1 affiliate credit/); assert.equal(await total(CO, S1), before);
+  await q('select store_deletion_cancel($1)', [id]); const again = await open();
+  await assert.rejects(approve(again, all('delete')), /1 affiliate credit/);
+  await approve(again, all('delete', { affiliate_attributions: 'made-up reason' })); await runAll(again);
+  assert.equal(await one('select count(*)::int from affiliate_commission_ledger where attribution_id is not null'), 1);
 });
 await test('a table still being written to is not reported as done', async () => {
   await seed(CO, S1); const id = await open(); await approve(id, all('delete'));
@@ -196,6 +231,16 @@ await test('shop/redact opens a request dated from the uninstall, for each compa
   assert.equal(rows[0].company_entity_id, CO); assert.equal(rows[0].asked_via, 'shopify'); assert.equal(rows[0].status, 'open');
   assert.equal(rows[0].asked_at.getTime(), Date.parse(at) - 48 * 3600e3); assert.equal(await total(CO, S1), before);
 });
+await test('a notice delivered late is still due 30 days from the uninstall', async () => {
+  await seed(CO, S1); const left = ago(24 * 5);
+  await q(`insert into shopify_compliance_requests (topic, shop_domain, uninstalled_by) values ('shop/redact',$1,$2)`, [S1, left]);
+  assert.equal(await one('select due_at from store_deletion_requests').then((d) => d.getTime()), Date.parse(left) + 30 * 86400e3);
+});
+await test('a company with no connection and no orders left, only payouts, still gets a request', async () => {
+  await q('insert into shopify_payouts (company_entity_id, shop_domain) values ($1,$2)', [CO, S1]); await q('insert into shopify_payouts (company_entity_id, shop_domain) values ($1,$2)', [CO2, S2]);
+  await q(`insert into shopify_compliance_requests (topic, shop_domain) values ('shop/redact',$1)`, [S1]);
+  assert.deepEqual((await q('select company_entity_id c from store_deletion_requests')).map((r) => r.c), [CO]);
+});
 await test('only a platform admin approves; a job may only run what was approved', async () => {
   await seed(CO, S1); const id = await open();
   for (const [u, r] of [[MEMBER, 'authenticated'], [null, 'anon']]) {
@@ -211,11 +256,6 @@ await test('only a platform admin approves; a job may only run what was approved
 await test('a cancelled request does not run', async () => {
   await seed(CO, S1); const id = await open(); await approve(id, all('delete')); await q('select store_deletion_cancel($1)', [id]);
   await assert.rejects(step(id), /not approved/); assert.ok(await total(CO, S1) > 0);
-});
-await test('without the customer erasure it refuses to run', async () => {
-  await seed(CO, S1); const id = await open(); await approve(id, all('delete'));
-  await pg.exec('alter function shopify_redact_shop_step(text, integer, uuid) rename to parked');
-  try { await assert.rejects(step(id), /20261230220000/); } finally { await pg.exec('alter function parked(text, integer, uuid) rename to shopify_redact_shop_step'); }
 });
 await test('members cannot read or write requests, and the verify check catches a store table left out', async () => {
   await open();
