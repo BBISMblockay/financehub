@@ -84,6 +84,9 @@
 //   AFFILIATE_SCAN_MUTATION=nocountask   a profile matched with no count never gets its count looked up
 //   AFFILIATE_SCAN_MUTATION=pinx         the company scan searches Pinterest and X again
 //   AFFILIATE_SCAN_MUTATION=unsubpool    unsubscribed customers are left out of the pool again
+//   AFFILIATE_SCAN_MUTATION=dncfailopen  a do-not-contact list that cannot be read counts as an empty one
+//   AFFILIATE_SCAN_MUTATION=dncfirstpage only the first page of a long do-not-contact list is read
+//   AFFILIATE_SCAN_MUTATION=dncnotrechecked a customer listed after being queued is still searched
 //   AFFILIATE_SCAN_MUTATION=legcpu       a leg reads every result due, however many (killed for CPU in production)
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdtemp, cp } from 'node:fs/promises';
@@ -97,7 +100,7 @@ const FN = new URL('supabase/functions/affiliate-research/', ROOT);
 const LIB = 'lib/affiliate-customer-scan-core.mjs';
 const MUTS = {
   nullconsent: ['handler.mjs', ".or(`email_consent_state.is.null,email_consent_state.not.in.(${NEVER_SCAN_CONSENT.join(',')})`);", ".not('email_consent_state', 'in', `(${NEVER_SCAN_CONSENT.join(',')})`);"],
-  optoutscan: ['handler.mjs', ".or(`email_consent_state.is.null,email_consent_state.not.in.(${NEVER_SCAN_CONSENT.join(',')})`);", ';'],
+  optoutscan: [LIB, "export const NEVER_SCAN_CONSENT = ['redacted'];", "export const NEVER_SCAN_CONSENT = ['nobody'];"],
   aicount: [LIB, "    const f = parseFollowers(`${c.title} ${c.snippet}`);\n    const pick", "    const f = parseFollowers(`${c.title} ${c.snippet}`) || { count: 5000, approx: false, quote: 'model said' };\n    const pick"],
   aianyurl: [LIB, "    if (!c) return { key: r.key, status: 'ambiguous', pick: null };\n", "    if (!c) return { key: r.key, status: 'found', pick: { profile_url: url, followers: 5000, followers_quote: 'x' } };\n"],
   nickquery: [LIB, '  const names = firstNames(person.first).map(', '  const names = firstNames(person.first).slice(0, 3).map('],
@@ -108,7 +111,7 @@ const MUTS = {
   nojoin: ['handler.mjs', "      if (now().getTime() - beat < STALE_SCAN_MS) return reply({ scan_id: prev.id, joined: true });\n", ''],
   noresume: ['handler.mjs', "    const resumed = (left || []).filter(eligible).map((r) => r.id);", '    const resumed = [];'],
   resumeoptout: ['handler.mjs', "    const eligible = (r) => {\n      const c = now_.get(r.customer_key);", "    const eligible = () => true;\n    const _was = (r) => {\n      const c = now_.get(r.customer_key);"],
-  teamskip: ['handler.mjs', "&& !suppressed(r.email_lc) && !isTeam(r.email_lc));", '&& !suppressed(r.email_lc));'],
+  teamskip: ['handler.mjs', "    const isTeam = teamFilter(memberEmails);", '    const isTeam = () => false;'],
   teamdomain: [LIB, "    if (d && !FREE_MAIL.has(d)) domains.add(d);", ''],
   suffix: [LIB, "    .filter((w, i, all) => !(i > 0 && i === all.length - 1 && SUFFIXES.has(w.replace(/[^a-z]/g, ''))));", ';'],
   popular: [LIB, "    if (NOT_A_PROFILE.has(h.toLowerCase())) return false;", ''],
@@ -123,7 +126,10 @@ const MUTS = {
   programbar: ['handler.mjs', '    const minFollowers = companyMinFollowers(ent?.meta);', "    const { data: pb } = await service.from('affiliate_programs').select('customer_scan_min_followers').eq('company_entity_id', company).limit(1).maybeSingle();\n    const minFollowers = minFollowersFor(pb);"],
   forcedtool: [LIB, "    tool_choice: { type: 'auto' },", "    tool_choice: { type: 'tool', name: 'record_matches' },"],
   nocarry: ['handler.mjs', "        if (apiKey && left() > SCAN_TAIL_MS / 2) {", '        if (false) {'],
-  carryoptout: ['handler.mjs', '        const carried = fresh.filter(okNow).map(', '        const carried = fresh.map('],
+  carryoptout: ['handler.mjs', "      const ok = await allowedNow(company, rows.map((b) => ({ customer_key: b.key })));", '      const ok = () => true;'],
+  dncfailopen: ['handler.mjs', "      if (error || !data) throw new Error(`could not read the do-not-contact list: ${error?.message || error || 'no answer'}`);\n      if (!data.length) break;", '      if (!data?.length) break;'],
+  dncfirstpage: ['handler.mjs', "      sup.push(...data);\n    }", "      sup.push(...data); break;\n    }"],
+  dncnotrechecked: ['handler.mjs', "        const ok = await allowedNow(company, lined.map((x) => x.row));", '        const ok = () => true;'],
   nochain: ['handler.mjs', "      if ((status === 'stopped' || (status === 'done' && aiOwed)) && !error && selfInvoke && authHeader && leg + 1 < SCAN_MAX_LEGS) {", '      if (false) {'],
   nohandoff: ['handler.mjs', " || row.filters?.handoff !== handoff) return reply(", ") return reply("],
   nolegcap: ['handler.mjs', '&& authHeader && leg + 1 < SCAN_MAX_LEGS) {', '&& authHeader) {'],
@@ -363,10 +369,13 @@ function fakeService(seed) {
       const rows = (tables[table] ||= []);
       const match = (r) => filters.every((f) => f(r));
       if (op === 'select') {
+        if (tables.__unreadable === table) return { data: null, error: { message: 'connection reset' } };
         let out = rows.filter(match).map((r) => ({ ...r }));
         if (ords.length) out.sort((a, b) => { for (const o of ords) { if (a[o.k] === b[o.k]) continue; return (a[o.k] < b[o.k] ? -1 : 1) * (o.asc ? 1 : -1); } return 0; });
         if (rng) out = out.slice(rng[0], rng[1] + 1);
         if (lim != null) out = out.slice(0, lim);
+        // The API never returns more than its own page cap, whatever is asked.
+        out = out.slice(0, 1000);
         if (head) return { data: null, count: out.length, error: null };
         if (maybe) return { data: out[0] ?? null, error: null };
         if (single) return out.length === 1 ? { data: out[0], error: null } : { data: null, error: { message: 'not one row' } };
@@ -671,6 +680,77 @@ await test('a carried ambiguous customer who has since opted out is never sent t
   await s.settle();
   assert.ok(!s.modelCalls.some((b) => /Sam Twin/.test(JSON.stringify(b))), 'their name and profiles never reach the model');
   assert.equal(row(s, 'twins'), undefined, 'and their stored search is cleared');
+});
+
+// Runs `fn` once, when the scan is about to post its first batch: the rows are
+// queued, nothing has been searched.
+const beforeFirstPost = (s, fn) => {
+  const rpc = s.service.rpc; let done = false;
+  s.service.rpc = async (name, args) => {
+    if (!done && name === 'affiliate_studio_spend' && args.p_scan && s.service.tables.affiliate_customer_social.length) { done = true; fn(s.service.tables); }
+    return rpc(name, args);
+  };
+};
+const listed = (value, kind = 'email') => ({ id: `s-${value}`, company_entity_id: CO, kind, value_normalized: value });
+
+await test('a do-not-contact list that cannot be read stops the scan: nobody is searched on a guess', async () => {
+  const s = setup({ data: seed({ __unreadable: 'affiliate_suppressions' }) });
+  await s.call({ filters: { minOrders: 2 } });
+  await s.settle();
+  assert.equal(s.searches.length, 0, 'nothing is searched');
+  assert.equal(s.modelCalls.length, 0);
+  const scan = s.service.tables.affiliate_customer_scans[0];
+  assert.equal(scan.status, 'error');
+  assert.match(scan.error_message, /do-not-contact list/);
+  // Unreadable only once customers are queued: the queue is kept, unsearched.
+  const later = setup();
+  beforeFirstPost(later, (t) => { t.__unreadable = 'affiliate_suppressions'; });
+  await later.call({ filters: { minOrders: 2 } });
+  await later.settle();
+  assert.equal(later.searches.length, 0);
+  assert.equal(later.service.tables.affiliate_customer_scans[0].status, 'error');
+  assert.ok(row(later, 'emily'), 'still queued for the next press');
+});
+
+await test('every page of a long do-not-contact list is read, for one address and for a domain', async () => {
+  const many = Array.from({ length: 2300 }, (_, i) => ({ ...listed(`x${i}@else.invalid`), id: `a${String(i).padStart(5, '0')}` }));
+  const s = setup({ data: seed({ affiliate_suppressions: [...many, { ...listed('emily@buyer.invalid'), id: 'z1' }] }) });
+  await s.call({ filters: { minOrders: 2 } });
+  await s.settle();
+  assert.ok(!s.searches.some((t) => /Emily/.test(t.keyword)), 'the last entry counts as much as the first');
+  assert.equal(row(s, 'emily'), undefined);
+  assert.ok(s.searches.some((t) => /Quiet Person/.test(t.keyword)), 'everybody else is still searched');
+  const d = setup({ data: seed({ affiliate_suppressions: [...many, { ...listed('buyer.invalid', 'domain'), id: 'z1' }] }) });
+  await d.call({ filters: { minOrders: 2 } });
+  await d.settle();
+  assert.equal(d.searches.length, 0, 'a listed domain covers every address on it');
+});
+
+await test('a customer added to do-not-contact after being queued is not searched, and leaves the queue', async () => {
+  const s = setup();
+  beforeFirstPost(s, (t) => { assert.ok(row(s, 'emily'), 'she was queued'); t.affiliate_suppressions.push(listed('emily@buyer.invalid')); });
+  await s.call({ filters: { minOrders: 2 } });
+  await s.settle();
+  assert.ok(!s.searches.some((t) => /Emily/.test(t.keyword)), 'never searched');
+  assert.equal(row(s, 'emily'), undefined, 'and gone from the queue');
+  assert.ok(s.searches.some((t) => /Quiet Person/.test(t.keyword)), 'the rest of the batch still is');
+  const scan = s.service.tables.affiliate_customer_scans[0];
+  assert.equal(scan.status, 'done');
+  assert.equal(scan.requested, 2, 'a customer never searched is not counted');
+});
+
+await test('a customer added to do-not-contact while their search is out gets no second search and never reaches the model', async () => {
+  const s = setup();
+  const push = s.gets.push.bind(s.gets);
+  s.gets.push = (id) => { if (!s.service.tables.affiliate_suppressions.length) s.service.tables.affiliate_suppressions.push(listed('twins@buyer.invalid')); return push(id); };
+  await s.call({ filters: { minOrders: 2 } });
+  await s.settle();
+  assert.ok(s.searches.some((t) => /Sam Twin/.test(t.keyword)), 'their name was already being searched');
+  assert.ok(!s.searches.some((t) => /^"twins"/.test(t.keyword)), 'their email username is not');
+  assert.ok(!s.modelCalls.some((b) => /Sam Twin/.test(JSON.stringify(b))), 'nor are their profiles sent to the model');
+  assert.equal(row(s, 'twins'), undefined, 'and their stored search is cleared');
+  const scan = s.service.tables.affiliate_customer_scans[0];
+  assert.deepEqual([scan.status, scan.ambiguous], ['done', 0]);
 });
 
 await test('a press while a scan runs joins it; a dead worker\'s scan is taken over', async () => {
