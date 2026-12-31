@@ -70,6 +70,7 @@ on:
       - '.github/workflows/v2-inventory-tests.yml'
       - 'scripts/lib/ci-*'
       - 'scripts/lib/each-guard.sh'
+      - 'scripts/lib/each-guard-starts.mjs'
       - 'scripts/tests/ci-scope-gate.test.mjs'
   # Every pull request, so that "Page checks passed" always answers. The list
   # above still decides whether anything runs: the Scope job reads it.
@@ -253,9 +254,9 @@ jobs:
 
   # Affiliate Studio's mutation sweep runs the whole affiliate suite once per
   # guard (~40s each), which outgrew the Browser job's 15 minutes. It runs
-  # beside it here, split into eight shards that each take every 8th guard.
+  # beside it here, split into four shards.
   affiliate-guards:
-    name: Affiliate Studio guards (${{ matrix.shard }}/8)
+    name: Affiliate Studio guards (${{ matrix.shard }}/4)
     needs: scope
     # A change that cannot reach the affiliate pages does not need any of these;
     # a change to the shell they mount needs them all.
@@ -287,7 +288,8 @@ jobs:
         # guard's seconds are in the log: look there before adding shards.
         # Eight since each shard runs three guards at once and a run ends at
         # its first failed assertion, which is all a guard's run has to show.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        # Four since a guard begins at the part of the suite that catches it.
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -310,15 +312,17 @@ jobs:
       - name: Affiliate Studio page guards (mutations)
         run: |
           set -u
-          i=0; mine=''
+          starts=v2/tests/browser/affiliate-studio.starts.json; all=''
           for m in nullzero termshtml tokenurl membergate exportlocal exportctx periodtotal logoignored logoanyurl feedhtml adnoimage pendingactive codestate calpast autocodeold todocodes todomoney photonone photoaff photobroken photopng photostuck affownphoto sillodraft silentswitch codeblame sendwhileopen sendnoaddress connflag nostalereload sandboxlabel envblock paidblocks sendallskips autocheck untargeted checkfirst checkotherenv claimany launchpushui ordersrestart ordersshut ordersgid checkfromcache qcodesall qpayanycur autopaymoney autopayearly offsetpage seednopathui seedstick seedqall seedloudfail savelate bulkunsent addlinkhidden listnophoto storepickall storeunread storedrafts chipwipe picnotitle vidblank tilefree autonothrottle paidsilent refreshwipes nocatchup norecheck qpickall contentmoney tplsetup dmexport editnomove nocontacted noinbound showempty moneyplain moneyacct moneyview explaindlg makeall resumenomake pausenocode bulkanystatus schednodates schedpastday schedbackwards schedhidden schednoarm schednorollback schednorearm endnoshopify exportall exportstale applystale endcut endmissingok moneyshown setupnext stepnoresend fixemailaff orderpending grantall grantlabel mgrhard whoeveryone whoprecheck whoended audsilent audknown whoscope affpaged personprog badgenone poststate postbulk endretry batchstuck qgrid ctilephoto ctileopen ctileone draftsent draftsentappr reachapproves dmtapsent undostamps stuckhidden custeager custgate custsuppick custcreatorpitch custmixedredraft custstale custdupeadopt custnoresume scanjoinbtn unsubemail unsubhidden consentsnap poolcopyall peoplescope peopletwice pickershown ctxprog draftownprog drafttemplate supoffer afftwice prospaged supignored supfailopen suppaged scannopoll scanfilters socialevidence nothemrpc tierpill scanprogram socialprogram pressprogram termsnotsent hiddenpage foundbaronly huntall huntnoscore huntoptout huntnolive huntrecent huntlanding onerowstatus moreall previewlock previewkey previewmatch previewrenew previewbrands previewhash moneyprog exportoneprog findbuttons findhits findlist dsortnone dfiltnone offermoney postzero statsevery statsall stats50 rowresend tileresend appliedinvited askworkflow askanyid linkuisave linkuishown strandedrow copyfailsent relinkonepress lanelist lanestuck lanenowork laneskipnoop laneappsout lanerawlink lanefiltered lanenotfitswallow lanesendcopy lanesendundo lanesendmsg laneconnectoff lanesendvia lanesendaihides lanesendqundo laneemailnomove laneemailbad editnomovehelper laneasknone laneaskmove laneaskrefused maillapsedhidden mailfrom mailreturn mailnostrip amnopaypal ampaused amunfilled amnorest amnoemail amconn impfocuslist amrestdefault amnocleanup amdupqueue amrestunnamed earlyrender blockapplynone blockapplysays blockbtnstate blockfailok homenotfirst dmmarksfirst pressnoline failnoretry lensnofilter tagnolens applyskip ovnoprog plnosort plnoemail plnoplat nextnoreturn personnoedit sentdmnoemail affemailjoined affeditlost plbulknone queuenewonly heldsaysaved copynocard copyscopeone copystoresall copytestaddr custchipscreen custchipnocount peopletoolsall emailsredrawall brandnotcounted shortchipplain fillallnone statusscrolls discnotkept custnotkept custnoundo custallnarrow keptredacted keptstalelabel reacharchive linkstarts blocksalwayson blocksnoapply blockspaidlabel blocksloudfail suggestalwayson suggestnowhy suggestloudfail adjdupe; do
-            i=$((i + 1)); [ $(( (i - 1) % 8 )) = "${{ matrix.shard }}" ] || continue
-            mine="$mine $m"
+            all="$all $m"
           done
+          mine=$(node scripts/lib/each-guard-starts.mjs share "$starts" "${{ matrix.shard }}" 4 $all) || exit 1
           # Several at once, after the untouched suite has passed at the same
           # load. What each run must prove, a hang and a stale pattern
           # included, is each-guard.sh's.
-          SILO_TEST_SUITE_TIMEOUT_MS=360000 bash scripts/lib/each-guard.sh AFFILIATE_UI_MUTATION 3 420 \
+          # A guard begins at the part of the suite known to catch it, and goes on
+          # to the rest if that part passes. A new guard needs no entry.
+          GUARD_STARTS="$starts" SILO_TEST_SUITE_TIMEOUT_MS=360000 bash scripts/lib/each-guard.sh AFFILIATE_UI_MUTATION 3 420 \
             'node v2/tests/browser/affiliate-studio.test.js' -- $mine
 
       # A post sent as a link is drawn by its own platform: its own small suite.

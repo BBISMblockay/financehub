@@ -120,7 +120,7 @@ test('every Affiliate Studio guard and step belongs to a shard that runs', () =>
   const shards = /^ {8}shard: \[(.+)\]$/m.exec(text)[1].split(', ').map(Number);
   assert.deepEqual(shards, shards.map((_, i) => i), 'shards count up from 0');
   assert.match(text, new RegExp(`name: Affiliate Studio guards \\(\\$\\{\\{ matrix\\.shard \\}\\}/${shards.length}\\)`));
-  assert.equal(/\(i - 1\) % (\d+) \)\) = "\$\{\{ matrix\.shard \}\}"/.exec(text)?.[1], String(shards.length), 'the list is dealt over every shard');
+  assert.equal(/each-guard-starts\.mjs share "\$starts" "\$\{\{ matrix\.shard \}\}" (\d+) \$all/.exec(text)?.[1], String(shards.length), 'the list is dealt over every shard');
   const steps = text.slice(text.indexOf('name: Install Chromium')).split(/^ {6}- /m).slice(1);
   assert.equal(steps.length, 3, 'the steps were found');
   steps.forEach((step, i) => {
@@ -132,9 +132,20 @@ test('every Affiliate Studio guard and step belongs to a shard that runs', () =>
   assert.equal(new Set(names).size, names.length, 'no guard is listed twice');
   // Both ways: eight guards sat in the suite for weeks in no shard's list.
   const suite = read('v2/tests/browser/affiliate-studio.test.js');
-  const map = suite.slice(suite.indexOf('const MUTATIONS = {'));
-  const known = [...map.slice(0, map.indexOf('\n};')).matchAll(/^ {2}([A-Za-z0-9_]+): \[/gm)].map((m) => m[1]);
+  const defs = suite.slice(suite.indexOf('const MUTATIONS = {'));
+  const known = [...defs.slice(0, defs.indexOf('\n};')).matchAll(/^ {2}([A-Za-z0-9_]+): \[/gm)].map((m) => m[1]);
   assert.deepEqual([...names].sort(), known.sort(), 'the list is exactly the guards the suite defines');
+  const starts = 'v2/tests/browser/affiliate-studio.starts.json';
+  const dealt = shards.flatMap((k) => execFileSync('node', [fileURLToPath(new URL('scripts/lib/each-guard-starts.mjs', root)), 'share',
+    fileURLToPath(new URL(starts, root)), String(k), String(shards.length), ...names], { encoding: 'utf8' }).trim().split(' '));
+  assert.deepEqual(dealt.sort(), [...names].sort(), 'every guard is dealt to one shard, once');
+  // Only a start the suite has: any other ends its control, and so the shard.
+  const parts = [...suite.matchAll(/^ {4}if \(part === (\d+)\) \{$/gm)].map((m) => Number(m[1]));
+  assert.deepEqual(parts, parts.map((_, i) => i), 'parts count up from 0');
+  assert.equal(Number(/^const PARTS = (\d+);$/m.exec(suite)[1]), parts.length);
+  const map = JSON.parse(read(starts));
+  assert.ok(Object.keys(map).every((k) => parts.includes(Number(k))));
+  assert.deepEqual(Object.values(map).join(' ').split(' ').filter((n) => !names.includes(n)), [], 'a removed guard leaves the starts too');
   assert.ok(pathList(read(FILES[1])).includes('v2/tests/browser/affiliate-studio.test.js'), 'and a guard added to the suite alone runs this');
 });
 
@@ -786,6 +797,26 @@ test('each-guard fails for an untested, stale, hung or unknown mutation, and for
   }
   assert.notEqual(run(`${base} *) exit 1;; esac`, []).status, 0, 'no mutations');
   assert.notEqual(run(`${base} *) exit 1;; esac`, ['a', 'a']).status, 0, 'one listed twice');
+});
+
+test('each-guard starts a guard only where an unmutated run started there and passed', (t) => {
+  const cwd = tree(t, { 'starts.json': '{"1": "b", "2": "c d"}' });
+  const run = (body, starts = 'starts.json', jobs = '2') => spawnSync('bash', [
+    fileURLToPath(new URL('scripts/lib/each-guard.sh', root)), 'M', jobs, '3', `echo "\${M:-control} $V2_TEST_START" >> ran; ${body}`, '--', 'a', 'b', 'c', 'd'],
+  { cwd, encoding: 'utf8', env: { ...process.env, GUARD_STARTS: starts } });
+  const good = run('[ -z "${M:-}" ]');
+  assert.equal(good.status, 0, good.stdout + good.stderr);
+  const ran = readFileSync(join(cwd, 'ran'), 'utf8').trim().split('\n');
+  assert.deepEqual(ran.slice(0, 4).sort(), ['control 0', 'control 0', 'control 1', 'control 2'], 'every start has a control, two at a time');
+  assert.deepEqual(ran.slice(4).sort(), ['a 0', 'b 1', 'c 2', 'd 2']);
+  const red = run('[ -z "${M:-}" ] && [ "$V2_TEST_START" != 2 ]');
+  assert.notEqual(red.status, 0, 'one start that fails unmutated fails the sweep');
+  assert.match(red.stdout, /unmutated suite fails with 2 at once \(from part 2\)/);
+  assert.doesNotMatch(red.stdout, /^guard /m, 'and no guard is counted');
+  for (const [bad, text] of [['gone.json'], ['bad.json', '{'], ['twice.json', '{"1": "a", "2": "a"}'], ['odd.json', '{"x": "a"}']]) {
+    if (text) writeFileSync(join(cwd, bad), text);
+    assert.notEqual(run('[ -z "${M:-}" ]', bad).status, 0, bad);
+  }
 });
 
 /* ---- steps run several at a time ---------------------------------------- */

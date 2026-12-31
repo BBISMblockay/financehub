@@ -12,10 +12,17 @@
 # The unmutated suite runs FIRST AS A CONTROL, beside itself, at the same
 # parallelism, and must pass: a runner too loaded to pass the real page would
 # otherwise "catch" every mutation by timing out.
+#
+# GUARD_STARTS=<file> (optional) lets a guard begin its suite at the part that
+# catches it, through V2_TEST_START; the suite still runs every other part after
+# it. Every start used has its own unmutated control, run in that same order.
 set -uo pipefail
 
 if [ "${1:-}" = "--one" ]; then
   env_name=$2; limit=$3; suite=$4; name=$5
+  # Written by this script for every guard, beside the controls it ran.
+  start=$(awk -v n="$name" '$1 == n { print $2 }' "$GUARD_LOGS/starts")
+  [ -n "$start" ] && [ -f "$GUARD_LOGS/passed-$start" ] || { echo "::error::mutation $name has no passing control for its start"; exit 1; }
   log="$GUARD_LOGS/$name.log"
   began=$SECONDS
   # A browser suite must say WHY it is red: a failed assertion, or a page that
@@ -35,7 +42,7 @@ if [ "${1:-}" = "--one" ]; then
     ! grep -qE ': stopped at the first failure$|AssertionError|(waitFor|click|fill|locator)[A-Za-z.()]*: Timeout [0-9]+ ?ms exceeded|page\.(\$?eval|evaluate)[A-Za-z]*: ' "$log"
   }
   for attempt in 1 2; do
-    env "$env_name=$name" V2_TEST_STOP_AT_FIRST_FAILURE=1 timeout -k 10 "$limit" bash -c "$suite" >"$log" 2>&1
+    env "$env_name=$name" V2_TEST_STOP_AT_FIRST_FAILURE=1 V2_TEST_START="$start" timeout -k 10 "$limit" bash -c "$suite" >"$log" 2>&1
     code=$?
     case "$code" in 4|124|137) [ "$attempt" = 1 ] && { echo "mutation $name hung; one retry"; continue; };; esac
     [ "$attempt" = 1 ] && unproven && { echo "mutation $name ended without a failed assertion; one retry"; continue; }
@@ -66,7 +73,7 @@ if [ "${1:-}" = "--one" ]; then
     echo "::error::mutation $name $why"; tail -20 "$log"
     exit 1
   fi
-  echo "guard $name $((SECONDS - began))s"
+  echo "guard $name $((SECONDS - began))s$([ "$start" = 0 ] || echo " from part $start")"
   exit 0
 fi
 
@@ -78,15 +85,29 @@ shift 5
 GUARD_LOGS=$(mktemp -d); export GUARD_LOGS
 trap 'rm -rf -- "$GUARD_LOGS"' EXIT
 
-pids=()
-for ((i = 1; i <= jobs; i++)); do
-  timeout -k 10 "$limit" bash -c "$suite" >"$GUARD_LOGS/control-$i.log" 2>&1 & pids+=($!)
-done
+if [ -n "${GUARD_STARTS:-}" ]; then
+  node "$(dirname "$0")/each-guard-starts.mjs" of "$GUARD_STARTS" "$@" >"$GUARD_LOGS/starts" || { echo "::error::$GUARD_STARTS could not be read"; exit 2; }
+else
+  printf '%s 0\n' "$@" >"$GUARD_LOGS/starts"
+fi
+mapfile -t orders < <(awk '{ print $2 }' "$GUARD_LOGS/starts" | sort -nu)
+# Never fewer than the sweep runs at once, and always that many side by side.
+controls=("${orders[@]}")
+while [ $(( ${#controls[@]} % jobs )) != 0 ]; do controls+=("${orders[$(( ${#controls[@]} % ${#orders[@]} ))]}"); done
 bad=0
-for i in "${!pids[@]}"; do
-  wait "${pids[$i]}" || { bad=1; echo "::error::the unmutated suite fails with $jobs at once"; tail -20 "$GUARD_LOGS/control-$((i + 1)).log"; }
+for ((from = 0; from < ${#controls[@]}; from += jobs)); do
+  pids=()
+  for ((i = from; i < from + jobs; i++)); do
+    V2_TEST_START="${controls[$i]}" timeout -k 10 "$limit" bash -c "$suite" >"$GUARD_LOGS/control-$i.log" 2>&1 & pids+=($!)
+  done
+  for i in "${!pids[@]}"; do
+    n=$((from + i))
+    if wait "${pids[$i]}"; then touch "$GUARD_LOGS/passed-${controls[$n]}"
+    else bad=1; echo "::error::the unmutated suite fails with $jobs at once (from part ${controls[$n]})"; tail -20 "$GUARD_LOGS/control-$n.log"; fi
+  done
 done
 [ "$bad" = 0 ] || exit 1
+echo "Controls passed: ${#controls[@]} (from part ${orders[*]})"
 
 printf '%s\0' "$@" | xargs -0 -P "$jobs" -I{} bash "$0" --one "$env_name" "$limit" "$suite" {} || exit 1
 done_count=$(find "$GUARD_LOGS" -name '*.log' ! -name 'control-*' | wc -l)
