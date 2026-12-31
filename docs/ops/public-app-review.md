@@ -44,6 +44,10 @@ Stripe. That is the usual setup for a connector to an outside platform, but it i
 call for the reviewer, so get a written answer before submitting. Draft for Partner Support
 (Partner Dashboard → Support → contact):
 
+**Do not reuse this draft as written (2026-12-31).** SILO is not a read-only connector: it also creates
+affiliate discount codes, changes when they are active and turns them off or on, and it uses customer
+data for affiliate marketing. `legal/privacy.html` has the accurate description.
+
 > We are submitting a free, non-embedded public app, "SILO". It is a read-only connector: it
 > brings a merchant's orders, products, inventory and Shopify Payments payouts into SILO, an
 > operations and finance workspace the merchant's company already subscribes to outside
@@ -97,6 +101,12 @@ of the full order history"), once the app is approved.
    reinstall, and confirm it says "reconnected" and sync stays as it was.
 
 ### 1.4 Listing content (drafts; edit freely)
+
+**Do not paste the description below as written (2026-12-31).** Blake edits the live listing himself. The
+draft leaves out affiliate customer matching (customer names, cities and part of an email address go to
+DataForSEO; names, cities and public results go to Anthropic), and SILO does more to discounts than
+create them: it also changes when affiliate codes are active and turns them off or on, sometimes on a
+schedule. `legal/privacy.html` has the accurate description.
 
 - **Name:** SILO
 - **Tagline:** Sales, inventory and payouts in your SILO operations workspace.

@@ -200,8 +200,9 @@
   several possible profiles, an AI model can choose the likely match. SILO saves the matched profile
   and can prepare an invitation for the company to review. This is a marketing use. It can include
   customers who have unsubscribed from marketing email, and searches can run on a schedule when the
-  company turns that on. The company can put a person on its do-not-contact list, which keeps them
-  out of these searches. &ldquo;Sharing&rdquo; below names the providers involved.</p>
+  company turns that on. The company can keep a do-not-contact list, which SILO uses to leave
+  people out when it selects customers to search. A search that is already queued or under way when
+  someone is added may still run. &ldquo;Sharing&rdquo; below names the providers involved.</p>
   <p><strong>What SILO changes in the store.</strong> SILO can create discount codes for the
   company&rsquo;s affiliates, change when an affiliate&rsquo;s code is active, and turn it off or
   on again. It also registers with Shopify to be notified of store events. The app does not change
@@ -211,7 +212,9 @@
   answer. For a deletion notice, automated handling removes the customer name, email address and
   Shopify customer id from the stored orders and draft orders it covers. A store deletion notice
   leaves them in place if the company still has that store connected to SILO another way. This
-  handling does not remove every record described above, such as customer records, profiles and affiliate matches. To ask for a
+  handling does not remove every record described above, such as customer records, profiles and affiliate matches. SILO also keeps a
+  restricted log of each request Shopify sends, which can include the customer&rsquo;s id, email
+  address and phone number, as a record of what was asked and what was done. To ask for a
   copy of those records or for their deletion, email
   <a href="mailto:support@get-silo.com">support@get-silo.com</a>.</p>
 
