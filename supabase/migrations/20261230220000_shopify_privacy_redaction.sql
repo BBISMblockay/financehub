@@ -14,7 +14,8 @@
 --   shopify_redact_shop_step  one bounded batch of a shop/redact; call until
 --                             it answers done. Each batch commits whole, and
 --                             picks only rows that still hold a person, so a
---                             run that dies resumes by being called again
+--                             run that dies resumes by being called again.
+--                             Given a company, it touches that company alone
 --   shopify_settle_redacted_customers   (internal) the derived copies
 --
 -- Scope rules:
@@ -322,7 +323,7 @@ begin
                             'rows', n_orders + n_drafts + n_customers + n_copies);
 end $$;
 
-create or replace function public.shopify_redact_shop_step(p_shop text, p_limit integer default 500)
+create or replace function public.shopify_redact_shop_step(p_shop text, p_limit integer default 500, p_company uuid default null)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare
   v_kept uuid[]; v_companies uuid[]; v_company uuid;
@@ -342,7 +343,7 @@ begin
   select coalesce(array_agg(distinct company_entity_id), '{}') into v_kept from shopify_connections
    where shop_domain = p_shop and is_active is not false
      and (access_token is not null or auth_method = 'client_credentials');
-  select coalesce(array_agg(id), '{}') into v_companies from entities where id <> all (v_kept);
+  select coalesce(array_agg(id), '{}') into v_companies from entities where id <> all (v_kept) and id = coalesce(p_company, id);
 
   select coalesce(array_agg(id), '{}'), coalesce(jsonb_agg(jsonb_build_array(c, k)), '[]') into v_order_rows, v_pairs from (
     select id, company_entity_id c, coalesce(nullif(lower(btrim(customer_email)), ''), 'cid:' || customer_id) k
@@ -416,6 +417,6 @@ grant execute on function public.shopify_close_uninstalled(text, text, timestamp
 revoke all on function public.shopify_app_uninstalled(text, timestamptz) from public, anon, authenticated;
 grant execute on function public.shopify_app_uninstalled(text, timestamptz) to service_role;
 revoke all on function public.shopify_redact_customer(text, text, text, text[]) from public, anon, authenticated;
-revoke all on function public.shopify_redact_shop_step(text, integer) from public, anon, authenticated;
+revoke all on function public.shopify_redact_shop_step(text, integer, uuid) from public, anon, authenticated;
 grant execute on function public.shopify_redact_customer(text, text, text, text[]) to service_role;
-grant execute on function public.shopify_redact_shop_step(text, integer) to service_role;
+grant execute on function public.shopify_redact_shop_step(text, integer, uuid) to service_role;

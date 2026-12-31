@@ -32,12 +32,13 @@ const MUTATIONS = {
   'shared-stale': [MIG, 'set customer_id = a.customer_id, email_lc = a.email_lc, name_lc = silo_name_key(a.customer_name),', 'set email_lc = a.email_lc,'],
   'portal-link-lost': [MIG, "update affiliate_access_tokens set prospect_id = null\n   where prospect_id = any (p_ids) and affiliate_id is not null;", ''],
   'facts-kept': [MIG, 'and customer_match_key = any (v_keys) and customer_match_key <> all (v_held);', 'and false;'],
-  'any-company-keeps': [MIG, 'from entities where id <> all (v_kept);', "from entities where v_kept = '{}';"],
-  'live-company-erased': [MIG, 'from entities where id <> all (v_kept);', 'from entities;'],
+  'any-company-keeps': [MIG, 'from entities where id <> all (v_kept) and', "from entities where v_kept = '{}' and"],
+  'live-company-erased': [MIG, 'from entities where id <> all (v_kept) and', 'from entities where'],
   'own-app-not-live': [MIG, " or auth_method = 'client_credentials')", ')'],
+  'one-company-ignored': [MIG, ' and id = coalesce(p_company, id);', ';'],
   'one-batch': [MIG, 'v_done := n_orders < p_limit and n_drafts < p_limit and n_customers < p_limit;', 'v_done := true;'],
   'orphans-kept': [MIG, '  if v_done then\n', '  if false then\n'],
-  'grants-open': [MIG, 'revoke all on function public.shopify_redact_shop_step(text, integer) from public, anon, authenticated;', ''],
+  'grants-open': [MIG, 'revoke all on function public.shopify_redact_shop_step(text, integer, uuid) from public, anon, authenticated;', ''],
   'reinstall-closed': [MIG, "<= p_uninstalled_by)\n    returning", '<= now())\n    returning'],
   'renewal-ignored': [MIG, "c.created_at, c.token_expires_at - interval '1 hour')", 'c.created_at)'],
   'grant-not-stamped': [MIG, ' or (old.access_token is distinct from new.access_token and old.scopes_checked_at is distinct from new.scopes_checked_at) then', ' then'],
@@ -363,6 +364,11 @@ await test('shop/redact erases the store in batches and keeps its order figures'
   assert.deepEqual(await q('select access_token, refresh_token, is_active from shopify_connections where id=$1', [c]), [{ access_token: null, refresh_token: null, is_active: false }]);
 });
 
+await test('a step for one company leaves the same store in another alone', async () => {
+  await connect(CO, S1, { active: false }); await connect(CO2, S1, { active: false }); await seedShop(CO, S1, 4, 'k'); await seedShop(CO2, S1, 4, 'g');
+  assert.equal((await one('select shopify_redact_shop_step($1, 500, $2)', [S1, CO])).done, true);
+  await emptied(CO, S1); assert.equal(await people(CO2, S1), 4); assert.equal(await n('shopify_customers', CO2), 2);
+});
 await test('a shop/redact that runs out of time says so, and the retry finishes it', async () => {
   await connect(CO, S1, { active: false });
   await q(`insert into shopify_orders (company_entity_id, shop_domain, order_id, customer_id, customer_email) select $1, $2, g::text, g::text, g || '@example.com' from generate_series(1, 1200) g`, [CO, S1]);

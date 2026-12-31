@@ -3,7 +3,7 @@
 select 'Shopify privacy requests erase every copy' as check_name,
        case
          when to_regprocedure('public.shopify_redact_customer(text,text,text,text[])') is null
-           or to_regprocedure('public.shopify_redact_shop_step(text,integer)') is null
+           or to_regprocedure('public.shopify_redact_shop_step(text,integer,uuid)') is null
            or to_regprocedure('public.shopify_close_uninstalled(text,text,timestamptz)') is null
            or to_regprocedure('public.shopify_app_uninstalled(text,timestamptz)') is null
            or to_regclass('public.shopify_orders_shop_customer_idx') is null
