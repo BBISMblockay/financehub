@@ -71,6 +71,10 @@ const MUTATIONS = { // the part that must fail, the file, what is broken in it
   cutoff: [3, CSS, '[data-reader-kind="own"] { height: auto !important;', '[data-reader-kind="own"] { --none: 0;'],
   // Back leaves a record open, which opens its row again.
   recordstays: [3, JS, ".tc-row-open[aria-expanded=\"true\"]'", ".none'"],
+  // The side panel closes first and the record is drawn open again.
+  sidefirst: [3, JS, `press(b.querySelector('tr:has(+ tr.tc-row-work) .tc-row-open[aria-expanded="true"]'));
+    press(b.querySelector('[data-side-close]'));`, `press(b.querySelector('[data-side-close]'));
+    press(b.querySelector('tr:has(+ tr.tc-row-work) .tc-row-open[aria-expanded="true"]'));`],
   // A brief loses the press that writes it.
   nobrief: [3, CSS, '[data-build-grid] .sb-grid-head:not(:has([data-build-filter]))', '.sb-grid-head:not(:has([data-build-filter]))'],
   // Ask cannot grow for what was picked.
@@ -214,6 +218,16 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
       same(await p.evaluate(downThePage), '', 'also turned, where the row is longer than the screen');
       await p.setViewportSize({ width: 390, height: 844 }); await back(p); await p.waitForTimeout(150);
       same(await p.evaluate(() => [document.querySelector('.tc-phone-title').textContent, document.querySelectorAll('tr.tc-row-work').length, [...document.querySelectorAll('tr[data-row]')].filter((n) => n.checkVisibility()).length].join()), 'Late orders,0,4', 'one press back closes the record and shows the cards');
+      const both = tables({ ...META, build_briefs: 'on' }); both.silo_builds[0].spec.blocks[0].pay = { column: 'Vendor', is: ['Harbor Mill'] };
+      const d = await open(SIZES[0], '', { ...META, build_briefs: 'on' }, { silo_builds: both.silo_builds });
+      await GO.tracker(d);
+      await d.locator('tr[data-row="PO-1042"] .tc-phone-open').click();
+      await d.waitForSelector('.sb-side');
+      await d.locator('tr.is-phone-open .tc-row-open').first().click();
+      await d.waitForSelector('tr.tc-row-work .bcn-btn');
+      await back(d); await d.waitForTimeout(600);
+      same(await d.evaluate(() => [document.querySelector('.tc-phone-title').textContent, document.querySelectorAll('tr.tc-row-work, .sb-side').length, [...document.querySelectorAll('tr[data-row]')].filter((n) => n.checkVisibility()).length].join()), 'Late orders,0,4', "and with the row's own panel open too, both close");
+      await d.close();
       await p.close();
       const b = await open(SIZES[0], '&board=' + BOARD);
       await GO.board(b);

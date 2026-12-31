@@ -101,9 +101,10 @@
   function closeRow(b) {
     var key = b.dataset.phoneRow, m = scroller();
     delete b.dataset.phoneRow; b.phoneSide = false;
-    press(b.querySelector('[data-side-close]'));
-    // A record opened under its row closes by its own press, or its row would open again.
+    // A record opened under its row closes by its own press, or its row would open again, and before
+    // the side panel's, which draws the table afresh.
     press(b.querySelector('tr:has(+ tr.tc-row-work) .tc-row-open[aria-expanded="true"]'));
+    press(b.querySelector('[data-side-close]'));
     sync();
     if (m) m.scrollTop = b.phoneAt || 0;
     var tr = key && rowOf(b, key), x = tr && tr.querySelector('.tc-phone-open'); if (x) x.focus({ preventScroll: true });
