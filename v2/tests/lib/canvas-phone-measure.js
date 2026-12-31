@@ -26,8 +26,10 @@ const downThePage = async () => {
     await new Promise((r) => requestAnimationFrame(r));
     const a = document.querySelector('.tc-bottom .tc-cmd input').getBoundingClientRect(), h = document.querySelector('.tc-bar-top').getBoundingClientRect();
     const at = (x, yy) => document.elementFromPoint(x, yy);
-    if (!(a.height > 20 && a.bottom <= innerHeight && at(a.left + 20, a.top + a.height / 2)?.closest('.tc-bottom'))) out.push('Ask is gone at ' + Math.round(main.scrollTop));
-    if (!(h.top >= -0.5 && at(h.left + 60, h.top + 26)?.closest('.tc-bar-top'))) out.push('the header is gone at ' + Math.round(main.scrollTop));
+    // What stands there instead, for whoever reads the failure.
+    const under = (r, x, yy) => { const n = at(x, yy); return ` (${Math.round(r.left)},${Math.round(r.top)}, under ${n ? n.tagName.toLowerCase() + '.' + n.className : 'nothing'})`; };
+    if (!(a.height > 20 && a.bottom <= innerHeight && at(a.left + 20, a.top + a.height / 2)?.closest('.tc-bottom'))) out.push('Ask is gone at ' + Math.round(main.scrollTop) + under(a, a.left + 20, a.top + a.height / 2));
+    if (!(h.top >= -0.5 && at(h.left + 60, h.top + 26)?.closest('.tc-bar-top'))) out.push('the header is gone at ' + Math.round(main.scrollTop) + under(h, h.left + 60, h.top + 26));
     if (main.scrollTop + main.clientHeight >= main.scrollHeight - 1) break;
   }
   main.scrollTop = 0;
@@ -35,4 +37,13 @@ const downThePage = async () => {
 };
 const problems = (m) => [m.sideways > 1 && 'sideways ' + m.sideways, m.small.length && 'small: ' + m.small.join(', '), m.letters.length && 'letters: ' + m.letters.join(', '), m.off.length && 'off the side: ' + m.off.join(', ')].filter(Boolean).join('; ');
 
-module.exports = { measure, downThePage, problems };
+/** A review's foot ends its form, or stands on Ask while the form goes on under
+ * it; anywhere else and it covers what is being filled in. */
+const footPlace = () => {
+  const foot = [...document.querySelectorAll('.tc-review-foot')].find((n) => n.checkVisibility()), ask = document.querySelector('.tc-bottom').getBoundingClientRect();
+  if (!foot) return 'no foot';
+  const f = foot.getBoundingClientRect(), form = foot.closest('.tc-review').getBoundingClientRect(), want = Math.min(form.bottom, ask.top);
+  return Math.abs(f.bottom - want) <= 2 ? '' : `the send's line ends at ${Math.round(f.bottom)}, not ${Math.round(want)}`;
+};
+
+module.exports = { measure, downThePage, problems, footPlace };
