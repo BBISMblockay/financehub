@@ -711,6 +711,7 @@ await test('a do-not-contact list that cannot be read stops the scan: nobody is 
   await s.call({ filters: { minOrders: 2 } });
   await s.settle();
   assert.equal(s.searches.length, 0, 'nothing is searched');
+  assert.equal(s.service.tables.affiliate_customer_social.length, 0, 'nor lined up');
   assert.equal(s.modelCalls.length, 0);
   const scan = s.service.tables.affiliate_customer_scans[0];
   assert.equal(scan.status, 'error');

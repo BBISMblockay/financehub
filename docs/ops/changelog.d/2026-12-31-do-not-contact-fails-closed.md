@@ -6,4 +6,5 @@
 - Consent, do-not-contact and team are checked again just before every batch of searches (name, email
   username and follower count) and before profiles go to the AI model. Before, a customer listed after being
   queued could still be searched.
+- An address typed into the list with capital letters now counts. The scan compared it exactly before.
 - A search already sent to the provider is not recalled.
