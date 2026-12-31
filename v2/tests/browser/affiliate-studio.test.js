@@ -708,6 +708,14 @@ if (MUT) {
   const on = ['..', '../..', '../../..'].map((up) => path.join(__dirname, up, file)).filter((p) => fs.existsSync(p));
   if (!on.some((p) => fs.readFileSync(p, 'utf8').includes(from))) stale(MUT, file);
 }
+// The flow is PARTS stretches that each open their own pages. A run always goes
+// through every one of them; V2_TEST_START only says which comes first, so a
+// guard can begin where it is known to be caught instead of minutes earlier.
+// A wrong start costs time, never a result.
+const PARTS = 11;
+const START = Number(process.env.V2_TEST_START || 0);
+assert.ok(Number.isInteger(START) && START >= 0 && START < PARTS, `No part ${process.env.V2_TEST_START} to start at`);
+const order = [...Array(PARTS).keys()].sort((a, b) => (b === START) - (a === START) || a - b);
 const transform = (rel, source) => {
   // Every plain run re-checks EVERY mutation's pattern against the file it
   // belongs to. A sweep only asks "did the suite fail?", so a pattern that has
@@ -995,7 +1003,25 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     return page;
   };
   const errors = [];
+  const ran = [];
+  // For affiliate-studio.starts.json, which says where each guard begins.
+  if (MUT) process.on('exit', () => console.log(`  Ended in part ${order[ran.length] ?? 'none'}, having started at ${START}`));
   try {
+    // Not indented, so the flow below keeps its history.
+    // What a browser remembers after the first part, which every later one leans
+    // on; the first part itself needs a browser that has never been here.
+    const remembers = async (saved) => {
+      const blank = await suite.context.newPage();
+      await blank.goto(`${suite.base}/v2/avatar.js`);
+      await blank.evaluate((all) => { localStorage.clear(); for (const [k, v] of Object.entries(all)) localStorage.setItem(k, v); }, saved);
+      await blank.close();
+    };
+    for (const part of order) {
+    if (START && part === START) {
+      await remembers({ 'silo.affiliates.view': 'tiles', [`silo.affiliates.autorefresh.${PROG}`]: String(Date.now()),
+        [`silo.affiliates.discoveryseen.${CO}.test-user`]: String(Date.now()) });
+    }
+    if (START && part === 0) await remembers({});
     // ── staff page, as a manager ──────────────────────────────────────────
     const AD_IMG = `${CO}/${'ab12'.repeat(16)}.jpg`;
     const PHOTO_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -1007,6 +1033,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       if (body.action === 'import') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kept: 2, prospects_new: 2, prospects_updated: 0, skipped_minors: 1, skipped_not_profile: 0, suppressed_skipped: 0 }) });
       return route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ run_id: 'r9' }) });
     });
+    if (part === 0) {
     const page = await suite.open('/v2/affiliates/index.html', tables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true,
       ad_studio_ads: () => [
         { ad_id: 'ad1', ad_name: 'Mud season v2', title: 'Mud season', body: 'Grip that holds.', link_path: '/products/mud-shoe', image_path: `test-company/${'ab12'.repeat(16)}.jpg`, image_shared_by: 1, recent_spend: 50, last_day: '2026-11-08', effective_status: 'ACTIVE' },
@@ -1551,6 +1578,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('before 20261111020000, settings has no outreach message box (saving still works)', !(await page.$('#pOutBody')));
     await page.close();
 
+    ran.push(0); }
+    if (part === 1) {
     // ── onboarding invites: added by hand or applied => emailed ─────────
     {
       const inviteTables = { ...tables, affiliate_prospects: [
@@ -2023,6 +2052,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.not(await text(nomoney, '#overviewBody'), 'payout to approve', 'someone who cannot approve money is not asked to');
     await nomoney.close();
 
+    ran.push(1); }
+    if (part === 2) {
     // ── no logic buttons: the nightly run and automatic emails do it ──────
     const PX = '66666666-6666-4666-8666-666666666666';
     const autoMail = await suite.open('/v2/affiliates/index.html',
@@ -2439,6 +2470,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.has(await text(member, '#status'), 'You can view Affiliate Studio', 'the page says why the buttons are missing');
     await member.close();
 
+    ran.push(2); }
     // ── join page ─────────────────────────────────────────────────────────
     const calls = [];
     const claimed = new Set();
@@ -2527,6 +2559,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await suite.context.route('https://cdn.invalid/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
     await suite.context.route('https://www.paypalobjects.com/**', (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="88" height="24"/>' }));
     await suite.context.route('https://evil.test/**', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
+    if (part === 3) {
     const join = await suite.open('/v2/affiliates/join.html?t=' + 'S'.repeat(43), {}, { ready: () => !!document.getElementById('form') });
     join.on('pageerror', (e) => errors.push(e.message));
     R.ok('the token is removed from the address bar', !(await join.evaluate(() => location.search.includes('t='))))
@@ -2851,6 +2884,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('only an owner is offered the upload', await viewer.$eval('#btnLogo', (b) => b.disabled));
     await viewer.close();
 
+    ran.push(3); }
+    if (part === 4) {
     // ── the PayPal rail (20261113040000) ──────────────────────────────────
     // The page's job here is to never offer a second payment for the same
     // commission. The database refuses one anyway; the UI must not invite it.
@@ -3383,6 +3418,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       (await ppFail.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.body?.action === 'send').length)) === 1);
     await ppFail.close();
 
+    ran.push(4); }
     // ── Home: one press per queue row, and what runs on its own ───────────
     // Blake, 2026-11-13: "I shouldn't have to press so many buttons to move
     // along the flow." Each row that can be finished from Home carries the
@@ -3398,6 +3434,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       affiliate_balances_v: [...tables.affiliate_balances_v,
         { company_entity_id: CO, program_id: PROG, affiliate_id: AFF_Q, currency: 'USD', earned_cents: 900, refund_adjustment_cents: null, claimed_cents: 0, paid_cents: 0, unclaimed_cents: 900 },
         { company_entity_id: CO, program_id: PROG, affiliate_id: 'other-cur', currency: 'CAD', earned_cents: 900, refund_adjustment_cents: null, claimed_cents: 0, paid_cents: 0, unclaimed_cents: 900 }] };
+    if (part === 5) {
     const home = await suite.open('/v2/affiliates/index.html', qTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
     home.on('pageerror', (e) => errors.push(e.message));
     await toProgram(home);
@@ -3749,6 +3786,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.not(await text(noSeed, '#status'), 'did not load', 'a missing seeding table is not reported as a failure');
     await noSeed.close();
 
+    ran.push(5); }
     // ── Content, tick-box queues and Comms (20261117050000) ──────────────
     const ctTables = { ...qTables,
       affiliate_programs: [{ ...qTables.affiliate_programs[0], content_bonus_cents: 2500, outreach_subject: null, outreach_body: null }],
@@ -3764,6 +3802,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     const ctRpc = { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true,
       affiliate_content_decide: (args) => ({ decided: args.p_ids.length, skipped: 0, bonus_cents: args.p_decision === 'use' ? 2500 * args.p_ids.length : 0 }),
       affiliate_approve_payout: () => ({}) };
+    if (part === 6) {
     const ct = await suite.open('/v2/affiliates/index.html', ctTables, { ready, rpc: ctRpc });
     ct.on('pageerror', (e) => errors.push(e.message));
     await toProgram(ct);
@@ -4573,6 +4612,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await ct.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'rpc:affiliate_approve_payout'), null, { timeout: 5000 });
     R.eq(await ct.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'rpc:affiliate_approve_payout').map((q) => q.args.p_payout)), ['po2'], 'only the ticked payout is approved');
     await ct.close();
+    ran.push(6); }
+    if (part === 7) {
     // A manager who cannot approve payouts may approve content, never pay its bonus.
     const ctNoMoney = await suite.open('/v2/affiliates/index.html', ctTables, { ready, rpc: { ...ctRpc, can_approve_affiliate_commissions: false } });
     ctNoMoney.on('pageerror', (e) => errors.push(e.message));
@@ -5105,6 +5146,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.eq(emptied.p_affiliates, [], 'ticking nobody hands the share back to everyone, named as such');
       await nm.close();
     }
+    ran.push(7); }
+    if (part === 8) {
     // A named recipient the dialog cannot show -- here one who has left the
     // program -- is not dropped by a save of the boxes it did show.
     {
@@ -5566,6 +5609,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await cu.close();
     }
 
+    ran.push(8); }
+    if (part === 9) {
     // ── Your Customers: the four ways Add to outreach can go wrong ────────
     // All four come from the same fact: there are TWO writes per customer and
     // a browser has no transaction, so every one of these is about what the
@@ -6094,6 +6139,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       }
     }
 
+    ran.push(9); }
+    if (part === 10) {
     // People sit above programs (Blake 2026-11-24: "people is above
     // programs"). Discovery lists everybody found, in any program, once each,
     // with a line per program; the picker is hidden; a button works in the
@@ -6412,7 +6459,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.ok('and that tab draws once its read lands', /[a-z]/i.test(await text(early, '#outreachBody')));
       await early.close();
     }
+    ran.push(10); }
+    }
 
+    R.eq(ran, order, 'every part of the flow ran, once');
     R.eq(errors, [], 'no page errors on any affiliate page');
     R.ok('the whole flow ran to the end', true);
   } finally {
