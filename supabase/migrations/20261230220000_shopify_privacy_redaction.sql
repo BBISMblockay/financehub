@@ -16,6 +16,8 @@
 --                             picks only rows that still hold a person, so a
 --                             run that dies resumes by being called again.
 --                             Given a company, it touches that company alone
+--   shopify_redaction_guard   (trigger) a sync that fetched the person before
+--                             the erasure cannot write them back after it
 --   shopify_settle_redacted_customers   (internal) the derived copies
 --
 -- Scope rules:
@@ -56,6 +58,8 @@ create index if not exists shopify_orders_shop_customer_idx
 -- reopened_at does not cover it: a reinstall whose uninstall SILO never heard
 -- about leaves the row active throughout.
 alter table public.shopify_connections add column if not exists authorized_at timestamptz;
+-- Members read this table column by column; a new column starts ungranted.
+grant select (authorized_at) on public.shopify_connections to authenticated;
 -- No backfill: reopened_at and created_at stand in for the rows before this
 -- one, and touching every row would wipe updated_by (its trigger stamps it).
 
@@ -134,6 +138,84 @@ begin
   return v_shut || jsonb_build_object('applied', coalesce((v_mirror ->> 'applied')::boolean, false),
     'reason', case when v_later then 'reinstalled_since' else v_mirror ->> 'reason' end);
 end $$;
+
+-- What has been erased, so a sync that fetched it earlier cannot write it back.
+-- Holds no name or address: a customer or order id, or a hash of the address.
+--   customer  that Shopify customer, for good (Shopify gives a returning
+--             person a new id)
+--   order     that order, for good
+--   email     records made before the erasure; a later purchase is new.
+--             guest_only: the request named an id, so a record belonging to
+--             another customer with the same address is not this person's
+--   shop      everything from the store, for one company, while that company
+--             has no live connection to it. A reinstall lifts it
+create table if not exists public.shopify_redaction_fences (
+  id bigint generated always as identity primary key,
+  shop_domain text not null,
+  erased_company_id uuid references public.entities(id) on delete cascade,
+  kind text not null check (kind in ('customer', 'order', 'email', 'shop')),
+  value text not null,
+  guest_only boolean not null default false,
+  fenced_at timestamptz not null default clock_timestamp(),
+  check ((kind = 'shop') = (erased_company_id is not null))
+);
+create unique index if not exists shopify_redaction_fences_key on public.shopify_redaction_fences (shop_domain, kind, value);
+alter table public.shopify_redaction_fences enable row level security;
+revoke all on public.shopify_redaction_fences from public, anon, authenticated;
+
+create or replace function public.shopify_redaction_email_key(p_shop text, p_email text)
+returns text language sql immutable set search_path = public as $$
+  select encode(sha256(convert_to(p_shop || ':' || lower(btrim(p_email)), 'UTF8')), 'hex')
+$$;
+
+create or replace function public.shopify_redaction_fence(p_shop text, p_kind text, p_values text[], p_company uuid default null, p_guest_only boolean default false)
+returns void language sql security definer set search_path = public as $$
+  insert into shopify_redaction_fences (shop_domain, erased_company_id, kind, value, guest_only)
+  select distinct p_shop, p_company, p_kind, v, p_guest_only from unnest(p_values) v where nullif(btrim(v), '') is not null
+  on conflict (shop_domain, kind, value) do update
+    set fenced_at = excluded.fenced_at, guest_only = shopify_redaction_fences.guest_only and excluded.guest_only
+$$;
+
+-- The write boundary. A writer holds the store's lock shared until it commits
+-- and an erasure takes it alone, so either the erasure sees the written row or
+-- the writer sees the fence. Never the gap between.
+create or replace function public.shopify_redaction_guard()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare v_order text; v_erased boolean;
+begin
+  perform pg_advisory_xact_lock_shared(hashtextextended('shopify_redaction:' || new.shop_domain, 0));
+  if not exists (select 1 from shopify_redaction_fences where shop_domain = new.shop_domain) then return new; end if;
+  if tg_table_name <> 'shopify_customers' then v_order := to_jsonb(new) ->> 'order_id'; end if;
+  select exists (
+    select 1 from shopify_redaction_fences f where f.shop_domain = new.shop_domain and (
+         (f.kind = 'customer' and f.value = new.customer_id)
+      or (f.kind = 'order' and f.value = v_order)
+      or (f.kind = 'email' and f.value = shopify_redaction_email_key(new.shop_domain, to_jsonb(new) ->> tg_argv[0])
+          and (not f.guest_only or new.customer_id is null)
+          and coalesce(new.shopify_created_at, '-infinity') <= f.fenced_at)
+      or (f.kind = 'shop' and f.erased_company_id = new.company_entity_id
+          and not exists (select 1 from shopify_connections c where c.company_entity_id = new.company_entity_id
+                            and c.shop_domain = new.shop_domain and c.is_active is not false
+                            and (c.access_token is not null or c.auth_method = 'client_credentials'))))
+  ) into v_erased;
+  if not v_erased then return new; end if;
+  if tg_table_name = 'shopify_customers' then return null; end if;
+  -- The sale stays; who it was does not.
+  new.customer_id := null; new.customer_email := null; new.customer_name := null;
+  if tg_table_name = 'shopify_draft_orders' then new.note := null; end if;
+  return new;
+end $$;
+drop trigger if exists shopify_redaction_guard on public.shopify_orders;
+create trigger shopify_redaction_guard before insert or update on public.shopify_orders for each row
+  when (new.customer_id is not null or new.customer_email is not null or new.customer_name is not null)
+  execute function public.shopify_redaction_guard('customer_email');
+drop trigger if exists shopify_redaction_guard on public.shopify_draft_orders;
+create trigger shopify_redaction_guard before insert or update on public.shopify_draft_orders for each row
+  when (new.customer_id is not null or new.customer_email is not null or new.customer_name is not null or new.note is not null)
+  execute function public.shopify_redaction_guard('customer_email');
+drop trigger if exists shopify_redaction_guard on public.shopify_customers;
+create trigger shopify_redaction_guard before insert or update on public.shopify_customers for each row
+  execute function public.shopify_redaction_guard('email');
 
 create or replace function public.shopify_drop_customer_prospects(p_ids uuid[])
 returns integer language plpgsql security definer set search_path = public as $$
@@ -241,6 +323,14 @@ begin
   return v_n;
 end $$;
 
+create or replace function public.shopify_redaction_log_payload(p_payload jsonb)
+returns jsonb language sql immutable set search_path = public as $$
+  select jsonb_strip_nulls(jsonb_build_object('shop_id', p_payload -> 'shop_id', 'shop_domain', p_payload -> 'shop_domain',
+    'customer', jsonb_build_object('id', p_payload #> '{customer,id}'), 'orders_to_redact', p_payload -> 'orders_to_redact',
+    'orders_requested', p_payload -> 'orders_requested', 'data_request', p_payload -> 'data_request',
+    'matched_by_email', p_payload -> 'matched_by_email', 'erased', true))
+$$;
+
 create or replace function public.shopify_redact_customer(
   p_shop text, p_customer_id text default null, p_email text default null, p_order_ids text[] default '{}')
 returns jsonb language plpgsql security definer set search_path = public as $$
@@ -251,6 +341,7 @@ declare
   v_companies uuid[];
   v_company uuid;
   v_ids text[]; v_emails text[]; v_order_rows bigint[]; v_draft_rows bigint[]; v_keys text[]; v_more text[];
+  v_all_ids text[] := '{}'; v_all_emails text[] := '{}';
   n_orders integer := 0; n_drafts integer := 0; n_customers integer := 0; n_copies integer := 0; n integer;
 begin
   if nullif(btrim(p_shop), '') is null then raise exception 'shopify_redact_customer: shop is required'; end if;
@@ -258,6 +349,10 @@ begin
     raise exception 'shopify_redact_customer: nothing identifies the customer';
   end if;
   perform pg_advisory_xact_lock(hashtext('shopify_privacy_redaction'));
+  perform pg_advisory_xact_lock(hashtextextended('shopify_redaction:' || p_shop, 0));
+  perform shopify_redaction_fence(p_shop, 'customer', array[v_id]);
+  perform shopify_redaction_fence(p_shop, 'order', v_orders);
+  perform shopify_redaction_fence(p_shop, 'email', array[shopify_redaction_email_key(p_shop, v_email)], null, v_id is not null);
   select array_agg(id) into v_companies from entities;
 
   foreach v_company in array coalesce(v_companies, '{}') loop
@@ -278,6 +373,11 @@ begin
        where company_entity_id = v_company and shop_domain = p_shop and customer_id = any (v_ids) and email_lc is not null;
     end if;
 
+    perform shopify_redaction_fence(p_shop, 'customer', v_ids);
+    perform shopify_redaction_fence(p_shop, 'email', array(select shopify_redaction_email_key(p_shop, e) from unnest(v_emails) e), null, v_id is not null);
+
+    -- With an id, an address finds only records that name nobody else: the
+    -- same address can belong to a second customer.
     -- Three reads, one per index, rather than one OR that can use none.
     select array_agg(distinct x.id), array_agg(distinct x.k) into v_order_rows, v_keys from (
       select o.id, coalesce(nullif(lower(btrim(o.customer_email)), ''), 'cid:' || o.customer_id) k from shopify_orders o
@@ -287,6 +387,7 @@ begin
        where o.company_entity_id = v_company and o.shop_domain = p_shop
          and (o.customer_email is not null or o.customer_id is not null)
          and coalesce(nullif(lower(btrim(o.customer_email)), ''), 'cid:' || o.customer_id) = any (v_emails)
+         and (v_id is null or o.customer_id is null or o.customer_id = v_id)
       union all
       select o.id, coalesce(nullif(lower(btrim(o.customer_email)), ''), 'cid:' || o.customer_id) from shopify_orders o
        where o.company_entity_id = v_company and o.shop_domain = p_shop and o.order_id = any (v_orders)
@@ -294,7 +395,7 @@ begin
     select array_agg(d.id), array_agg(coalesce(nullif(lower(btrim(d.customer_email)), ''), 'cid:' || d.customer_id))
       into v_draft_rows, v_more from shopify_draft_orders d
      where d.company_entity_id = v_company and d.shop_domain = p_shop
-       and (d.customer_id = any (v_ids) or lower(btrim(d.customer_email)) = any (v_emails) or d.order_id = any (v_orders))
+       and (d.customer_id = any (v_ids) or (lower(btrim(d.customer_email)) = any (v_emails) and (v_id is null or d.customer_id is null or d.customer_id = v_id)) or d.order_id = any (v_orders))
        and (d.customer_id is not null or d.customer_email is not null or d.customer_name is not null or d.note is not null);
     v_keys := coalesce(v_keys, '{}') || coalesce(v_more, '{}') || v_emails
               || array(select 'cid:' || i from unnest(v_ids) i);
@@ -308,7 +409,7 @@ begin
     with gone as (
       delete from shopify_customers
        where company_entity_id = v_company and shop_domain = p_shop
-         and (customer_id = any (v_ids) or email_lc = any (v_emails))
+         and (customer_id = any (v_ids) or (v_id is null and email_lc = any (v_emails)))
       returning email_lc)
     select count(*)::int, array_agg(email_lc) into n, v_more from gone;
     n_customers := n_customers + n;
@@ -318,7 +419,17 @@ begin
        or exists (select 1 from shopify_connections c where c.company_entity_id = v_company and c.shop_domain = p_shop) then
       n_copies := n_copies + shopify_settle_redacted_customers(v_company, v_keys || coalesce(v_more, '{}'));
     end if;
+    v_all_ids := v_all_ids || v_ids; v_all_emails := v_all_emails || v_emails;
   end loop;
+  -- Earlier requests about this person kept what Shopify sent. What is left
+  -- says that a request came and for which record, and no longer who.
+  update shopify_compliance_requests q
+     set payload = shopify_redaction_log_payload(q.payload)
+   where q.shop_domain = p_shop and q.topic like 'customers/%'
+     and (q.payload #>> '{customer,id}' = any (v_all_ids)
+          or (lower(btrim(q.payload #>> '{customer,email}')) = any (v_all_emails)
+              and (v_id is null or q.payload #>> '{customer,id}' is null)))
+     and q.payload is distinct from shopify_redaction_log_payload(q.payload);
   return jsonb_build_object('orders', n_orders, 'drafts', n_drafts, 'customers', n_customers, 'copies', n_copies,
                             'rows', n_orders + n_drafts + n_customers + n_copies);
 end $$;
@@ -334,6 +445,7 @@ begin
   if nullif(btrim(p_shop), '') is null then raise exception 'shopify_redact_shop_step: shop is required'; end if;
   if p_limit is null or p_limit not between 1 and 5000 then raise exception 'shopify_redact_shop_step: limit must be 1..5000'; end if;
   perform pg_advisory_xact_lock(hashtext('shopify_privacy_redaction'));
+  perform pg_advisory_xact_lock(hashtextextended('shopify_redaction:' || p_shop, 0));
 
   -- Held until this batch commits: a store reconnecting right now waits, and
   -- the next batch sees it and stops.
@@ -344,6 +456,14 @@ begin
    where shop_domain = p_shop and is_active is not false
      and (access_token is not null or auth_method = 'client_credentials');
   select coalesce(array_agg(id), '{}') into v_companies from entities where id <> all (v_kept) and id = coalesce(p_company, id);
+  -- Only companies that ever held the store: each fence is read on every write.
+  insert into shopify_redaction_fences (shop_domain, erased_company_id, kind, value)
+  select p_shop, e, 'shop', e::text from unnest(v_companies) e
+   where exists (select 1 from shopify_connections c where c.company_entity_id = e and c.shop_domain = p_shop)
+      or exists (select 1 from shopify_orders o where o.company_entity_id = e and o.shop_domain = p_shop)
+      or exists (select 1 from shopify_customers c where c.company_entity_id = e and c.shop_domain = p_shop)
+      or exists (select 1 from shopify_draft_orders d where d.company_entity_id = e and d.shop_domain = p_shop)
+  on conflict (shop_domain, kind, value) do update set fenced_at = excluded.fenced_at;
 
   select coalesce(array_agg(id), '{}'), coalesce(jsonb_agg(jsonb_build_array(c, k)), '[]') into v_order_rows, v_pairs from (
     select id, company_entity_id c, coalesce(nullif(lower(btrim(customer_email)), ''), 'cid:' || customer_id) k
@@ -383,6 +503,12 @@ begin
   -- all cannot still hold copies of one: this catches a copy whose order was
   -- edited or blanked before, whose key no batch above could see.
   if v_done then
+    -- A request logged against no company is the store's own; one logged
+    -- against a company that keeps the store is still that company's to answer.
+    update shopify_compliance_requests q set payload = shopify_redaction_log_payload(q.payload) - 'customer'
+     where q.shop_domain = p_shop and q.topic like 'customers/%'
+       and (q.company_entity_id = any (v_companies) or (q.company_entity_id is null and cardinality(v_kept) = 0 and p_company is null))
+       and q.payload is distinct from shopify_redaction_log_payload(q.payload) - 'customer';
     for v_company in
       select c.id from (
         select company_entity_id id from shopify_connections where shop_domain = p_shop
@@ -411,6 +537,8 @@ begin
 end $$;
 
 revoke all on function public.shopify_drop_customer_prospects(uuid[]) from public, anon, authenticated, service_role;
+revoke all on function public.shopify_redaction_fence(text, text, text[], uuid, boolean), public.shopify_redaction_guard(),
+  public.shopify_redaction_email_key(text, text), public.shopify_redaction_log_payload(jsonb) from public, anon, authenticated, service_role;
 revoke all on function public.shopify_settle_redacted_customers(uuid, text[]) from public, anon, authenticated, service_role;
 revoke all on function public.shopify_close_uninstalled(text, text, timestamptz) from public, anon, authenticated;
 grant execute on function public.shopify_close_uninstalled(text, text, timestamptz) to service_role;

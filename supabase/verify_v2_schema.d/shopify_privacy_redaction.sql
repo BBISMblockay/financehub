@@ -12,9 +12,15 @@ select 'Shopify privacy requests erase every copy' as check_name,
            select 1 from pg_proc p cross join (values ('anon'), ('authenticated')) r(role)
             where p.pronamespace = 'public'::regnamespace
               and p.proname in ('shopify_redact_customer', 'shopify_redact_shop_step', 'shopify_close_uninstalled', 'shopify_app_uninstalled',
-                                'shopify_settle_redacted_customers', 'shopify_drop_customer_prospects')
+                                'shopify_settle_redacted_customers', 'shopify_drop_customer_prospects',
+                                'shopify_redaction_fence')
               and has_function_privilege(r.role, p.oid, 'execute'))
            then 'CRITICAL: a client role can erase a store''s customers'
+         when has_table_privilege('authenticated', to_regclass('public.shopify_redaction_fences'), 'select, insert, update, delete')
+           then 'CRITICAL: a client role can read or lift an erasure'
+         when (select count(*) from pg_trigger where tgname = 'shopify_redaction_guard' and tgenabled <> 'D'
+                 and tgrelid in (to_regclass('public.shopify_orders'), to_regclass('public.shopify_draft_orders'), to_regclass('public.shopify_customers'))) < 3
+           then 'BROKEN: a running sync can write an erased customer back'
          when not exists (select 1 from pg_trigger where tgrelid = to_regclass('public.shopify_connections')
                             and tgname = 'shopify_connections_authorized' and tgenabled <> 'D')
            then 'BROKEN: a reinstalled store is no longer told apart from the install it replaced'

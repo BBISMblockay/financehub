@@ -11,6 +11,8 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { readFile, writeFile, rm } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
+import { SCHEMA } from './shopify-privacy-schema.mjs';
+
 const root = new URL('../../', import.meta.url);
 const read = (p) => readFile(new URL(p, root), 'utf8');
 const MIG = 'supabase/migrations/20261230220000_shopify_privacy_redaction.sql';
@@ -27,6 +29,22 @@ const MUTATIONS = {
   'other-shop-by-email': [MIG, "where o.company_entity_id = v_company and o.shop_domain = p_shop\n         and (o.customer_email", 'where o.company_entity_id = v_company\n         and (o.customer_email'],
   'unrelated-company': [MIG, 'if cardinality(coalesce(v_order_rows', 'if true or cardinality(coalesce(v_order_rows'],
   'sent-id-widened': [MIG, 'if v_id is null and v_email is not null then', 'if v_email is not null then'],
+  'id-not-first': [MIG, 'or (v_id is null and email_lc = any (v_emails)))', 'or email_lc = any (v_emails))'],
+  'order-id-not-first': [MIG, ' and (v_id is null or o.customer_id is null or o.customer_id = v_id)', ''],
+  'draft-id-not-first': [MIG, ' and (v_id is null or d.customer_id is null or d.customer_id = v_id)', ''],
+  'fence-hits-other-customer': [MIG, ' and (not f.guest_only or new.customer_id is null)', ''],
+  'fence-off': [MIG, 'if not v_erased then return new; end if;', 'return new;'],
+  'fence-no-order': [MIG, "      or (f.kind = 'order' and f.value = v_order)\n", ''],
+  'fence-no-email': [MIG, "(f.kind = 'email' and f.value", "(f.kind = 'none' and f.value"],
+  'fence-forever': [MIG, "and coalesce(new.shopify_created_at, '-infinity') <= f.fenced_at", ''],
+  'fence-no-shop': [MIG, "(f.kind = 'shop' and f.erased", "(f.kind = 'none' and f.erased"],
+  'fence-ignores-reinstall': [MIG, "          and not exists (select 1 from shopify_connections c where c.company_entity_id = new.company_entity_id", "          and not exists (select 1 from shopify_connections c where false and c.company_entity_id = new.company_entity_id"],
+  'fence-other-company': [MIG, 'and f.erased_company_id = new.company_entity_id\n          and not exists (select 1 from shopify_connections c where c.company_entity_id = new.company_entity_id', 'and not exists (select 1 from shopify_connections c where c.company_entity_id = f.erased_company_id'],
+  'old-log-kept': [MIG, "and (q.payload #>> '{customer,id}' = any (v_all_ids)", "and false and (q.payload #>> '{customer,id}' = any (v_all_ids)"],
+  'old-log-email': [MIG, "= any (v_all_emails)\n", "= any (v_all_emails) and false\n"],
+  'shop-log-kept': [MIG, "and (q.company_entity_id = any (v_companies) or", "and false and (q.company_entity_id = any (v_companies) or"],
+  'new-column-ungranted': [MIG, 'grant select (authorized_at) on public.shopify_connections to authenticated;', ''],
+  'fences-readable': [MIG, 'revoke all on public.shopify_redaction_fences from public, anon, authenticated;', 'grant select on public.shopify_redaction_fences to authenticated;'],
   'copies-kept': [MIG, 'delete from affiliate_customer_social\n', 'delete from affiliate_customer_social where false and id is not null and exists (select 1 from affiliate_customer_social\n'],
   'shared-deleted': [MIG, 'and customer_key <> all (v_held);', ';'],
   'shared-stale': [MIG, 'set customer_id = a.customer_id, email_lc = a.email_lc, name_lc = silo_name_key(a.customer_name),', 'set email_lc = a.email_lc,'],
@@ -86,51 +104,7 @@ const pg = new PGlite();
 const q = async (sql, p = []) => (await pg.query(sql, p)).rows;
 const one = async (sql, p) => Object.values((await q(sql, p))[0])[0];
 
-// Production's columns, constraints and cascades for the tables this touches
-// (pg_attribute / pg_constraint, 2026-12-30), less columns nothing here reads.
-await pg.exec(`
-create role anon; create role authenticated; create role service_role bypassrls;
-create table entities(id uuid primary key);
-create table shopify_connections(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null references entities(id),
-  shop_domain text not null, access_token text, auth_method text, oauth_app text, is_active boolean not null default true, sync_enabled boolean not null default true,
-  token_expires_at timestamptz, refresh_token text, refresh_token_expires_at timestamptz, scopes_checked_at timestamptz,
-  reopened_at timestamptz, created_at timestamptz not null default now(), unique (company_entity_id, shop_domain));
-create function stamp_reopened() returns trigger language plpgsql as $$ begin new.reopened_at := now(); return new; end $$;
-create trigger shopify_connections_reopened before update of is_active on shopify_connections for each row
-  when (old.is_active is not true and new.is_active is true) execute function stamp_reopened();
-create table shopify_client_credentials(connection_id uuid primary key references shopify_connections(id) on delete cascade, client_id text, client_secret text);
-create table shopify_orders(id bigint generated by default as identity primary key, company_entity_id uuid not null, shop_domain text not null, order_id text not null,
-  customer_id text, customer_email text, customer_name text, total_price numeric not null default 0, cancelled_at timestamptz,
-  shopify_created_at timestamptz default now(), unique (shop_domain, order_id, company_entity_id));
-create table shopify_draft_orders(id bigint generated by default as identity primary key, company_entity_id uuid not null, shop_domain text not null, draft_order_id text not null,
-  customer_id text, customer_email text, customer_name text, note text, order_id text, total_price numeric not null default 0);
-create table shopify_customers(id bigint generated by default as identity primary key, company_entity_id uuid not null, shop_domain text not null, customer_id text not null,
-  email text, email_lc text generated always as (lower(btrim(email))) stored, phone text, customer_name text, city text, email_consent_state text,
-  shopify_updated_at timestamptz default now(), unique (company_entity_id, shop_domain, customer_id));
-create table company_customer_profiles(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, customer_key text not null, customer_id text, email_lc text,
-  name_lc text, first_name_lc text, last_name_lc text, order_count int not null default 0, orders_recent int not null default 0, first_order_at timestamptz, last_order_at timestamptz,
-  lifetime_spend numeric not null default 0, updated_at timestamptz not null default now(), email_consent_state text, unique (company_entity_id, customer_key));
-create table affiliate_customer_social(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, customer_key text not null, email_lc text, display_name text,
-  city text, query text, unique (company_entity_id, customer_key));
-create table affiliates(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, contact_email text, from_prospect_id uuid, unique (id, company_entity_id));
-create table affiliate_prospects(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, display_name text, handle text, profile_url text, contact_email text,
-  source text not null, status text not null default 'new', customer_match_status text not null default 'unknown', customer_match_score numeric, customer_match_basis text, customer_match_key text,
-  customer_match_customer_id text, customer_order_count int, customer_last_order_at timestamptz, customer_lifetime_spend numeric, customer_matched_at timestamptz,
-  unique (id, company_entity_id), check (customer_match_score is null or customer_match_basis is not null));
-alter table affiliates add foreign key (from_prospect_id, company_entity_id) references affiliate_prospects(id, company_entity_id) on delete set null (from_prospect_id);
-create table affiliate_access_tokens(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, affiliate_id uuid references affiliates(id) on delete cascade,
-  prospect_id uuid references affiliate_prospects(id) on delete cascade, check (affiliate_id is not null or prospect_id is not null),
-  foreign key (prospect_id, company_entity_id) references affiliate_prospects(id, company_entity_id));
-create table affiliate_outreach_drafts(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, prospect_id uuid not null references affiliate_prospects(id) on delete cascade,
-  recipient_email text, body text, foreign key (prospect_id, company_entity_id) references affiliate_prospects(id, company_entity_id));
-create table affiliate_prospect_observations(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, prospect_id uuid not null references affiliate_prospects(id) on delete cascade, payload jsonb);
-create table affiliate_suppressions(id uuid primary key default gen_random_uuid(), company_entity_id uuid, value_normalized text);
-create table shopify_compliance_requests(id uuid primary key default gen_random_uuid(), received_at timestamptz not null default clock_timestamp(), topic text not null, shop_domain text,
-  company_entity_id uuid references entities(id), action text not null, status text not null, rows_redacted int, payload jsonb not null, note text, handled_at timestamptz);
-create function silo_name_key(p_name text) returns text language sql immutable as $$
-  select nullif(btrim(regexp_replace(regexp_replace(lower(coalesce(p_name, '')), '[^a-z0-9''\\- ]+', ' ', 'g'), '\\s+', ' ', 'g')), '') $$;
-alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
-`);
+await pg.exec(SCHEMA);
 // The subscription mirror: its table's columns, and the shipped function.
 await pg.exec(`create table shopify_app_subscriptions(company_entity_id uuid primary key, shop_domain text, shop_gid text, subscription_gid text, plan_handle text,
   plan_name text, status text, trial_ends_at timestamptz, cycle_start_at timestamptz, cycle_end_at timestamptz, price_amount numeric, price_currency text, is_test boolean, raw jsonb, synced_at timestamptz)`);
@@ -147,7 +121,7 @@ const env = { SHOPIFY_PUBLIC_CLIENT_ID: 'x', SHOPIFY_PUBLIC_CLIENT_SECRET: SECRE
 const HOUR = 3600e3, T0 = Date.now();
 const at = (h) => new Date(T0 + h * HOUR).toISOString();
 
-const wipe = () => pg.exec(`truncate shopify_app_subscriptions, shopify_connections, shopify_client_credentials, shopify_orders, shopify_draft_orders, shopify_customers, company_customer_profiles,
+const wipe = () => pg.exec(`truncate shopify_redaction_fences, shopify_app_subscriptions, shopify_connections, shopify_client_credentials, shopify_orders, shopify_draft_orders, shopify_customers, company_customer_profiles,
   affiliate_customer_social, affiliates, affiliate_prospects, affiliate_access_tokens, affiliate_outreach_drafts, affiliate_prospect_observations, affiliate_suppressions, shopify_compliance_requests cascade`);
 const connect = async (co, shop, o = {}) => {
   const c = { app: 'public', auth: 'oauth', token: 't', active: true, created: at(-500), ...o };
@@ -295,8 +269,51 @@ await test('an id that was sent is not widened to another customer with the same
   await connect(CO, S1);
   await customer(CO, S1, '7', 'ann@example.com', 'Ann Lee'); await customer(CO, S1, '9', 'ann@example.com', 'Old Owner');
   await order(CO, S1, 1, '7', 'ann@example.com', 'Ann Lee'); await order(CO, S1, 2, '9', 'owner@example.com', 'Old Owner');
+  await order(CO, S1, 3, '9', 'ann@example.com', 'Old Owner'); await order(CO, S1, 4, null, 'ann@example.com', 'Ann Lee');
+  await q(`insert into shopify_draft_orders (company_entity_id, shop_domain, draft_order_id, customer_id, customer_email, customer_name) values ($1,$2,'d9','9','ann@example.com','Old Owner'), ($1,$2,'d0',null,'ann@example.com','Ann Lee')`, [CO, S1]);
   await send('customers/redact', { shop_domain: S1, customer: { id: 7, email: 'ann@example.com' } });
-  assert.equal(await one(`select customer_name from shopify_orders where order_id='2'`), 'Old Owner');
+  const left = async () => {
+    assert.deepEqual((await q(`select order_id o, customer_name n from shopify_orders order by order_id`)).map((r) => [r.o, r.n]), [['1', null], ['2', 'Old Owner'], ['3', 'Old Owner'], ['4', null]]);
+    assert.deepEqual((await q(`select draft_order_id o, customer_name n from shopify_draft_orders order by 1`)).map((r) => [r.o, r.n]), [['d0', null], ['d9', 'Old Owner']]);
+    assert.deepEqual((await q('select customer_id from shopify_customers')).map((r) => r.customer_id), ['9']);
+  };
+  await left();
+  // The next sync writes the other customer again, and that still works.
+  await q(`update shopify_orders set customer_email = 'ann@example.com' where order_id = '3'`); await q(`update shopify_customers set phone = '556'`); await left();
+});
+
+await test('a sync that fetched the person before the erasure cannot write them back', async () => {
+  await fullPerson(); await send('customers/redact', { shop_domain: S1, customer: { id: 7, email: 'ann@example.com' }, orders_to_redact: [101] });
+  await q('delete from shopify_orders where order_id in ($1,$2)', ['101', '102']);
+  await order(CO, S1, 101, null, null, 'Ann Lee'); 
+  await q(`insert into shopify_orders (company_entity_id, shop_domain, order_id, customer_email, customer_name, total_price, shopify_created_at) values ($1,$2,'102','Ann@example.com','Ann Lee',10, now() - interval '1 day')`, [CO, S1]);
+  await order(CO, S1, 104, '7', 'new@example.com', 'Ann Lee');
+  await customer(CO, S1, '7', 'ann@example.com', 'Ann Lee');
+  await q(`update shopify_draft_orders set customer_name = 'Ann Lee', note = 'call Ann' where draft_order_id = 'd1'`);
+  await annGone(); assert.equal(await one('select note from shopify_draft_orders'), null);
+  assert.equal(await one('select sum(total_price)::int from shopify_orders'), 40, 'the sales are still written');
+  assert.doesNotMatch(JSON.stringify(await q('select * from shopify_redaction_fences')), /ann|example/i, 'the fence does not keep the person');
+});
+await test('a person who comes back after an erasure is a new customer', async () => {
+  await fullPerson(); await send('customers/redact', { shop_domain: S1, customer: { id: 7, email: 'ann@example.com' } });
+  await q(`insert into shopify_orders (company_entity_id, shop_domain, order_id, customer_email, customer_name, shopify_created_at) values ($1,$2,'900','ann@example.com','Ann Lee', now() + interval '1 day')`, [CO, S1]);
+  await customer(CO, S1, '77', 'ann@example.com', 'Ann Lee');
+  assert.equal(await one(`select customer_name from shopify_orders where order_id='900'`), 'Ann Lee');
+  assert.equal(await one(`select count(*)::int from shopify_customers where customer_id='77'`), 1);
+});
+await test('an erasure also clears the person from the requests logged before it', async () => {
+  await fullPerson();
+  await send('customers/data_request', { shop_id: 1, shop_domain: S1, orders_requested: [101], customer: { id: 7, email: 'ann@example.com', phone: '555' }, data_request: { id: 4 } });
+  await send('customers/data_request', { shop_domain: S1, customer: { email: 'Ann@example.com' } });
+  await send('customers/data_request', { shop_domain: S1, customer: { id: 8, email: 'bob@example.com' } });
+  await send('customers/data_request', { shop_domain: S2, customer: { id: 7, email: 'ann@example.com' } });
+  await send('customers/redact', { shop_domain: S1, customer: { id: 7, email: 'ann@example.com', phone: '555' } });
+  const logs = await q('select * from shopify_compliance_requests order by received_at');
+  assert.doesNotMatch(JSON.stringify(logs.filter((l) => l.shop_domain === S1)), /ann@|555/i);
+  assert.equal(logs[0].payload.data_request.id, 4, 'that a request came is kept'); assert.equal(logs[0].status, 'needs_response');
+  assert.match(JSON.stringify(logs[2].payload), /bob@/, 'someone else'); assert.match(JSON.stringify(logs[3].payload), /ann@/, 'another store');
+  await q('update shopify_connections set is_active = false'); await send('shop/redact', { shop_domain: S1 });
+  assert.doesNotMatch(JSON.stringify(await q('select * from shopify_compliance_requests where shop_domain=$1', [S1])), /@/, 'the whole store');
 });
 
 await test('a customer another store of the company still holds keeps a record rebuilt from that store', async () => {
@@ -385,6 +402,15 @@ await test('what is left after the answer goes on in the background and is logge
   assert.equal(r.status, 503); assert.deepEqual(r.logs.map((l) => l.status), ['in_progress', 'redacted']); assert.equal(await people(CO, S1), 0);
 });
 
+await test('an erased store cannot be refilled by a running sync, until it is installed again', async () => {
+  const c = await connect(CO, S1, { active: false }); await connect(CO2, S1, { authorized: at(-1) }); await seedShop(CO, S1, 4);
+  await send('shop/redact', { shop_domain: S1 }, { triggered: at(0) });
+  await order(CO, S1, 500, '5', 'late@example.com', 'Late Row'); await customer(CO, S1, '5', 'late@example.com', 'Late Row');
+  await emptied(CO, S1); assert.equal(await one(`select count(*)::int from shopify_orders where order_id='500'`), 1);
+  await order(CO2, S1, 501, '5', 'x@example.com', 'Kept Row'); assert.equal(await people(CO2, S1), 1, 'the company still connected is not fenced');
+  await q(`update shopify_connections set is_active=true, access_token='new', scopes_checked_at=now() where id=$1`, [c]);
+  await order(CO, S1, 502, '6', 'new@example.com', 'New Row'); assert.equal(await people(CO, S1), 1);
+});
 await test('each company is judged by its own connection', async () => {
   await connect(CO, S1, { app: 'legacy', auth: null }); await connect(CO2, S1, { active: false });
   await seedShop(CO, S1, 4, 'k'); await seedShop(CO2, S1, 4, 'g');
@@ -528,6 +554,10 @@ await test('only the service role can run any of it', async () => {
     where p.proname in ('shopify_redact_customer','shopify_redact_shop_step','shopify_close_uninstalled','shopify_app_uninstalled','shopify_settle_redacted_customers','shopify_drop_customer_prospects')`);
   assert.equal(rows.length, 18);
   for (const x of rows) assert.equal(x.ok, x.r === 'service_role' && !/settle|drop/.test(x.f), `${x.r} ${x.f}`);
+});
+await test('members may read when a store was authorized, and never the fences', async () => {
+  assert.equal(await one(`select has_column_privilege('authenticated', 'shopify_connections', 'authorized_at', 'select')`), true);
+  assert.equal(await one(`select has_table_privilege('authenticated', 'shopify_redaction_fences', 'select')`), false);
 });
 await test('the verify fragment reads ok', async () => {
   assert.equal((await q(await read('supabase/verify_v2_schema.d/shopify_privacy_redaction.sql')))[0].result, 'ok applied');

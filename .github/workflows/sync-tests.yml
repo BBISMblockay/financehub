@@ -306,7 +306,7 @@ on:
       - 'v2/shopify-install.html'
       - 'v2/shopify-install.js'
       - 'scripts/tests/shopify-auth.test.mjs'
-      - 'scripts/tests/shopify-privacy-webhook.test.mjs'
+      - 'scripts/tests/shopify-privacy-*.mjs'
       - 'supabase/functions/shopify-billing-webhook/**'
       - 'supabase/migrations/*shopify_privacy_redaction.sql'
       # Product cost of record and margin (product-cost-margin-database.test.mjs,
@@ -2241,6 +2241,20 @@ jobs:
       # the shared per-company advisory lock, measured, not argued.
       - name: Interleave two sessions against the workspace membership functions
         run: node scripts/tests/workspace-settings-concurrency.test.mjs
+
+      # A sync that already fetched a customer, against their erasure. Either
+      # may commit first; the details must be gone at the end of both.
+      - name: Interleave a Shopify sync with a customer erasure
+        run: |
+          set -u
+          node scripts/tests/shopify-privacy-concurrency.test.mjs
+          for m in writer-lock-removed erasure-lock-removed shop-lock-removed; do
+            if SHOPIFY_PRIVACY_RACE="$m" node scripts/tests/shopify-privacy-concurrency.test.mjs > /tmp/privacy-race.log 2>&1; then
+              echo "::error::the erasure survived $m -- the race it prevents is untested"; exit 1
+            fi
+            grep -q 'still named' /tmp/privacy-race.log || { cat /tmp/privacy-race.log; echo "::error::$m failed for the wrong reason"; exit 1; }
+            echo "$m failed the race suite, as it must"
+          done
 
       # One day, two rebuilds. The swap in 20261214190000 is atomic, and
       # atomic alone still let the LATER rebuild leave a row it never built:

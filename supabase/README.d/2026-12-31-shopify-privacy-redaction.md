@@ -8,10 +8,17 @@ Adds `shopify_connections.authorized_at` (when the store last granted access; a 
   `affiliate_customer_social` and customer-sourced `affiliate_prospects`. A person another store of the same
   company still holds keeps a record rebuilt from that store.
 - `shopify_close_uninstalled` / `shopify_app_uninstalled`: close only connections granted before the uninstall.
+- `shopify_redaction_fences` and the `shopify_redaction_guard` triggers on orders, draft orders and customers: a sync
+  that fetched a person before the erasure cannot write them back. A fence holds a customer or order id, or a hash of
+  the address, never the address. Email fences cover records made before the erasure, so a returning buyer is a new
+  customer. A store's fence lifts for a company once it has a live connection to the store again.
+- Earlier rows in `shopify_compliance_requests` about the person lose their details and keep that a request came.
+- With a customer id, an address only matches records that name no other customer.
+- Not fenced: an affiliate customer scan already running when the erasure lands can still save its match.
 - Kept: order, line, payout, product and sales figures; signed-up affiliates; the do-not-contact list.
 - The index builds inside the migration and blocks writes to `shopify_orders` while it runs. Merge it away from
   the nightly sync.
 - Verify: `supabase/verify_v2_schema.d/shopify_privacy_redaction.sql`. Tests:
   `scripts/tests/shopify-privacy-webhook.test.mjs`.
-- Rollback: put the two functions' previous source back first, then drop the functions, trigger, column and
-  index. Erased details cannot be restored except from a backup.
+- Rollback: put the two functions' previous source back first, then drop the functions, triggers, fence table,
+  column and index. Erased details cannot be restored except from a backup.
