@@ -306,6 +306,8 @@ on:
       - 'v2/shopify-install.html'
       - 'v2/shopify-install.js'
       - 'scripts/tests/shopify-auth.test.mjs'
+      - 'scripts/tests/store-data-deletion-database.test.mjs'
+      - 'supabase/migrations/*store_data_deletion.sql'
       # Product cost of record and margin (product-cost-margin-database.test.mjs,
       # shopify-variant-costs.test.mjs). The cost pass rides the catalog sync,
       # and the margin RPCs are read by one page, so both the sync core and the
@@ -3340,6 +3342,22 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+
+      # Deleting a store's data within 30 days: nothing runs unapproved, kept
+      # records need a reason, another store or company is never touched.
+      - name: Execute the store data deletion regressions
+        run: node scripts/tests/store-data-deletion-database.test.mjs
+      - name: Each store deletion guard, removed one at a time, must break it
+        run: |
+          set -u
+          guard() {
+            out="$(STORE_DELETION_MUTATION="$1" node scripts/tests/store-data-deletion-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then echo "::error::mutation $1 did not fail the suite -- the guard it removes is untested"; return 255; fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then echo "::error::mutation $1 no longer matches the source"; return 255; fi
+            echo "$1 failed the suite, as it must"
+          }
+          export -f guard
+          node scripts/tests/store-data-deletion-database.test.mjs --list | xargs -P 4 -I{} bash -c 'guard "$1"' _ {}
 
       - name: Execute the Shopify App Pricing rail database regressions
         run: node scripts/tests/shopify-app-pricing-database.test.mjs

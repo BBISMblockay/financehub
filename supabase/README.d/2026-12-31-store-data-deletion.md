@@ -1,0 +1,22 @@
+## Deleting a store's data within 30 days (20261231220000)
+
+`store_deletion_requests` holds one open request per company and store: when it was asked, when it is due
+(30 days later), each decision, who approved, and the row counts before and after. Readable by platform admins only.
+
+**Nothing is deleted on a schedule or by the migration.** A Shopify `shop/redact` opens a request, dated from the
+uninstall. For an emailed request, a platform admin opens it. In order:
+
+1. `store_deletion_preview(company, shop)`: rows per table. Changes nothing.
+2. `store_deletion_open(company, shop, asked_at)`.
+3. `store_deletion_approve(id, decisions)`: a signed-in platform admin, never a job. Every `decide` table in
+   `store_deletion_scope()` needs `"delete"` or the reason it is kept. There is no default.
+4. `store_deletion_step(id)` until it answers `done`. It refuses a store that is connected, or was connected again
+   after it asked. It counts again before it says done, and stores that count.
+
+- Customer details go through `shopify_redact_shop_step` (20261230220000). Without it a step refuses to run.
+- Not reached: accounting entries already made from payouts, product names inside purchase orders, SILO's own rollups
+  with no store on them (`silo_sales_day`, `silo_product_day`; the next sales sync rebuilds those), backups, and what
+  a provider keeps.
+- The verify fragment reads `INCOMPLETE` when a table holding store data is missing from the scope.
+- Rollback: drop the trigger on `shopify_compliance_requests`, then the functions and table. Deleted rows return only
+  from a backup.
