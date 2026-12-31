@@ -12,10 +12,13 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 
 const read = (p) => readFile(new URL(`../../${p}`, import.meta.url), 'utf8');
 const MUTATIONS = {
-  'early-notice-stuck': ["then p_asked_at := v_granted; end if;", 'then null; end if;'],
-  'early-notice-any-asker': ["if p_via = 'shopify' and p_asked_at < v_granted", 'if p_asked_at < v_granted'],
-  'early-notice-old-row': ["and r.status = 'open' and r.asked_via = 'shopify' and r.asked_at < i.last_granted_at", 'and false'],
-  'early-notice-live-row': ["where c.company_entity_id = r.company_entity_id and c.shop_domain = r.shop_domain and c.is_active is true);", 'where false);'],
+  'early-notice-stuck': ['then i.uninstalled_at else p_uninstalled_by end)', 'then p_uninstalled_by else p_uninstalled_by end)'],
+  'early-notice-older-raise': ["\n                 and i.uninstalled_at <= p_uninstalled_by + interval '48 hours'", ''],
+  'early-notice-older-uninstall': [' and i.uninstalled_at >= i.last_granted_at\n', ' and i.uninstalled_at is not null\n'],
+  'uninstall-older-than-grant': [' and i.last_granted_at <= p_uninstalled_at\n', '\n'],
+  'uninstall-not-recorded': ['set uninstalled_at = greatest(i.uninstalled_at, p_uninstalled_at)', 'set uninstalled_at = i.uninstalled_at'],
+  'uninstall-while-connected': ["\n     and not exists (select 1 from shopify_connections c\n                      where c.company_entity_id = i.company_entity_id and c.shop_domain = p_shop and c.is_active is true);", ';'],
+  'uninstall-other-app': [" and c.oauth_app = 'public')\n     and not exists", ")\n     and not exists"],
   'unapproved-runs': ["if r.id is null or r.status <> 'approved' then", 'if r.id is null then'],
   'connected-runs': ['c.shop_domain = r.shop_domain and c.is_active is true)\n     or', 'false)\n     or'],
   'came-back-runs': ['i.last_granted_at > r.asked_at) then', 'false) then'],
@@ -62,12 +65,12 @@ const MUTATIONS = {
 const MUT = process.env.STORE_DELETION_MUTATION || '';
 if (process.argv.includes('--list')) { console.log(Object.keys(MUTATIONS).join('\n')); process.exit(0); }
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
-// The second one replaces a function of the first, so a mutation hits both copies.
+// The second one replaces a function of the first.
 let migration = `${await read('supabase/migrations/20261231220000_store_data_deletion.sql')}\n${await read('supabase/migrations/20261231230000_store_deletion_early_notice.sql')}`;
 if (MUT) {
   const [from, to] = MUTATIONS[MUT];
   assert.ok(migration.includes(from), `mutation ${MUT}: pattern missing`);
-  migration = migration.replaceAll(from, () => to);
+  migration = migration.replaceAll(from, () => to); // both copies of a replaced function
 }
 
 const pg = new PGlite();
@@ -292,20 +295,39 @@ await test('authorized again and then removed: the old approval still cannot run
   await assert.rejects(step(id), /connected again/); assert.equal(await total(CO, S1), before);
   const next = await open(CO, S1, ago(5)); await approve(next, all('delete')); await runAll(next); assert.equal(await total(CO, S1), 0);
 });
-await test('a notice minutes after the uninstall can still be carried out', async () => {
-  const c = await seed(CO, S1); const back = ago(1); await q('update shopify_connections set authorized_at = $2 where id = $1', [c, back]);
-  await q(`insert into shopify_compliance_requests (topic, shop_domain) values ('shop/redact',$1)`, [S1]);
-  const [x] = await q('select * from store_deletion_requests'); assert.equal(x.asked_at.toISOString(), back); assert.equal(x.due_at.getTime(), Date.parse(back) + 30 * 86400e3);
-  // One written down before this rule is put right, unless the store is back.
-  await q(`update store_deletion_requests set asked_at = $1`, [ago(47)]);
-  const live = await seed(CO2, S2); await q('update shopify_connections set is_active = true, authorized_at = $2 where id = $1', [live, back]);
-  await q(`insert into store_deletion_requests (company_entity_id, shop_domain, asked_via, asked_at, due_at) values ($1,$2,'shopify',$3,$3)`, [CO2, S2, ago(47)]);
-  await pg.exec(migration); assert.equal((await request(x.id)).asked_at.toISOString(), back);
-  assert.equal(await one(`select asked_at < $2 from store_deletion_requests where company_entity_id = $1`, [CO2, back]), true);
+const notice = (raised, shop = S1) => q(`insert into shopify_compliance_requests (topic, shop_domain, uninstalled_by) values ('shop/redact',$1,$2)`, [shop, new Date(Date.parse(raised) - 48 * 3600e3).toISOString()]);
+const grant = (c, at, app = 'public') => q('update shopify_connections set authorized_at = $2, oauth_app = $3 where id = $1', [c, at, app]);
+const left = (at) => one('select shopify_app_uninstalled($1,$2)', [S1, at]);
+const leftAt = async (co = CO) => (await one('select uninstalled_at from shopify_store_installs where company_entity_id = $1 and shop_domain = $2', [co, S1]))?.toISOString() ?? null;
+await test('a notice minutes after the uninstall is dated from the uninstall and can be carried out', async () => {
+  const c = await seed(CO, S1); const out = ago(1); await grant(c, ago(2)); await left(out); await notice(ago(0.8));
+  const [x] = await q('select * from store_deletion_requests'); assert.equal(x.asked_at.toISOString(), out); assert.equal(x.due_at.getTime(), Date.parse(out) + 30 * 86400e3);
   await approve(x.id, all('delete')); await runAll(x.id); assert.equal(await total(CO, S1), 0);
-  // A person who writes in names their own date.
-  await q('update shopify_connections set is_active = false where id = $1', [live]); await q('delete from store_deletion_requests');
-  const id = await open(CO2, S2, ago(20)); assert.ok((await request(id)).asked_at < new Date(back));
+});
+await test('an old notice never becomes one about a later install, on apply or delivered again', async () => {
+  // Asked on day 30, came back on day 20, gone again on day 15.
+  const c = await seed(CO, S1); await grant(c, ago(24 * 40)); await notice(ago(24 * 30)); await grant(c, ago(24 * 20)); await left(ago(24 * 15));
+  const [x] = await q('select * from store_deletion_requests'); await pg.exec(migration); await notice(ago(24 * 30));
+  const rows = await q('select * from store_deletion_requests'); assert.equal(rows.length, 1); assert.deepEqual(rows[0].asked_at, x.asked_at);
+  await approve(x.id, all('delete')); const before = await total(CO, S1); await assert.rejects(step(x.id), /connected again/); assert.equal(await total(CO, S1), before);
+});
+await test('without a recorded uninstall it stays blocked, approved or not, until a person opens one with a date', async () => {
+  const c = await seed(CO, S1); await grant(c, ago(2)); await notice(ago(0.8));
+  const [x] = await q('select * from store_deletion_requests'); await approve(x.id, all('delete')); await pg.exec(migration);
+  await assert.rejects(step(x.id), /connected again/);
+  const id = await open(CO, S1, ago(1)); assert.notEqual(id, x.id); const old = await request(x.id);
+  assert.equal(old.status, 'superseded'); assert.equal(old.approved_by, ADMIN); assert.deepEqual(old.asked_at, x.asked_at); assert.equal((await request(id)).status, 'open');
+  await assert.rejects(step(id), /not approved/); await approve(id, all('delete')); await runAll(id); assert.equal(await total(CO, S1), 0);
+});
+await test('the uninstall is recorded only for a company that left through the public app, after it last connected', async () => {
+  const c = await seed(CO, S1); await grant(c, ago(5)); await left(ago(9)); assert.equal(await leftAt(), null);
+  // CO2 has two connections to the store: one through the public app, one of its own still connected.
+  const pub = await seed(CO2, S1); await grant(pub, ago(9)); const own = await one(`insert into shopify_connections (company_entity_id, shop_domain, is_active, created_at, authorized_at, oauth_app) values ($1,$2,true,$3,$3,'legacy') returning id`, [CO2, S1, ago(9)]);
+  const at = ago(3); await left(at); assert.equal(await leftAt(), at); assert.equal(await leftAt(CO2), null, 'still connected');
+  await left(ago(4)); assert.equal(await leftAt(), at, 'an older one delivered late');
+  await q('delete from shopify_connections where id = $1', [pub]); await q('update shopify_connections set is_active = false where id = $1', [own]); await left(ago(2)); assert.equal(await leftAt(CO2), null, 'another app');
+  // Back, then a notice: the earlier uninstall is not evidence about this install.
+  await grant(c, ago(1)); await notice(ago(0.5)); assert.ok((await one('select asked_at from store_deletion_requests where company_entity_id = $1', [CO])) < new Date(ago(48)));
 });
 await test('a late notice about an earlier install does not touch a later request', async () => {
   const c = await seed(CO, S1); await q('update shopify_connections set authorized_at = $2 where id = $1', [c, ago(50)]);
