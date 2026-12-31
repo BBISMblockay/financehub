@@ -44,6 +44,10 @@ Stripe. That is the usual setup for a connector to an outside platform, but it i
 call for the reviewer, so get a written answer before submitting. Draft for Partner Support
 (Partner Dashboard → Support → contact):
 
+**Do not reuse this draft as written (2026-12-31).** SILO is not a read-only connector: it also creates
+affiliate discount codes, changes when they are active and turns them off or on, and it uses customer
+data for affiliate marketing. `legal/privacy.html` has the accurate description.
+
 > We are submitting a free, non-embedded public app, "SILO". It is a read-only connector: it
 > brings a merchant's orders, products, inventory and Shopify Payments payouts into SILO, an
 > operations and finance workspace the merchant's company already subscribes to outside
@@ -70,7 +74,7 @@ Shopify. That is a separate build; don't start it until there's an answer.
 | Privacy policy URL | `https://get-silo.com/legal/privacy.html` |
 | Emergency developer contact | required (4.5.6) |
 
-**Protected customer data.** SILO stores order customer name, email and id. In Partner Dashboard → API access → Protected customer data, request **Level 1** (customer data) plus the **name** and **email** fields. Justification: "Orders are reconciled to customers in the merchant's own SILO workspace; nothing is shared or used for marketing." Without this approval, live stores return redacted customer fields.
+**Protected customer data.** SILO stores customer name, email and id on orders and draft orders, and name, email, phone, city, province, country, tags, marketing consent, order count and spend from customer records. In Partner Dashboard → API access → Protected customer data, request **Level 1** (customer data) plus the **name**, **email**, **phone** and **address** fields (address covers city, province and country). The reasons given must include affiliate marketing and the providers it uses (DataForSEO and Anthropic), as `legal/privacy.html` says; an earlier justification here, "nothing is shared or used for marketing", was false. Blake edits the listing himself. Without this approval, live stores return redacted customer fields.
 
 `read_all_orders` (more than 60 days of orders) is deliberately left out of this first
 submission. Request it afterwards with its own justification ("financial reconciliation
@@ -97,6 +101,12 @@ of the full order history"), once the app is approved.
    reinstall, and confirm it says "reconnected" and sync stays as it was.
 
 ### 1.4 Listing content (drafts; edit freely)
+
+**Do not paste the description below as written (2026-12-31).** Blake edits the live listing himself. The
+draft leaves out affiliate customer matching (customer names, cities and part of an email address go to
+DataForSEO; names, cities and public results go to Anthropic), and SILO does more to discounts than
+create them: it also changes when affiliate codes are active and turns them off or on, sometimes on a
+schedule. `legal/privacy.html` has the accurate description.
 
 - **Name:** SILO
 - **Tagline:** Sales, inventory and payouts in your SILO operations workspace.
