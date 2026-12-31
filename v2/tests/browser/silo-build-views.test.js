@@ -256,8 +256,11 @@ async function page0(suite) {
     const other = await suite.open('/v2/today.html?canvas=beacon', TABLES(BUILD(VIEWS, { created_by: 'someone', shared: true, rows: [] })), { cachedCompany: CO, ready: () => !!document.querySelector('.tc-cmd input'), rpc: RPC, edge: EDGE });
     await other.fill('.tc-cmd input[name="q"]', 'open executive watch tracker'); await other.press('.tc-cmd input[name="q"]', 'Enter');
     await until(other, () => !!document.querySelector('[data-build-unshown]')).catch(() => {});
-    await other.waitForTimeout(600);
-    R.eq([await other.locator('[data-build-unshown]').count(), await other.locator('.dw-kpi-value').count(), await other.locator('[data-build-cards]').count()], [1, 0, 0]);
+    // The figures' own page parts load first, however long that takes. The grid
+    // goes in once they have, with every tile it will hold, so from then on a
+    // tile that is not there is not coming.
+    R.ok('the grid the figures would stand in is there', await until(other, () => !!document.querySelector('[data-build-figures] .v3-tiles'), null, 20000).then(() => true, () => false));
+    R.eq([await other.locator('[data-build-unshown]').count(), await other.locator('[data-build-figures] .dw').count(), await other.locator('[data-build-cards]').count()], [1, 0, 0]);
     await other.close();
 
     R.test('its table cannot be drawn: nothing is made from it, and the rest opens', async () => {});
