@@ -94,16 +94,19 @@ const MUTATIONS = {
   raisepage: ['if (!data.length) { empty = true; break; }', 'if (data.length < 101) empty = true;', 'live.mjs'],
   raiseorphan: ['  if (kept.length) rows.payment_requests =', '  if (false) rows.payment_requests =', 'live.mjs'],
   raisereset: ["if (script.raises && args.reset && (await dropFiles(", "if (script.raises && args.reset && !(await dropFiles(", 'live.mjs'],
+  phoneany: ['return said === undefined ? route.fallback() : ', 'return ', 'live/phone.mjs'],
+  phoneother: ['ours = body?.p_id === f.id', 'ours = true', 'live/phone.mjs'],
   noguard: ['  await guard(admin, args.company);\n', ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
 const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
 mkdirSync(join(dir, 'live'), { recursive: true });
-for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs', 'live/email-links.mjs', 'live/arrange.mjs', 'live/invoice-steps.mjs', 'live/reply-bell.mjs', 'live/briefs.mjs', 'live/workflows.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs', 'live/email-links.mjs', 'live/arrange.mjs', 'live/invoice-steps.mjs', 'live/reply-bell.mjs', 'live/briefs.mjs', 'live/workflows.mjs', 'live/phone.mjs']) copyFileSync(join(BANK, f), join(dir, f));
 writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
   .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 writeFileSync(join(dir, 'live/tracker-views.mjs'), readFileSync(join(dir, 'live/tracker-views.mjs'), 'utf8').replaceAll("'../../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
+writeFileSync(join(dir, 'live/phone.mjs'), readFileSync(join(dir, 'live/phone.mjs'), 'utf8').replaceAll("'../../../v2/", `'${ROOT.replace(/\/$/, '')}/v2/`));
 if (mutation) {
   const [from, to, file = 'week-run.mjs'] = MUTATIONS[mutation];
   const p = join(dir, file); const src = readFileSync(p, 'utf8');
@@ -587,4 +590,22 @@ test('nothing is cleared until both people of a live play are known to be right'
   const args = { company: 'co', emailDomain: 'e.com', reset: true }, script = { who: 'brand', makes: ['silo_builds'] };
   for (const bad of ['me', 'second']) { const w = world(bad); await assert.rejects(V.begin(w, args, script), /no longer in/); assert.deepEqual(w.cleared, [], bad); }
   const w = world(); await V.begin(w, args, script); assert.deepEqual([...new Set(w.cleared)], ['silo_builds']);
+});
+
+test('the phone play answers only what its made-up finding is read by', async () => {
+  const P = await import(pathToFileURL(join(dir, 'live/phone.mjs')).href);
+  let handle = null; await P.tellOf({ route: (_, h) => { handle = h; } });
+  // The guard under it, as live.mjs has it: what the play may not call is refused and kept.
+  const refused = [];
+  const call = async (rpc, body) => { let told = null; const url = `https://x.co/rest/v1/rpc/${rpc}`;
+    await handle({ request: () => ({ method: () => 'POST', url: () => url, postDataJSON: () => body }), fulfill: (x) => { told = JSON.parse(x.body); }, fallback: () => { if (!P.may(rpc)) refused.push(rpc); } }); return told; };
+  const [f] = await call('silo_findings_list', {});
+  assert.equal(f.status, 'open'); assert.equal(await call('silo_finding_ready', { p_id: f.id }), true); await call('silo_finding_opened', { p_id: f.id });
+  assert.deepEqual(await call('silo_findings_still', { p_ids: [f.id] }), [{ id: f.id, still: true, same: true }]);
+  assert.deepEqual(refused, []);
+  const saves = ['silo_finding_set_aside', 'silo_finding_acted', 'silo_finding_bring_back', 'silo_findings_reread'];
+  for (const rpc of saves) assert.equal(await call(rpc, { p_id: f.id, p_ids: [f.id] }), null, rpc);
+  assert.deepEqual(refused, saves, 'each is refused and written down');
+  await call('silo_finding_opened', { p_id: 'another' }); await call('silo_findings_still', { p_ids: [f.id, 'another'] });
+  assert.deepEqual(refused.slice(saves.length), ['silo_finding_opened', 'silo_findings_still'], 'and so is another finding');
 });

@@ -28,14 +28,29 @@ export async function seed({ admin, company, userId }) {
   await must(admin.from('silo_builds').insert({ ...build(), ...own, rows: [], shared: false }), 'seed the tracker');
 }
 
-/** Reads the canvas makes that the week had no need of. */
+/** Reads the canvas makes that the week had no need of. The last also notes, in
+ *  the report cache, that the figures were asked for. */
 export const may = (rpc) => ['silo_my_items', 'silo_handoff_can_open', 'silo_findings_state', 'silo_today_desk', 'billing_entitlement', 'active_company_id', 'silo_report_result_get'].includes(rpc);
 /** What the page is told of one made-up finding with a task to review, for a
- *  person SILO has found nothing for. Its answers stay in this browser. */
+ *  person SILO has found nothing for. Its reads, and that it was opened: any
+ *  other call, or one about another finding, is not answered here (undefined). */
 export function found(rpc, body = {}) {
-  const t = tables({}), f = { ...t.silo_findings.find((x) => x.id === 'f-ads'), clears: true, place: 1 };
-  return { silo_findings_state: t.found_state[0], silo_findings_list: [f], silo_findings_still: (body.p_ids || []).map((id) => ({ id, still: true, same: true })), silo_finding_ready: true }[rpc] ?? null;
+  const t = tables({}), f = { ...t.silo_findings.find((x) => x.id === 'f-ads'), clears: true, place: 1 }, ours = body?.p_id === f.id, ids = body?.p_ids;
+  if (rpc === 'silo_findings_state') return t.found_state[0];
+  if (rpc === 'silo_findings_list') return [f];
+  if (rpc === 'silo_findings_still' && Array.isArray(ids) && ids.every((id) => id === f.id)) return ids.map((id) => ({ id, still: true, same: true }));
+  if (rpc === 'silo_finding_ready' && ours) return true;
+  if (rpc === 'silo_finding_opened' && ours) return null;
+  return undefined;
 }
+/** Answers those in this browser. The rest goes on to the live guard
+ *  (live.mjs), which refuses it and writes down that it was tried. */
+export const tellOf = (page) => page.route('**/rest/v1/rpc/silo_finding*', (route) => {
+  const r = route.request(); if (r.method() === 'OPTIONS') return route.fallback();
+  let body = {}; try { body = r.postDataJSON() || {}; } catch { /* no body */ }
+  const said = found(new URL(r.url()).pathname.split('/').pop(), body);
+  return said === undefined ? route.fallback() : route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(said ?? null) });
+});
 
 export async function play({ page, visit, admin, company, userId, check, shot, refused, asks, receipt }) {
   const { width, height } = page.viewportSize(), turned = width > height;
@@ -84,12 +99,7 @@ export async function play({ page, visit, admin, company, userId, check, shot, r
   await ask.fill('');
 
   // Something found, given to this browser only: what is first, opened, and its review.
-  const about = '**/rest/v1/rpc/silo_finding*';
-  await page.route(about, (route) => {
-    const r = route.request(); if (r.method() === 'OPTIONS') return route.fallback();
-    let body; try { body = r.postDataJSON(); } catch { /* no body */ }
-    return route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify(found(new URL(r.url()).pathname.split('/').pop(), body || {})) });
-  });
+  await tellOf(page);
   await visit();
   await page.waitForSelector('.sf-first', { timeout: 30_000 });
   await screen('found');
@@ -99,7 +109,7 @@ export async function play({ page, visit, admin, company, userId, check, shot, r
   await page.waitForSelector('.tc-review-foot .bcn-btn--primary', { timeout: 30_000 });
   await screen('review');
   check('review: its press is in view', await page.evaluate(() => { const b = [...document.querySelectorAll('.tc-review-foot .bcn-btn--primary')].find((n) => n.checkVisibility()), a = document.querySelector('.tc-bottom'); return !!b && b.getBoundingClientRect().bottom <= a.getBoundingClientRect().top + 1; }));
-  await page.unroute(about);
+  await page.unroute('**/rest/v1/rpc/silo_finding*');
 
   await visit(); await library(); await screen('library', false);
   await shown(page, '[data-build-row] .sb-open').filter({ hasText: TITLE }).first().click();
