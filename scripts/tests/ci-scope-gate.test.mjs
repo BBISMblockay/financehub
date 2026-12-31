@@ -799,8 +799,8 @@ test('a job that keeps its steps always ends by running every one of them', () =
       found += 1;
       assert.ok(text.includes(`\n    defaults: { run: { shell: '${KEEP}' } }\n`), `${name} keeps its steps`);
       const steps = text.split(/\n(?= {6}- )/).slice(1).map((x) => x.replace(/^ *#.*$/gm, '').trimEnd());
-      assert.equal(steps.at(-1).trim(), ['- name: Every step above has passed', '        if: always()', '        shell: bash',
-        '        run: bash scripts/lib/at-once.sh run 4'].join('\n'), `${name} must end by running them, whatever happened before`);
+      assert.equal(steps.at(-1).trim(), ['- name: Every step above has passed', '        if: ${{ !cancelled() }}', '        shell: bash',
+        '        run: bash scripts/lib/at-once.sh run 4'].join('\n'), `${name} must end by running them, whatever failed before, unless the run was cancelled`);
       for (const step of steps.slice(0, -1)) {
         const real = /^ {8}shell: /m.test(step);
         // An install in a step's own copy would empty the one it is linked to,

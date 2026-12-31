@@ -2967,7 +2967,7 @@ jobs:
             if grep -q 'could not find its target' <<<"$out"; then echo "mutation $m is stale"; exit 1; fi
           done
       - name: Every step above has passed
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/lib/at-once.sh run 4
 
@@ -3630,7 +3630,7 @@ jobs:
             echo "$m failed the suite, as it must"
           done
       - name: Every step above has passed
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/lib/at-once.sh run 4
 
@@ -4308,7 +4308,7 @@ jobs:
             echo "$m failed the suite, as it must"
           done
       - name: Every step above has passed
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/lib/at-once.sh run 4
 
@@ -4509,7 +4509,7 @@ jobs:
             echo "$m failed the suite, as it must"
           done
       - name: Every step above has passed
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/lib/at-once.sh run 4
 
@@ -4696,7 +4696,7 @@ jobs:
             echo "$m failed the fill suite, as it must"
           done
       - name: Every step above has passed
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/lib/at-once.sh run 4
 
@@ -4777,7 +4777,7 @@ jobs:
             echo "$m failed the suite, as it must"
           done
       - name: Every step above has passed
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/lib/at-once.sh run 4
 
@@ -5469,7 +5469,7 @@ jobs:
             echo "$m failed the suite, as it must"
           done
       - name: Every step above has passed
-        if: always()
+        if: ${{ !cancelled() }}
         shell: bash
         run: bash scripts/lib/at-once.sh run 4
 
