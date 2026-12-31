@@ -46,7 +46,7 @@ export function planPrivacyRequest(topic, payload) {
       note: 'A person must send the merchant what SILO holds for this customer from this store: orders and draft orders '
         + `(name, email, Shopify id, draft notes, order details${orders ? `; ${orders} order(s) are listed` : ''}), the customer record `
         + '(name, email, phone, city, state, country, tags, marketing consent, totals), and any affiliate finds, prospects and '
-        + `outreach built from it.${customerId ? '' : ' There is no customer id: match by email and by the listed orders.'}` };
+        + `outreach built from it. Returns imported from Redo are held separately (name, email, comments).${customerId ? '' : ' There is no customer id: match by email and by the listed orders.'}` };
   }
   const orderIds = ids(payload?.orders_to_redact);
   if (!customerId && !email && !orderIds.length) {
@@ -63,13 +63,18 @@ export function loggedPayload(plan, payload) {
     customer: { id: plan.customerId }, orders_to_redact: plan.orderIds, matched_by_email: !!plan.email };
 }
 
+/** When Shopify first raised the event; now, when it does not say. */
+function raisedAt(triggeredAt, now) {
+  const t = Date.parse(triggeredAt ?? '');
+  return Number.isFinite(t) ? Math.min(t, now) : now;
+}
+
 /** The latest moment the uninstall behind a shop/redact can have happened.
  *  A retry carries the original time. The header is not signed: absent,
  *  unreadable or in the future reads as now, and one in the past only makes
  *  more connections count as reinstalled. */
 export function uninstalledBy(triggeredAt, now) {
-  const t = Date.parse(triggeredAt ?? '');
-  return new Date((Number.isFinite(t) ? Math.min(t, now) : now) - REDACT_DELAY_MS).toISOString();
+  return new Date(raisedAt(triggeredAt, now) - REDACT_DELAY_MS).toISOString();
 }
 
 export function createHandler({ createDb, env, now = () => Date.now(), waitUntil = null, answerWithinMs = ANSWER_WITHIN_MS, backgroundMs = BACKGROUND_MS }) {
@@ -108,7 +113,7 @@ export function createHandler({ createDb, env, now = () => Date.now(), waitUntil
       let status = 'ignored';
       let note = plan.note ?? null;
       if (plan.shop) {
-        const { data, error } = await db.from('shopify_connections').select('company_entity_id').eq('shop_domain', plan.shop).limit(1);
+        const { data, error } = await db.from('shopify_connections').select('company_entity_id').eq('shop_domain', plan.shop).order('is_active', { ascending: false }).limit(1);
         if (error) throw new Error(`shopify_connections: ${error.message}`);
         companyId = data?.[0]?.company_entity_id ?? null;
       }
@@ -117,6 +122,7 @@ export function createHandler({ createDb, env, now = () => Date.now(), waitUntil
       } else if (plan.action === 'redact_customer') {
         rows = (await call('shopify_redact_customer', {
           p_shop: plan.shop, p_customer_id: plan.customerId, p_email: plan.email, p_order_ids: plan.orderIds,
+          p_requested_at: new Date(raisedAt(req.headers.get('X-Shopify-Triggered-At'), now())).toISOString(),
         })).rows ?? 0;
         status = 'redacted';
       } else if (plan.action === 'redact_shop') {

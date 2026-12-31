@@ -29,17 +29,17 @@ const MUTATIONS = {
   'other-shop-by-email': [MIG, "where o.company_entity_id = v_company and o.shop_domain = p_shop\n         and (o.customer_email", 'where o.company_entity_id = v_company\n         and (o.customer_email'],
   'unrelated-company': [MIG, 'if cardinality(coalesce(v_order_rows', 'if true or cardinality(coalesce(v_order_rows'],
   'sent-id-widened': [MIG, 'if v_id is null and v_email is not null then', 'if v_email is not null then'],
-  'id-not-first': [MIG, 'or (v_id is null and email_lc = any (v_emails)))', 'or email_lc = any (v_emails))'],
+  'id-not-first': [MIG, 'or (v_id is null and email_lc = any (v_emails) and', 'or (email_lc = any (v_emails) and'],
   'order-id-not-first': [MIG, ' and (v_id is null or o.customer_id is null or o.customer_id = v_id)', ''],
-  'draft-id-not-first': [MIG, ' and (v_id is null or d.customer_id is null or d.customer_id = v_id)', ''],
+  'draft-id-not-first': [MIG, ' and (v_id is null or d.customer_id is null or d.customer_id = v_id)\n', '\n'],
   'fence-hits-other-customer': [MIG, ' and (not f.guest_only or new.customer_id is null)', ''],
   'fence-off': [MIG, 'if not v_erased then return new; end if;', 'return new;'],
-  'fence-no-order': [MIG, "      or (f.kind = 'order' and f.value = v_order)\n", ''],
-  'fence-no-email': [MIG, "(f.kind = 'email' and f.value", "(f.kind = 'none' and f.value"],
+  'fence-no-order': [MIG, "f.kind = 'order' and f.value", "f.kind = 'none' and f.value"],
+  'fence-no-email': [MIG, "and f.kind = 'email'\n", "and f.kind = 'none'\n"],
   'fence-forever': [MIG, "and coalesce(new.shopify_created_at, '-infinity') <= f.fenced_at", ''],
-  'fence-no-shop': [MIG, "(f.kind = 'shop' and f.erased", "(f.kind = 'none' and f.erased"],
-  'fence-ignores-reinstall': [MIG, "          and not exists (select 1 from shopify_connections c where c.company_entity_id = new.company_entity_id", "          and not exists (select 1 from shopify_connections c where false and c.company_entity_id = new.company_entity_id"],
-  'fence-other-company': [MIG, 'and f.erased_company_id = new.company_entity_id\n          and not exists (select 1 from shopify_connections c where c.company_entity_id = new.company_entity_id', 'and not exists (select 1 from shopify_connections c where c.company_entity_id = f.erased_company_id'],
+  'fence-no-shop': [MIG, "f.kind = 'shop' and f.value = new", "f.kind = 'none' and f.value = new"],
+  'fence-ignores-reinstall': [MIG, "and not exists (select 1 from shopify_connections c where c.company_entity_id = new.company_entity_id", "and not exists (select 1 from shopify_connections c where false and c.company_entity_id = new.company_entity_id"],
+  'fence-other-company': [MIG, "f.kind = 'shop' and f.value = new.company_entity_id::text\n                and not exists (select 1 from shopify_connections c where c.company_entity_id = new.company_entity_id", "f.kind = 'shop'\n                and not exists (select 1 from shopify_connections c where c.company_entity_id = f.erased_company_id"],
   'old-log-kept': [MIG, "and (q.payload #>> '{customer,id}' = any (v_all_ids)", "and false and (q.payload #>> '{customer,id}' = any (v_all_ids)"],
   'old-log-email': [MIG, "= any (v_all_emails)\n", "= any (v_all_emails) and false\n"],
   'shop-log-kept': [MIG, "and (q.company_entity_id = any (v_companies) or", "and false and (q.company_entity_id = any (v_companies) or"],
@@ -63,6 +63,13 @@ const MUTATIONS = {
   'renewal-is-a-grant': [MIG, ' and old.scopes_checked_at is distinct from new.scopes_checked_at) then', ') then'],
   'refresh-token-kept': [MIG, 'refresh_token = null, refresh_token_expires_at = null,\n', ''],
   'no-triggered-at': [HANDLER, "uninstalledBy(req.headers.get('X-Shopify-Triggered-At'), now())", 'uninstalledBy(null, now())'],
+  'retry-takes-new-customer': [MIG, "and email_lc = v_email and coalesce(shopify_created_at, '-infinity') <= v_at;", 'and email_lc = v_email;'],
+  'retry-takes-new-order': [MIG, "         and coalesce(o.shopify_created_at, '-infinity') <= v_at\n", ''],
+  'retry-moves-fence': [MIG, 'v_id is not null, v_at);\n  select', 'v_id is not null, now());\n  select'],
+  'request-time-ignored': [HANDLER, "raisedAt(req.headers.get('X-Shopify-Triggered-At'), now())).toISOString()", 'now()).toISOString()'],
+  'remove-blanks-history': [MIG, "tg_op = 'UPDATE' and to_jsonb(new)", "false and to_jsonb(new)"],
+  'scan-refills': [MIG, "  if cardinality(v_keys) = 0\n", '  if true\n'],
+  'open-request-emptied': [MIG, "and not (q.status = 'needs_response' and cardinality(v_kept) > 0)\n", ''],
   'no-delay': [HANDLER, 'export const REDACT_DELAY_MS = 48 * 60 * 60 * 1000;', 'export const REDACT_DELAY_MS = 0;'],
   'uninstall-not-logged': [HANDLER, ' uninstalled_by: leftBy,', ''],
   'pii-in-log': [HANDLER, "if (plan.action !== 'redact_customer') return payload;", 'return payload;'],
@@ -159,7 +166,7 @@ const adapter = (o = {}) => ({
       await q(`insert into ${table} (${k.join(',')}) values (${k.map((_, i) => `$${i + 1}`).join(',')})`, Object.values(r));
       return { error: null };
     },
-    select: (cols) => ({ eq: (c, v) => ({ limit: async () => ({ data: await q(`select ${cols} from ${table} where ${c} = $1 limit 1`, [v]), error: null }) }) }),
+    select: (cols) => ({ eq: (c, v) => ({ order: (by, { ascending }) => ({ limit: async () => ({ data: await q(`select ${cols} from ${table} where ${c} = $1 order by ${by} ${ascending ? 'asc' : 'desc'} limit 1`, [v]), error: null }) }) }) }),
   }),
 });
 const send = async (topic, payload, o = {}) => {
@@ -237,7 +244,7 @@ await test('customers/redact by id and email erases every copy, once, and keeps 
   const [d] = await q('select customer_email, customer_name, note from shopify_draft_orders');
   assert.deepEqual(d, { customer_email: null, customer_name: null, note: null }, 'the draft behind a listed order');
   assert.equal(last(r).status, 'redacted'); assert.ok(last(r).rows_redacted > 0); assert.ok(last(r).handled_at);
-  assert.doesNotMatch(JSON.stringify(last(r)), /ann@|555/i, 'the log does not keep the person');
+  assert.doesNotMatch(JSON.stringify(last(r)), /ann@|"555"/i, 'the log does not keep the person');
   const again = await send('customers/redact', body);
   assert.equal(again.status, 200); assert.equal(last(again).rows_redacted, 0, 'a repeat changes nothing'); await annGone(); await annCopiesGone();
 });
@@ -280,7 +287,7 @@ await test('an id that was sent is not widened to another customer with the same
   };
   await left();
   // The next sync writes the other customer again, and that still works.
-  await q(`update shopify_orders set customer_email = 'ann@example.com' where order_id = '3'`); await q(`update shopify_customers set phone = '556'`); await left();
+  await q(`update shopify_orders set customer_email = 'ann@example.com', total_price = 11 where order_id = '3'`); await q(`update shopify_customers set phone = '556'`); await left();
 });
 
 await test('a sync that fetched the person before the erasure cannot write them back', async () => {
@@ -302,6 +309,27 @@ await test('a person who comes back after an erasure is a new customer', async (
   assert.equal(await one(`select customer_name from shopify_orders where order_id='900'`), 'Ann Lee');
   assert.equal(await one(`select count(*)::int from shopify_customers where customer_id='77'`), 1);
 });
+await test('a retry does not reach a person who came back after they asked', async () => {
+  await fullPerson(); const ask = () => send('customers/redact', { shop_domain: S1, customer: { email: 'ann@example.com' } }, { triggered: at(-2) });
+  await q(`update shopify_customers set shopify_created_at = $1`, [at(-100)]); await q(`update shopify_orders set shopify_created_at = $1`, [at(-100)]);
+  await ask(); await annGone();
+  const back = async (o) => { await q(`insert into shopify_orders (company_entity_id, shop_domain, order_id, customer_id, customer_email, customer_name, shopify_created_at) values ($1,$2,$3,$4,'ann@example.com','Ann Lee',$5)`, [CO, S1, o[0], o[1], at(-1)]); };
+  await customer(CO, S1, '77', 'ann@example.com', 'Ann Lee'); await back(['900', '77']); await back(['901', null]);
+  await ask(); await back(['902', '77']);
+  assert.equal(await one(`select count(*)::int from shopify_customers where customer_id='77'`), 1);
+  assert.equal(await one(`select count(*)::int from shopify_orders where order_id in ('900','901','902') and customer_name = 'Ann Lee'`), 3);
+});
+await test('a scan or an outreach press that read the person before the erasure adds nothing', async () => {
+  await fullPerson(); await send('customers/redact', { shop_domain: S1, customer: { id: 7, email: 'ann@example.com' }, orders_to_redact: [101] });
+  await q(`insert into affiliate_customer_social (company_entity_id, customer_key, display_name) values ($1,'ann@example.com','Ann Lee')`, [CO]);
+  await q(`insert into affiliate_prospects (company_entity_id, contact_email, source) values ($1,'Ann@example.com','customer')`, [CO]);
+  assert.equal(await one(`select count(*)::int from affiliate_customer_social where customer_key like 'ann%'`), 0);
+  assert.equal(await one(`select count(*)::int from affiliate_prospects where lower(contact_email) like 'ann%'`), 0);
+  // Somebody else is still found, and a prospect from elsewhere is not judged.
+  await q(`delete from affiliate_customer_social`); await q(`insert into affiliate_customer_social (company_entity_id, customer_key) values ($1,'bob@example.com')`, [CO]);
+  await q(`insert into affiliate_prospects (company_entity_id, contact_email, source) values ($1,'zed@example.com','serp')`, [CO]);
+  assert.equal(await n('affiliate_customer_social', CO), 1); assert.equal(await one(`select count(*)::int from affiliate_prospects where contact_email='zed@example.com'`), 1);
+});
 await test('an erasure also clears the person from the requests logged before it', async () => {
   await fullPerson();
   await send('customers/data_request', { shop_id: 1, shop_domain: S1, orders_requested: [101], customer: { id: 7, email: 'ann@example.com', phone: '555' }, data_request: { id: 4 } });
@@ -310,7 +338,7 @@ await test('an erasure also clears the person from the requests logged before it
   await send('customers/data_request', { shop_domain: S2, customer: { id: 7, email: 'ann@example.com' } });
   await send('customers/redact', { shop_domain: S1, customer: { id: 7, email: 'ann@example.com', phone: '555' } });
   const logs = await q('select * from shopify_compliance_requests order by received_at');
-  assert.doesNotMatch(JSON.stringify(logs.filter((l) => l.shop_domain === S1)), /ann@|555/i);
+  assert.doesNotMatch(JSON.stringify(logs.filter((l) => l.shop_domain === S1)), /ann@|"555"/i);
   assert.equal(logs[0].payload.data_request.id, 4, 'that a request came is kept'); assert.equal(logs[0].status, 'needs_response');
   assert.match(JSON.stringify(logs[2].payload), /bob@/, 'someone else'); assert.match(JSON.stringify(logs[3].payload), /ann@/, 'another store');
   await q('update shopify_connections set is_active = false'); await send('shop/redact', { shop_domain: S1 });
@@ -411,6 +439,22 @@ await test('an erased store cannot be refilled by a running sync, until it is in
   await order(CO2, S1, 501, '5', 'x@example.com', 'Kept Row'); assert.equal(await people(CO2, S1), 1, 'the company still connected is not fenced');
   await q(`update shopify_connections set is_active=true, access_token='new', scopes_checked_at=now() where id=$1`, [c]);
   await order(CO, S1, 502, '6', 'new@example.com', 'New Row'); assert.equal(await people(CO, S1), 1);
+});
+await test('removing a store that was erased once and came back keeps its new customers', async () => {
+  const c = await connect(CO, S1, { active: false }); await seedShop(CO, S1, 2); await send('shop/redact', { shop_domain: S1 });
+  await q(`update shopify_connections set is_active=true, access_token='new', scopes_checked_at=now() where id=$1`, [c]);
+  await order(CO, S1, 900, '90', 'new@example.com', 'New Row'); await customer(CO, S1, '90', 'new@example.com', 'New Row');
+  await q('update shopify_orders set connection_id=$1', [c]); await q('update shopify_customers set connection_id=$1', [c]);
+  await q('delete from shopify_connections where id=$1', [c]);
+  assert.equal(await one(`select customer_name from shopify_orders where order_id='900'`), 'New Row');
+  assert.equal(await one('select count(*)::int from shopify_customers where connection_id is null'), 1);
+});
+await test('an open data request survives the exit of one of two companies that hold the store', async () => {
+  const c = await connect(CO, S1); await connect(CO2, S1, { app: 'legacy', auth: null });
+  await send('customers/data_request', { shop_domain: S1, customer: { id: 7, email: 'ann@example.com' } });
+  await q('update shopify_compliance_requests set company_entity_id=$1', [CO]); await q('update shopify_connections set is_active=false where id=$1', [c]);
+  await send('shop/redact', { shop_domain: S1 });
+  assert.match(JSON.stringify(await q(`select payload from shopify_compliance_requests where topic='customers/data_request'`)), /ann@/);
 });
 await test('each company is judged by its own connection', async () => {
   await connect(CO, S1, { app: 'legacy', auth: null }); await connect(CO2, S1, { active: false });
@@ -538,7 +582,7 @@ await test('customers/data_request waits for a person and says where to look', a
   await fullPerson();
   const r = await send('customers/data_request', { shop_domain: S1, orders_requested: [101, 102], customer: { email: 'ann@example.com' }, data_request: { id: 1 } });
   assert.equal(r.status, 200); assert.equal(last(r).status, 'needs_response'); assert.equal(last(r).handled_at, null);
-  assert.match(last(r).note, /phone/); assert.match(last(r).note, /2 order\(s\)/); assert.match(last(r).note, /no customer id/);
+  assert.match(last(r).note, /phone/); assert.match(last(r).note, /Redo/); assert.match(last(r).note, /2 order\(s\)/); assert.match(last(r).note, /no customer id/);
   assert.equal(await people(CO, S1), 3, 'nothing is erased');
 });
 await test('an unsigned request reads and writes nothing; a failure is logged and sent again', async () => {

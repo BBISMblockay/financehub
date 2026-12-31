@@ -4,7 +4,7 @@
 // cannot reach this. Every person here is made up.
 //
 //   SILO_PG_CONN=postgresql://postgres@127.0.0.1:5432/postgres node scripts/tests/shopify-privacy-concurrency.test.mjs
-// Mutations: SHOPIFY_PRIVACY_RACE=writer-lock-removed | erasure-lock-removed | shop-lock-removed
+// Mutations: SHOPIFY_PRIVACY_RACE=<name in MUTATIONS>; each must fail.
 // SKIPS, loudly, when no server answers; SILO_PG_REQUIRED=1 makes that a failure.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -20,17 +20,21 @@ if (probe.status !== 0) {
   console.log(process.env.SILO_PG_REQUIRED === '1' ? `FAILED: ${why}` : `SKIP - ${why}`);
   process.exit(process.env.SILO_PG_REQUIRED === '1' ? 1 : 0);
 }
-const LOCK = "  perform pg_advisory_xact_lock(hashtextextended('shopify_redaction:' || p_shop, 0));\n";
+const LOCK = '  perform shopify_redaction_lock();\n', SHARED = "  perform pg_advisory_xact_lock_shared(hashtext('shopify_privacy_redaction'));\n";
 let migration = await read('supabase/migrations/20261230220000_shopify_privacy_redaction.sql');
+// Each takes one lock out: [the function it is in, the lock].
+const MUTATIONS = {
+  'writer-lock-removed': ['public.shopify_redaction_writer()', SHARED], 'scan-lock-removed': ['public.shopify_redaction_copy_guard()', SHARED],
+  'refresh-lock-removed': ['public.refresh_company_customer_profiles(', SHARED], 'erasure-lock-removed': ['public.shopify_redact_customer(', LOCK],
+  'shop-lock-removed': ['public.shopify_redact_shop_step(', LOCK],
+};
+if (process.argv.includes('--list')) { console.log(Object.keys(MUTATIONS).join('\n')); process.exit(0); }
 const MUT = process.env.SHOPIFY_PRIVACY_RACE || '';
-const cut = (at) => { assert.ok(at >= 0, `mutation ${MUT}: pattern missing`); migration = migration.slice(0, at) + migration.slice(at + LOCK.length); };
-if (MUT === 'writer-lock-removed') {
-  const from = "  perform pg_advisory_xact_lock_shared(hashtextextended('shopify_redaction:' || new.shop_domain, 0));\n";
-  assert.ok(migration.includes(from), `mutation ${MUT}: pattern missing`); migration = migration.replace(from, '');
-} else if (MUT === 'erasure-lock-removed') cut(migration.indexOf(LOCK));
-else if (MUT === 'shop-lock-removed') cut(migration.lastIndexOf(LOCK));
-else assert.equal(MUT, '', 'unknown mutation');
-assert.ok(MUT || migration.split(LOCK).length === 3, 'both erasures take the store lock');
+if (MUT) {
+  const [fn, lock] = MUTATIONS[MUT]; const from = migration.indexOf(`create or replace function ${fn}`); const at = migration.indexOf(lock, from);
+  assert.ok(from > 0 && at > from && at < migration.indexOf('end $$;', from), `mutation ${MUT}: pattern missing`);
+  migration = migration.slice(0, at) + migration.slice(at + lock.length);
+}
 
 const db = `silo_privacy_${randomUUID().slice(0, 8)}`;
 const conn = admin.replace(/\/[^/?]*(\?|$)/, `/${db}$1`);
@@ -74,5 +78,32 @@ try {
         console.log(`ok - ${what}: ${name}, ${had ? 'known' : 'new'} person`);
       }
     }
+  }
+  // Copies made from the orders: the nightly refresh, and a customer scan.
+  const count = (t) => psql(conn, `select count(*) from ${t}`);
+  const seed = `truncate shopify_orders, shopify_customers, shopify_redaction_fences, shopify_connections, company_customer_profiles, affiliate_customer_social cascade;
+    insert into shopify_connections (company_entity_id, shop_domain, is_active) values ('${CO}','${S}', false); ${write}`;
+  const refresh = `select refresh_company_customer_profiles('${CO}', now() - interval '30 days');`;
+  const scan = `insert into affiliate_customer_social (company_entity_id, customer_key, display_name) values ('${CO}','ann@example.com','Ann Lee');`;
+  for (const [what, erase] of Object.entries(ERASE)) {
+    for (const [name, writer, table] of [['the profile refresh', refresh, 'company_customer_profiles'], ['a customer scan', scan, 'affiliate_customer_social']]) {
+      for (const [order, first, second] of [['first', writer, erase], ['second', erase, writer]]) {
+        psql(conn, seed + (writer === scan ? refresh : ''));
+        const a = start(held(first)); await pause(500); await Promise.all([a, start(second)]);
+        assert.equal(count(table), '0', `${what}, ${name} commits ${order}: still named in ${table}`);
+        console.log(`ok - ${what}: ${name} commits ${order}`);
+      }
+    }
+  }
+  // Neither side may be thrown out as a deadlock. A sync that writes a sale
+  // with no customer before one with, and a person pressing Remove.
+  const link = `update shopify_orders set connection_id = (select id from shopify_connections);`;
+  const slow = `begin; insert into shopify_orders (company_entity_id, shop_domain, order_id) values ('${CO}','${S}','1') on conflict (shop_domain, order_id, company_entity_id) do update set total_price = 5;
+    select pg_sleep(1.2); ${write} commit;`;
+  for (const [name, writer] of [['a sync part way through', slow], ['Remove', `begin; delete from shopify_connections; select pg_sleep(1.2); commit;`]]) {
+    psql(conn, `${seed} ${link}`);
+    const a = start(writer); await pause(500); await Promise.all([a, start(ERASE.store)]);
+    assert.equal(psql(conn, `select count(*) from shopify_orders where customer_email is not null`), '0', `${name}: still named`);
+    console.log(`ok - store: ${name} and the erasure both finish`);
   }
 } finally { psql(admin, `drop database if exists ${db} with (force)`); }
