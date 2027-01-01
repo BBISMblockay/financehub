@@ -115,12 +115,13 @@ const CHANGES = {
   'one letter of a line': () => { const w = document.createTreeWalker(document.querySelector('.sf-home'), NodeFilter.SHOW_TEXT, (t) => /[a-z]{3}/.test(t.data) && t.parentElement.checkVisibility() ? 1 : 2), t = w.nextNode(), was = t.data; t.data = was.replace(/[a-z](?=[^a-z]*$)/, (c) => c === 'x' ? 'o' : 'x'); return () => { t.data = was; }; },
   'a press a few shades darker': () => { const n = [...document.querySelectorAll('.sf-home .bcn-btn--primary')].find((e) => e.checkVisibility()); n.style.filter = 'brightness(.97)'; return () => n.style.removeProperty('filter'); },
 };
-/** The pictures of a pair that differed, for whoever reads the failure. */
+/** The pictures of a pair that differed, for whoever reads the failure. Several
+ * runs at once share the folder (each-guard.sh), so each says which is its own. */
 const keep = (name, pictures) => {
   const dir = process.env.CANVAS_PHONE_PICTURES;
   if (!dir || MUT) return;
   fs.mkdirSync(dir, { recursive: true });
-  for (const [which, png] of Object.entries(pictures)) if (png) fs.writeFileSync(path.join(dir, `${name.replace(/\W+/g, '-')}-${which}.png`), Buffer.from(png, 'base64'));
+  for (const [which, png] of Object.entries(pictures)) if (png) fs.writeFileSync(path.join(dir, `${process.pid}-${name.replace(/\W+/g, '-')}-${which}.png`), Buffer.from(png, 'base64'));
 };
 
 // Every check of a run is told, not only the first that fails.
