@@ -803,20 +803,21 @@ test('each-guard fails for an untested, stale, hung or unknown mutation, and for
 
 test('each-guard starts a guard only where an unmutated run started there and passed', (t) => {
   const cwd = tree(t, { 'starts.json': '{"1": "b", "2": "c d"}' });
-  const run = (body, starts = 'starts.json', jobs = '2') => spawnSync('bash', [
-    fileURLToPath(new URL('scripts/lib/each-guard.sh', root)), 'M', jobs, '3', `echo "\${M:-control} $V2_TEST_START" >> ran; ${body}`, '--', 'a', 'b', 'c', 'd'],
+  const run = (body, starts = 'starts.json', jobs = '2', names = ['a', 'b', 'c', 'd']) => spawnSync('bash', [
+    fileURLToPath(new URL('scripts/lib/each-guard.sh', root)), 'M', jobs, '3', `echo "\${M:-control} $V2_TEST_START" >> ran; ${body}`, '--', ...names],
   { cwd, encoding: 'utf8', env: { ...process.env, GUARD_STARTS: starts } });
   const good = run('[ -z "${M:-}" ]');
   assert.equal(good.status, 0, good.stdout + good.stderr);
   const ran = readFileSync(join(cwd, 'ran'), 'utf8').trim().split('\n');
   assert.deepEqual(ran.slice(0, 6), ['control 0', 'control 0', 'control 1', 'control 1', 'control 2', 'control 2'], 'every start has its own controls, two at a time');
   assert.deepEqual(ran.slice(6).sort(), ['a 0', 'b 1', 'c 2', 'd 2']);
-  // One of the two failing is enough, and a guard never runs without them.
-  // The shell makes the file itself (O_EXCL), so exactly one can. Two mkdir
-  // at the same moment did not reliably leave one failing on the CI image.
-  const half = run('if [ -n "${M:-}" ]; then exit 1; fi; [ "$V2_TEST_START" != 1 ] || ( set -C; : > once ) 2>/dev/null');
-  assert.notEqual(half.status, 0, half.stdout);
-  assert.doesNotMatch(half.stdout, /^guard /m);
+  // One of the two failing is enough, whichever it is, and no guard runs then.
+  for (const n of [2, 3]) {
+    const half = run(`if [ -n "\${M:-}" ]; then exit 1; fi; case "$(readlink /proc/self/fd/2)" in */control-${n}.log) exit 1;; esac`);
+    assert.notEqual(half.status, 0, `control ${n} failed\n${half.stdout}`);
+    assert.equal(half.stdout.match(/unmutated suite fails with 2 at once \(from part 1\)/g)?.length, 1, half.stdout);
+    assert.doesNotMatch(half.stdout, /^guard /m);
+  }
   writeFileSync(join(cwd, 'starts'), 'a 0\nb 1\n'); writeFileSync(join(cwd, 'passed-0'), '');
   const one = (name) => spawnSync('bash', [fileURLToPath(new URL('scripts/lib/each-guard.sh', root)), '--one', 'M', '3', 'echo "  Ended in part 4, having started at 0"; exit 1', name],
     { cwd, encoding: 'utf8', env: { ...process.env, GUARD_LOGS: cwd } });
@@ -829,6 +830,10 @@ test('each-guard starts a guard only where an unmutated run started there and pa
   assert.notEqual(red.status, 0, 'one start that fails unmutated fails the sweep');
   assert.match(red.stdout, /unmutated suite fails with 2 at once \(from part 2\)/);
   assert.doesNotMatch(red.stdout, /^guard /m, 'and no guard is counted');
+  // Names are compared as text: as numbers these two are the same.
+  writeFileSync(join(cwd, 'numbers.json'), '{"1": "1e1"}');
+  const numbers = run('[ -z "${M:-}" ]', 'numbers.json', '2', ['1e1', '10']);
+  assert.equal(numbers.status, 0, numbers.stdout + numbers.stderr);
   for (const [bad, text] of [['gone.json'], ['bad.json', '{'], ['twice.json', '{"1": "a", "2": "a"}'], ['odd.json', '{"x": "a"}']]) {
     if (text) writeFileSync(join(cwd, bad), text);
     assert.notEqual(run('[ -z "${M:-}" ]', bad).status, 0, bad);
