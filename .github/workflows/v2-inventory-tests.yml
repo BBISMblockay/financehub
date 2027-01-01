@@ -396,6 +396,7 @@ jobs:
       - name: Run browser suites
         env:
           ACCOUNTING_UI_SCREENSHOTS: /tmp/accounting-suite-qa
+          CANVAS_PHONE_PICTURES: /tmp/canvas-phone-pictures
         run: node v2/tests/run.js --browser --shard ${{ matrix.shard }}/5
 
       - name: Upload synthetic accounting screenshots
@@ -407,6 +408,7 @@ jobs:
             /tmp/accounting-qa/*.png
             /tmp/accounting-suite-ui/*.png
             /tmp/accounting-suite-qa/*.png
+            /tmp/canvas-phone-pictures/*.png
           if-no-files-found: ignore
 
   # The mutation sweeps below used to be appended to the Browser job, which
@@ -981,14 +983,26 @@ jobs:
 
       # The canvas on a phone, upright and turned, and nothing different elsewhere.
       - name: The canvas on a phone
+        env:
+          CANVAS_PHONE_PICTURES: /tmp/canvas-phone-pictures
         run: node v2/tests/browser/canvas-phone.test.js
       - name: The phone guards, removed, must break it
+        env:
+          CANVAS_PHONE_PICTURES: /tmp/canvas-phone-pictures
         run: |
           set -u
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/canvas-phone.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the phone suite"; exit 1; fi
           bash scripts/lib/each-guard.sh CANVAS_PHONE_MUTATION 4 300 'node v2/tests/browser/canvas-phone.test.js' -- $names
+      # Two pictures that should have been the same, and where they differ.
+      - name: Keep the phone suite's pictures that differed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: canvas-phone-pictures
+          path: /tmp/canvas-phone-pictures/*.png
+          if-no-files-found: ignore
 
       # What SILO is really reading, and the quiet foot of an answer.
       - name: Sources, and what follows an answer
