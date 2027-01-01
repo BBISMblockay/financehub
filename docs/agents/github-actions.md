@@ -166,6 +166,11 @@ on 2026-12-29.
 `scripts/lib/each-guard.sh`, several at once. It first requires the untouched
 suite to pass at the same load. A `v2/tests` run in a sweep ends at its first
 failed assertion (`V2_TEST_STOP_AT_FIRST_FAILURE`); a normal run never does.
+`GUARD_STARTS` names a file saying which part of the suite catches each guard: the
+guard begins there and still goes through every other part if that one passes, and
+each start has its own unmutated controls, at the sweep's load. A guard missing from
+the file, or on the wrong part, only runs longer: its log line then says `caught in
+part N`, the number to write.
 
 **The database jobs and Ask SILO run their steps four at a time.** Add a step as
 usual, before the last one: the job's default shell (`scripts/lib/at-once.sh`)
