@@ -380,6 +380,7 @@ on:
       # A tracker's findings and handing a record over.
       - 'scripts/tests/tracker-findings-handoffs-database.test.mjs'
       - 'supabase/migrations/20261229190000_tracker_findings_and_handoffs.sql'
+      - 'supabase/migrations/20270101165000_tracker_reading_place.sql'
       # A stale change is refused once (stale-change-refused-once-database.test.mjs).
       - 'scripts/tests/stale-change-refused-once-database.test.mjs'
       - 'supabase/migrations/20261230070000_stale_change_is_refused_once.sql'
@@ -430,6 +431,8 @@ on:
       - 'supabase/migrations/20261222190000_data_connections_view.sql'
       - 'supabase/verify_v2_schema.d/data_connections_v.sql'
       - 'scripts/tests/silo-build-runner.test.mjs'
+      - 'scripts/tests/silo-build-window.test.mjs'
+      - 'supabase/functions/_shared/silo-build-window.mjs'
       - 'scripts/tests/silo-build-core.test.mjs'
       - 'scripts/tests/silo-build-fill.test.mjs'
       - 'supabase/functions/_shared/silo-build-fill.mjs'
@@ -4753,6 +4756,15 @@ jobs:
             if [ "$rc" = 0 ]; then echo "::error::mutation $m did not fail the runner suite"; exit 1; fi
             if printf '%s' "$out" | grep -q 'could not find its target'; then echo "::error::mutation $m no longer matches the source"; exit 1; fi
             echo "$m failed the runner suite, as it must"
+          done
+          node --test scripts/tests/silo-build-window.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-build-window.test.mjs','utf8');console.log([...s.split('const MUTS = {')[1].split('\n};')[0].matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the window suite"; exit 1; fi
+          for m in $names; do
+            out="$(SILO_BUILD_WINDOW_MUTATION="$m" node --test scripts/tests/silo-build-window.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then echo "::error::mutation $m did not fail the window suite"; exit 1; fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then echo "::error::mutation $m no longer matches the source"; exit 1; fi
+            echo "$m failed the window suite, as it must"
           done
           node --test scripts/tests/silo-build-fill.test.mjs
           names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-build-fill.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"

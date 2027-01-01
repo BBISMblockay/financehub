@@ -101,15 +101,15 @@ export function requireRowArray(value) {
 /** An app's list, page after page where the source asks for it (`pages`) and
  *  the app hands on a `nextPageToken`. `more`: it had more than that. */
 export const PAGES_MAX = 5;
+const saidBy = (got) => { if (got?.structured != null) return got.structured; try { return JSON.parse(got?.text || 'null'); } catch { return null; } };
+export const nextPage = (got) => text(saidBy(got)?.nextPageToken, 2000);
 export async function readPages(source, read, rowsOf) {
   const most = Number.isInteger(source.pages) ? Math.min(Math.max(source.pages, 1), PAGES_MAX) : 1, rows = [];
   let args = source.arguments || {};
   for (let page = 1; ; page++) {
     const got = await read(args);
     rows.push(...rowsOf(got));
-    let said = got?.structured;
-    if (said == null) { try { said = JSON.parse(got?.text || 'null'); } catch { said = null; } }
-    const next = most > 1 ? text(said?.nextPageToken, 2000) : '';
+    const next = most > 1 ? nextPage(got) : '';
     if (!next || page >= most) return { rows, more: !!next };
     args = { ...args, pageToken: next };
   }
@@ -129,7 +129,13 @@ export function appResultRows(reply, path, { columns = [], key = null } = {}, { 
     try { value = JSON.parse(reply?.text || 'null'); }
     catch { value = null; }
   }
-  if (path) return validate(pick(value, path));
+  if (path) {
+    // Gmail leaves the list out where a page holds none: `{}`, with the next
+    // page's token where there is one. Nothing else beside it, or it is not that.
+    const list = pick(value, path);
+    if (list === undefined && allowEmpty && rowObject(value) && Object.entries(value).every(([k, v]) => k === 'nextPageToken' ? typeof v === 'string' : Array.isArray(v) && !v.length)) return [];
+    return validate(list);
+  }
   if (Array.isArray(value)) return validate(value);
   // Match the draft's breadth-first discovery, but an unaddressed empty
   // nested array does not establish which collection is empty.
@@ -184,6 +190,8 @@ export function rowsFromSource(sourceRows, { columns = [], key = null, source = 
  *   append:  everything already there stays as it is; only keys never seen
  *            are added, at the top (newest first). A source cell still empty
  *            on a row the source returns (a column added since) is filled.
+ *            A full tracker drops nothing to make room: what does not fit is
+ *            not added, and `held` says how many.
  * A new row begins with its columns' starting values and, where the grid has
  * something for SILO to fill or read in full, waits for that.
  * Returns the rows and how many were new.
@@ -196,6 +204,9 @@ export function mergeRows(current, incoming, columns, mode = 'refresh', detail =
   let added = 0;
   if (mode === 'append') {
     const adds = [];
+    // Full texts are not counted: they make room themselves (fitRows).
+    const size = ({ _full, ...r }) => new TextEncoder().encode(JSON.stringify(r)).length + 1;
+    let held = 0, bytes = null;
     const sourced = (columns || []).filter((c) => c.field).map((c) => c.name);
     const filled = new Map();
     for (const r of fresh) {
@@ -207,9 +218,13 @@ export function mergeRows(current, incoming, columns, mode = 'refresh', detail =
       }
       const row = { ...r };
       for (const n of own) if (!(n in row)) row[n] = '';
-      adds.push(newRow(row, columns, detail)); added += 1;
+      const made = newRow(row, columns, detail), takes = size(made);
+      bytes ??= now.reduce((n, x) => n + size(x), 2);
+      if (held || now.length + adds.length >= ROWS_MAX || bytes + takes > BYTES_MAX) { held += 1; continue; }
+      bytes += takes;
+      adds.push(made); added += 1;
     }
-    return { rows: [...adds, ...now.map((r) => filled.get(r) || r)].slice(0, ROWS_MAX), added };
+    return { rows: [...adds, ...now.map((r) => filled.get(r) || r)], added, held };
   }
   const out = [];
   const used = new Set();
@@ -226,6 +241,11 @@ export function mergeRows(current, incoming, columns, mode = 'refresh', detail =
 }
 
 const blank = (v) => v === undefined || v === null || v === '';
+
+/** What a full tracker says about what it could not take. */
+export const heldWords = (n) => `Full: ${n} not added. Remove rows you are done with to go on.`;
+/** Those words out of a run's note, where they are in it. */
+export const heldIn = (note) => (/Full: \d+ not added/.exec(note || '') || [''])[0];
 
 /** Whether a grid's rows have anything for SILO to read or write. */
 export function needsFill(columns, detail) { return !!detail || (columns || []).some((c) => c.fill); }

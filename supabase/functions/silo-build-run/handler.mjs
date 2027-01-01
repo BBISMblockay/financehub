@@ -10,9 +10,12 @@
 //     readVisibleConnection with the connections the owner can see now
 //     (silo_build_owner_connections, under the owner's RLS) -- a read tool
 //     only, the same check a person's own read gets;
+//     A list of recent mail is read by exact stretches of time from where the
+//     last run stopped (silo-build-window.mjs), so what one run has no room
+//     for, the next ones read;
 //   * the rows are merged (refresh keeps the person's own columns; append
-//     adds only rows never seen) and stored only if the build is still the
-//     version that was read, so an edit saved meanwhile always wins;
+//     adds only rows never seen, and drops none to make room) and stored
+//     only if the build is still the version that was read, so an edit saved meanwhile always wins;
 //   * rows new to a grid with something to fill are then read in full and
 //     filled (silo-build-fill.mjs), at most FILL_LIMIT a run, only in blank
 //     cells. That never holds the rows back: without it they are stored as
@@ -23,8 +26,9 @@
 // Nothing here writes a business record or sends anything.
 // Bundles _shared/silo-build-core.mjs and silo-build-fill.mjs: a merge that changes only the shared
 // file deploys nothing, so a change there touches this folder too (last:
-// 2026-12-30, one exact mailbox, read page after page).
-import { mergeRows, rowsFromSource, appResultRows, readPages, requireRowArray, needsFill, applyFill, sortedIndexes } from '../_shared/silo-build-core.mjs';
+// 2027-01-01, a mailbox read on from where the last run stopped).
+import { mergeRows, rowsFromSource, appResultRows, readPages, nextPage, heldWords, PAGES_MAX, requireRowArray, needsFill, applyFill, sortedIndexes } from '../_shared/silo-build-core.mjs';
+import { stretchOf, readOn } from '../_shared/silo-build-window.mjs';
 import { fillRows, fillWords, writeBrief } from '../_shared/silo-build-fill.mjs';
 import { briefRows, briefOf, briefState, heldChecks, settled } from '../_shared/silo-build-brief.mjs';
 import { lookForReplies, applyReplies, repliesWords, readState } from '../_shared/silo-reply-match.mjs';
@@ -34,6 +38,8 @@ export const RUN_BUDGET_MS = 100000;
 export const ROOM_MS = 30000;
 // How long one build may take to read and fill its new rows.
 export const FILL_MS = 45000;
+// And to read on in its list of mail.
+export const READ_MS = 40000;
 // And to look for its replies.
 export const REPLIES_MS = 25000;
 
@@ -52,7 +58,7 @@ function check({ data, error }) {
 }
 
 /** Fresh rows for a build's grid from its source, as the owner. */
-export async function freshRows({ db, build, grid, source, fetchImpl, now, actionsOn, read = readVisibleConnection }) {
+export async function freshRows({ db, build, grid, source, fetchImpl, now, actionsOn, read = readVisibleConnection, deadline = Infinity, clock = Date.now }) {
   if (source.kind === 'sql') {
     const rows = check(await db.rpc('silo_build_read_as_owner', { p_build: build.id, p_sql: source.sql }));
     return rowsFromSource(requireRowArray(rows), { columns: grid.columns, key: grid.key || null, source: source.id });
@@ -62,20 +68,35 @@ export async function freshRows({ db, build, grid, source, fetchImpl, now, actio
     const visible = check(await db.rpc('silo_build_owner_connections', { p_build: build.id })) || [];
     const allowEmpty = build.schedule?.mode === 'append';
     // Bound to one connection, it is read or it is not: never another of its name.
-    const all = await readPages(source, async (args) => {
+    const call = async (args) => {
       const got = await read({
         rows: visible, label: source.connection, connectionId: source.connection_id, toolName: source.tool, args,
         admin: db, fetchImpl, now, userId: build.created_by,
       });
       if (!got.ok) throw new Refusal(got.error || 'The connected app did not answer.', 502);
       return got;
-    }, (got) => appResultRows(got, grid.rows_path || source.rows_path || null, grid, { allowEmpty }));
+    };
+    const listed = (got) => appResultRows(got, grid.rows_path || source.rows_path || null, grid, { allowEmpty });
+    const keyed = (list) => rowsFromSource(list, { columns: grid.columns, key: grid.key || null, source: source.id });
+    const stretch = stretchOf(source, grid, build.schedule?.mode, PAGES_MAX);
+    if (stretch) {
+      const held = await db.from('silo_build_reading').select('place').eq('build_id', build.id).maybeSingle();
+      if (held.error) throw new Refusal('Where the last run stopped could not be read.', 502);
+      const until = Math.min(deadline - ROOM_MS, clock() + READ_MS);
+      const on = await readOn({ stretch, saved: held.data?.place, now: Math.floor(clock() / 1000), room: () => clock() < until,
+        readPage: async (args) => { const got = await call(args); return { rows: keyed(listed(got)), next: nextPage(got) }; } });
+      return Object.assign(on.rows, { place: on.place, trouble: on.trouble });
+    }
+    const all = await readPages(source, call, listed);
     const rows = rowsFromSource(all.rows, { columns: grid.columns, key: grid.key || null, source: source.id });
     if (all.more) rows.more = true;
     return rows;
   }
   throw new Refusal('This build names a source SILO cannot read.', 400);
 }
+
+/** Why a read failed, in words for the person. */
+const said = (error) => String(error instanceof Refusal || error?.silo_build_core ? error.message : 'The source could not be read.').slice(0, 200);
 
 function sameRead(spec, schedule, spec2, schedule2, grid) {
   const g2 = (spec2?.blocks || []).find((b) => b?.type === 'grid' && b.source);
@@ -135,8 +156,11 @@ async function briefsFor({ db, build, version, grid, rows, fetchImpl, ai, deadli
 }
 
 export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadline = Infinity, clock = Date.now }) {
-  const store = (rows, outcome, note, added, version = build.version) =>
-    db.rpc('silo_build_store_run_v2', { p_build: build.id, p_version: version, p_rows: rows, p_outcome: outcome, p_note: note, p_added: added });
+  // Where it got to goes in with the rows, in one save, or not at all.
+  const store = (rows, outcome, note, added, version = build.version, place = null) => {
+    const run = { p_build: build.id, p_version: version, p_rows: rows, p_outcome: outcome, p_note: note, p_added: added };
+    return place ? db.rpc('silo_build_store_run_v3', { ...run, p_place: place }) : db.rpc('silo_build_store_run_v2', run);
+  };
   if (!build.owner_live) {
     await store(null, 'skipped', 'Its owner is no longer a member of this workspace.', 0);
     return 'skipped';
@@ -154,12 +178,11 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
   try { actionsOn = check(await db.rpc('silo_actions_enabled', { p_company: build.company_entity_id })) === true; } catch { actionsOn = false; }
   let fresh;
   try {
-    fresh = await freshRows({ db, build, grid, source, fetchImpl, now, actionsOn, ...(read ? { read } : {}) });
+    fresh = await freshRows({ db, build, grid, source, fetchImpl, now, actionsOn, deadline, clock, ...(read ? { read } : {}) });
   } catch (error) {
     // The core's own refusals name what was wrong with the answer; anything
     // else (a database or network error) stays generic.
-    const note = error instanceof Refusal || error?.silo_build_core ? error.message : 'The source could not be read.';
-    await store(null, 'failed', String(note).slice(0, 300), 0);
+    await store(null, 'failed', said(error), 0);
     return 'failed';
   }
   const mode = build.schedule?.mode === 'append' ? 'append' : 'refresh';
@@ -183,9 +206,11 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
       answers = repliesWords({ ...looked, fresh: laid.fresh }, grid.replies.connection);
     }
     merged.rows = heldChecks(merged.rows, grid);
-    const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, fresh.more ? `More than ${fresh.length} matched, not all were read.` : '', answers, words].filter(Boolean).join(' ');
-    const outcome = looked?.unread || fresh.more ? 'partial' : 'ok';
-    const stored = check(await store(merged.rows, outcome, note, merged.added, current.version));
+    const held = new Set(merged.rows.map((r) => String(r._key))), place = fresh.place ? fresh.place((k) => held.has(String(k))) : null;
+    const rest = merged.held ? heldWords(merged.held) : fresh.trouble ? `Stopped early: ${said(fresh.trouble)} The next run goes on from there.` : place?.left.length ? 'More matched; the next run reads on.' : '';
+    const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, fresh.more ? `More than ${fresh.length} matched, not all were read.` : '', rest, answers, words].filter(Boolean).join(' ');
+    const outcome = looked?.unread || fresh.more || rest ? 'partial' : 'ok';
+    const stored = check(await store(merged.rows, outcome, note, merged.added, current.version, place));
     if (stored === true) {
       // Stored as the next version, unless nothing in it changed.
       if ((spec.blocks || []).some((b) => b?.type === 'brief')) try {
@@ -231,7 +256,11 @@ export function createBuildRunHandler({ env, createDb, fetchImpl = fetch, now = 
         if (!due.length) break;
         for (const build of due) {
           try { outcomes.push(await runBuild({ db, build, fetchImpl, now, ai, deadline, clock })); }
-          catch { outcomes.push('failed'); }
+          catch {
+            outcomes.push('failed');
+            // Nothing of it was kept, its place included: said, and read again next time.
+            try { await db.rpc('silo_build_store_run_v2', { p_build: build.id, p_version: build.version, p_rows: null, p_outcome: 'failed', p_note: 'What was read could not be saved. The next run reads it again.', p_added: 0 }); } catch { /* the next run is all that is left */ }
+          }
         }
       }
     } catch {

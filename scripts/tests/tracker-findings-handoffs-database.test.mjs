@@ -49,14 +49,19 @@ export const MUTS = {
   twicesent: ['  on conflict (id) do nothing returning id into v_id;', '  returning id into v_id;'],
   otherco: ['where r.company_entity_id = p_company and r.id::text = p_key', 'where r.id::text = p_key'],
   gone: ['m.user_id = p_user and p.is_active = true', 'm.user_id = p_user'],
+  placealone: ['p_added) is not true then return false; end if;', 'p_added) is null then return false; end if;'],
+  placekept: ['do update set place = excluded.place', 'do update set place = r.place'],
+  placeshown: ['revoke all on public.silo_build_reading from public, anon, authenticated;', 'grant select on public.silo_build_reading to authenticated;'],
 };
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
 let sql = await readFile(new URL('../../supabase/migrations/20261229190000_tracker_findings_and_handoffs.sql', import.meta.url), 'utf8');
 // It says two of those functions again, for a new answer on a row already there.
 let later = await readFile(new URL('../../supabase/migrations/20261230080000_tracker_reply_notice.sql', import.meta.url), 'utf8');
+// And keeps where a tracker of mail got to, in the same save as its rows.
+let place = await readFile(new URL('../../supabase/migrations/20270101165000_tracker_reading_place.sql', import.meta.url), 'utf8');
 if (MUT) {
-  if (!(sql + later).includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
-  [sql, later] = [sql, later].map((x) => x.split(MUTS[MUT][0]).join(MUTS[MUT][1]));
+  if (!(sql + later + place).includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
+  [sql, later, place] = [sql, later, place].map((x) => x.split(MUTS[MUT][0]).join(MUTS[MUT][1]));
 }
 
 const A = '11111111-1111-4111-8111-111111111111', B = '22222222-2222-4222-8222-222222222222';
@@ -142,7 +147,7 @@ grant select on public.entities, public.profiles, public.entity_memberships, pub
 await db.exec(sql);
 await db.exec(`create trigger zz_notify_launch_task after insert or update on public.launch_tasks for each row execute function public.tg_notify_launch_task();
 create trigger zz_notify_payment_request after insert or update on public.payment_requests for each row execute function public.tg_notify_payment_request();`);
-await db.exec('reset role;'); await db.exec(sql); await db.exec(later); await db.exec(later);
+await db.exec('reset role;'); await db.exec(sql); await db.exec(later); await db.exec(later); await db.exec(place); await db.exec(place);
 
 /* ---------------------------------------------------------- what it found */
 const SPEC = { sources: [{ id: 'C1', kind: 'app' }], blocks: [{ type: 'grid', source: 'C1', columns: [{ name: 'Subject', type: 'text' }, { name: 'Action Item', type: 'text', fill: 'what it asks' }] }] };
@@ -387,4 +392,46 @@ await db.exec('reset role; set role anon;');
 for (const f of ['silo_my_items()', "silo_handoff_can_open(null, 'bill', 'x')", "silo_handoff_change(null, 'done', null, null)", 'silo_handoffs_on()']) assert.match(await fails('select * from public.' + f), /permission denied/);
 await as(DANA);
 for (const f of [`silo_person_can_open('${A}', '${SAM}', 'bill', 'x')`, `silo_company_switch('${A}', 'handoffs')`, `silo_notice_over('${A}', 'launch_tasks', '${T(1)}', 'x', '${SAM}')`]) assert.match(await fails('select public.' + f), /permission denied/);
+
+/* ------------------------------------------- where a tracker of mail got to */
+// The real runner over these real functions: 430 made-up emails, three runs.
+const { runBuild } = await import('../../supabase/functions/silo-build-run/handler.mjs');
+const MAILS = 'cccccccc-0000-4000-8000-000000000009', T0 = 1800000000;
+const MSPEC = { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', connection_id: MAILS, tool: 'search_threads', pages: 4, arguments: { query: '{subject:invoice subject:bill} newer_than:2d -from:me', pageSize: 50 } }],
+  blocks: [{ type: 'grid', source: 'C1', key: 'id', rows_path: 'threads', columns: [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'Status', type: 'choice', options: ['Open', 'Done'], start: 'Open' }] }] };
+const MSCHED = { cadence: 'daily', at: '07:00', mode: 'append' };
+await owner(`update public.entities set meta = '{"tracker_notices":"on"}' where id = '${A}'`); await clear();
+await owner('insert into public.silo_builds (id, company_entity_id, created_by, title, spec, rows, schedule) values ($1, $2, $3, $4, $5, $6, $7)', [MAILS, A, DANA, 'Vendor invoices', MSPEC, '[]', MSCHED]);
+const inbox = Array.from({ length: 430 }, (_, i) => ({ id: 'm' + i, at: T0 - 1 - i * 60 }));
+const readMail = async ({ args }) => {
+  const [, from, to] = /after:(\d+) before:(\d+)/.exec(args.query).map(Number), at = Number(args.pageToken || 0), all = inbox.filter((t) => t.at >= from && t.at < to);
+  return { ok: true, structured: { threads: all.slice(at, at + 50).map((t) => ({ id: t.id, subject: 'Invoice ' + t.id })), ...(at + 50 < all.length ? { nextPageToken: String(at + 50) } : {}) } };
+};
+const answer = async (q, p, pick) => { await as(null); try { return { data: pick((await db.query(q, p)).rows), error: null }; } catch (e) { return { data: null, error: { message: e.message } }; } };
+const api = {
+  rpc: async (n, a) => n === 'silo_actions_enabled' ? { data: true, error: null } : n === 'silo_build_owner_connections' ? { data: [], error: null }
+    : answer(`select public.${n}(${Object.keys(a).map((k, i) => `${k} => $${i + 1}`).join(', ')}) as r`, Object.values(a).map((v) => (v && typeof v === 'object' ? JSON.stringify(v) : v)), (r) => r[0].r),
+  from: (t) => ({ select: (c) => ({ eq: (k, v) => ({ maybeSingle: () => answer(`select ${c} from public.${t} where ${k} = $1`, [v], (r) => r[0] || null) }) }) }),
+};
+const mailRun = async (day) => { const [b] = await owner('select * from public.silo_builds where id = $1', [MAILS]); return runBuild({ db: api, build: { ...b, owner_live: true }, read: readMail, clock: () => (T0 + day * 86400) * 1000 }); };
+const kept = async () => (await owner('select place, company_entity_id from public.silo_build_reading where build_id = $1', [MAILS]))[0];
+const held = async () => (await owner('select rows from public.silo_builds where id = $1', [MAILS]))[0].rows.map((r) => r._key);
+assert.equal(await mailRun(0), 'partial'); assert.equal((await held()).length, 200);
+assert.equal((await kept()).company_entity_id, A); const first = (await kept()).place; assert.equal(first.left.length, 1);
+assert.equal(await mailRun(1), 'partial'); assert.equal(await mailRun(2), 'ok');
+assert.deepEqual((await held()).sort(), inbox.map((t) => t.id).sort(), 'every one of them, once');
+assert.deepEqual((await kept()).place, { of: first.of, to: T0 + 2 * 86400, left: [] });
+assert.equal((await owner('select count(*)::int as n from public.silo_build_told where build_id = $1', [MAILS]))[0].n, 430, 'each told once');
+const notices = async () => (await owner("select count(*)::int as n from public.silo_notifications where kind = 'tracker.found' and source_id = $1", [MAILS]))[0].n;
+const toldRuns = await notices();
+assert.equal(await mailRun(3), 'ok'); assert.equal(await notices(), toldRuns, 'nothing new, nothing told');
+// A save over an edit made meanwhile keeps neither; one that fails keeps neither.
+const before = await kept(), put = (v, rs, pl) => `select public.silo_build_store_run_v3('${MAILS}', ${v}, ${rs}, 'ok', 'n', 0, ${pl}) as ok`;
+await as(null); assert.equal((await rows(put(1, "'[]'", `'{"of":"x","to":1,"left":[]}'`)))[0].ok, false);
+const ver = (await owner('select version from public.silo_builds where id = $1', [MAILS]))[0].version;
+await as(null); assert.match(await fails(put(ver, "'[]'", "'[1]'")), /check constraint/); assert.match(await fails(put(ver, 'null', "'{}'")), /stored with its rows/); assert.match(await fails(put(ver, "'[]'", 'null')), /stored with its rows/);
+assert.deepEqual(await kept(), before); assert.equal((await held()).length, 430, 'the rows went back with it');
+// Nobody but the runner.
+for (const who of [DANA, OUT]) { await as(who); assert.match(await fails('select * from public.silo_build_reading'), /permission denied/); assert.match(await fails(put(ver, "'[]'", "'{}'")), /permission denied/); }
+await db.exec('reset role;'); assert.match(await fails(put(ver, "'[]'", "'{}'")), /Not the runner/, 'not by its owner role either');
 console.log('PASS tracker findings and handoffs database');

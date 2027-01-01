@@ -858,6 +858,24 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const bad = await say([], false);
     R.ok('a read that failed says so, and settles nothing', /Could not be read at/.test(bad.said) && /failed/.test(bad.after) && bad.trouble, JSON.stringify(bad));
 
+    // ── A full tracker drops nothing to make room, and says so ──
+    R.test('a tracker of 2,000 rows keeps every one of them and says what it could not take', async () => {});
+    const full = { ...sick, last_run_outcome: 'partial', last_run_note: 'Nothing new. Full: 12 not added. Remove rows you are done with to go on.',
+      rows: Array.from({ length: 2000 }, (_, i) => ({ _key: 'o' + i, _source: 'S1', Subject: 'Kept ' + i, Status: 'Open' })) };
+    const fp = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [full] }, { cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-action-run': { body: { ok: true, structured: { threads: [{ id: 'n1', subject: 'New' }, { id: 'n2', subject: 'New too' }] } } } } });
+    await fp.evaluate(() => localStorage.removeItem('silo-build-checked:b-9'));
+    await fp.getByRole('button', { name: 'Workflows', exact: true }).click(); await fp.getByRole('button', { name: 'Boards', exact: true }).click();
+    await fp.getByRole('button', { name: 'Tracker', exact: true }).click();
+    await until(fp, () => !!document.querySelector('[data-silo-build="b-9"] [data-build-run]:not(:disabled)'));
+    R.ok('the run that held rows back is on it', /Full: 12 not added/.test(await text(fp, '[data-silo-build="b-9"] .sb-pills')));
+    await fp.click('[data-build-run]');
+    await until(fp, () => /Full: 2 not added/.test((document.querySelector('[data-build-checked]') || {}).textContent || ''));
+    R.ok('Refresh says the same', /Full: 2 not added\. Remove rows you are done with to go on/.test(await text(fp, '#status')));
+    const now2k = await fp.evaluate(() => window.__FIXTURE_TABLES__.silo_builds[0].rows);
+    R.eq([now2k.length, now2k[1999]._key, now2k.some((r) => r._key === 'n1')], [2000, 'o1999', false], 'the oldest row is still there');
+    await fp.close();
+
     // ── Only the owner's read of the saved build settles its schedule ──
     const SQL = { id: 'R1', kind: 'sql', sql: 'select HARVEST' };
     const tried = { ...sick, spec: { sources: [SQL], blocks: [{ ...sick.spec.blocks[0], source: 'R1' }] } };

@@ -689,6 +689,7 @@ export async function refresh(build, o, { withApps = false, grid: withGrid = tru
       }
       build.rows = B.heldChecks(merged.rows, grid).slice(0, C.ROWS_MAX);
       added = merged.added;
+      if (merged.held) unsearched = C.heldWords(merged.held).replace(/\.$/, '');
       if (grid.replies) {
         // Its owner's mailbox and nobody else's: what is found is stored for all who open it.
         const looked = replies && (!build.created_by || build.created_by === o.userId)
@@ -2077,7 +2078,7 @@ export function mount(host, build, o) {
     if (missed) { const p = el('span', 'bcn-pill bcn-mono sb-bad', 'Missed ' + missed.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })); p.setAttribute('data-build-missed', ''); pills.appendChild(p); }
     if (b.last_run_at && !over) { const p = el('span', 'bcn-pill bcn-mono' + (b.last_run_outcome === 'failed' ? ' sb-bad' : ''),
       'Ran ' + new Date(b.last_run_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) +
-      (b.last_run_outcome && b.last_run_outcome !== 'ok' ? ' · ' + b.last_run_outcome : ''));
+      (b.last_run_outcome && b.last_run_outcome !== 'ok' ? ' · ' + (C.heldIn(b.last_run_note) || b.last_run_outcome) : ''));
       if (b.last_run_note) p.title = b.last_run_note;
       pills.appendChild(p); }
     const last = st.checked || (over ? { ok: true, at: checkedAt(b), words: '' } : null);
