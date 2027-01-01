@@ -7,4 +7,7 @@
   nothing, and says "Full: 12 not added"; the rest is added once there is room.
 - A day with no matching mail was recorded as failed where the tracker named the list to read. It is a clean run.
 - A run whose rows could not be saved is now recorded as failed.
+- One email that comes without its subject, or that cannot be read, no longer holds up the others: it has a row, and the run
+  says so.
+- A connection signed in again to another account is noticed by its mail, and that account's recent days are read.
 - Not proven: a real mailbox. Gmail's page marks between days and its exact-second search are tested with made-up mail only.

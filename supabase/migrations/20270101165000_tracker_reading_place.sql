@@ -6,8 +6,8 @@
 -- that place here: the time it has read up to, and the stretches not finished.
 --
 -- The place and the rows are ONE save (silo_build_store_run_v3): both, or
--- neither. Only the runner reads or writes it. It holds times and the mailbox's
--- own page marks, and no mail. Re-runnable.
+-- neither. Only the runner reads or writes it. It holds times, the mailbox's
+-- own page marks and the ids of the last new mail, and no mail. Re-runnable.
 
 create table if not exists public.silo_build_reading (
   build_id uuid primary key references public.silo_builds(id) on delete cascade,
@@ -20,7 +20,7 @@ alter table public.silo_build_reading enable row level security;
 revoke all on public.silo_build_reading from public, anon, authenticated;
 grant all on public.silo_build_reading to service_role;
 comment on table public.silo_build_reading is
-  'How far a scheduled tracker has read in its owner''s mailbox: written only by silo_build_store_run_v3 with the rows it goes with. No policy on purpose: nobody but the runner reads it.';
+  'How far a scheduled tracker has read in its owner''s mailbox: begun by the runner, then written only by silo_build_store_run_v3 with the rows it goes with. No policy on purpose: nobody but the runner reads it.';
 
 -- v2 still decides everything about a run, and goes first: who may call (it
 -- refuses any role but the runner's), the version, the notices.

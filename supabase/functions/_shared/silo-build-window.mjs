@@ -8,6 +8,10 @@
 // The place is stored with the rows, in one save, and never moves past a page
 // whose rows are not all in the tracker. Anything uncertain is read again: a row
 // already there is known by its key. Pure: the caller reads and stores.
+//
+// A connection can be signed in again to another account and keep its id. So the
+// place keeps the ids of the last new mail it read (`mark`) and asks for them
+// first: a mailbox that does not have them is another one.
 
 const DAY = 86400, HOUR = 3600;
 // Mail is searchable a little after it arrives, so a stretch begins a little early.
@@ -39,8 +43,12 @@ const second = (v) => Number.isSafeInteger(v) && v > 0;
 export function cleanPlace(raw) {
   if (!raw || typeof raw !== 'object' || typeof raw.of !== 'string' || !second(raw.to) || !Array.isArray(raw.left)) return null;
   if (!raw.left.every((w) => w && second(w.from) && second(w.to) && w.from < w.to && (w.token === undefined || typeof w.token === 'string'))) return null;
-  return { of: raw.of, to: raw.to, left: raw.left.map(({ from, to, token }) => ({ from, to, ...(token ? { token } : {}) })) };
+  const m = raw.mark, mark = m && second(m.from) && second(m.to) && m.from < m.to && Array.isArray(m.ids) && m.ids.length ? { from: m.from, to: m.to, ids: m.ids.map(String) } : null;
+  return { of: raw.of, to: raw.to, left: raw.left.map(({ from, to, token }) => ({ from, to, ...(token ? { token } : {}) })), mark };
 }
+
+/** The place of a tracker that has read nothing yet. */
+export const beginning = (stretch, now) => ({ of: stretch.of, to: now - stretch.days * DAY + OVERLAP, left: [] });
 
 /**
  * Read the new stretch, then the unfinished ones, `pages` pages of each at most.
@@ -51,10 +59,19 @@ export function cleanPlace(raw) {
  *   which keys are in the tracker.
  */
 export async function readOn({ stretch, saved, now, readPage, room = () => true }) {
-  const was = cleanPlace(saved), same = !!was && was.of === stretch.of;
+  const was = cleanPlace(saved);
   const start = now - stretch.days * DAY;
+  // `same`: its page marks are this mailbox's. `sure`: so is how far it was read.
+  let same = !!was && was.of === stretch.of, sure = false;
+  if (same && was.mark) {
+    try {
+      const got = await readPage(stretch.args(was.mark)), ids = new Set(got.rows.map((r) => String(r._key)));
+      sure = was.mark.ids.filter((k) => ids.has(k)).length * 2 >= was.mark.ids.length;
+      if (!sure && (ids.size || !got.next)) same = false;
+    } catch { /* not known either way: read the recent days again, and keep the marks */ }
+  }
   // Another mailbox or another search: its own pages, over every stretch still owed.
-  const first = { from: !was ? start : Math.min(was.to - OVERLAP, same ? now - 1 : start), to: now };
+  let first = { from: !was ? start : Math.min(was.to - OVERLAP, sure ? now - 1 : start), to: now };
   const taken = new Map();
   const page = async (w, token) => {
     const got = await readPage(stretch.args(w, token));
@@ -64,9 +81,17 @@ export async function readOn({ stretch, saved, now, readPage, room = () => true 
   let trouble = null, at = null;
   const onward = async (w, next, n) => { while (next && n < stretch.pages && room()) { next = await page(w, next); n += 1; } return n; };
 
+  let left = (was ? was.left : []).map((w) => (same ? w : { from: w.from, to: w.to })), next;
   // Nothing at all could be read: that is the run's own failure, not a part read.
-  const next = await page(first, '');
-  let left = (was ? was.left : []).map((w) => (same ? w : { from: w.from, to: w.to }));
+  // But one bad stretch, longer ago than a first run looks, is not all of it:
+  // the recent days go on, and it is owed.
+  try { next = await page(first, ''); } catch (error) {
+    if (first.from >= start) throw error;
+    const older = { from: first.from, to: start + OVERLAP };
+    first = { from: start, to: now };
+    next = await page(first, '');
+    left = [...left, older];
+  }
   try {
     await onward(first, next, 1);
     for (let n = 0, i = 0; i < left.length && n < stretch.pages && room(); i += 1) {
@@ -87,7 +112,12 @@ export async function readOn({ stretch, saved, now, readPage, room = () => true 
   } catch (error) {
     trouble = error;
     // One that cannot be read waits behind the others, never in front of them.
-    if (at) left = [...left.filter((w) => w !== at), at];
+    // Read from its beginning, it is cut in two, so that what is wrong in it
+    // ends up alone and the rest of it is read.
+    if (at) {
+      const mid = Math.floor((at.from + at.to) / 2), cut = !at.token && !taken.has(at) && at.to - at.from > 1;
+      left = [...left.filter((w) => w !== at), ...(cut ? [{ from: mid, to: at.to }, { from: at.from, to: mid }] : [at])];
+    }
   }
 
   const seen = new Set(), rows = [];
@@ -109,7 +139,9 @@ export async function readOn({ stretch, saved, now, readPage, room = () => true 
     // and the ones in front keep their place and get finished.
     while (open.length > LEFT_MAX) { const [a, b] = open.splice(-2); open.push({ from: Math.min(a.from, b.from), to: Math.max(a.to, b.to) }); }
     // Not one page of the new stretch is in: the next run begins it again.
-    return { of: stretch.of, to: begun === '' ? first.from + OVERLAP : now, left: open };
+    const ids = taken.get(first)[0].rows.map((r) => String(r._key)).filter((k) => !k.startsWith('unread:')).slice(0, 50);
+    const mark = ids.length ? { from: first.from, to: first.to, ids } : same ? was.mark : null;
+    return { of: stretch.of, to: begun === '' ? first.from + OVERLAP : now, left: open, ...(mark ? { mark } : {}) };
   };
   return { rows, trouble, place };
 }

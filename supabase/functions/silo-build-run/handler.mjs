@@ -27,8 +27,8 @@
 // Bundles _shared/silo-build-core.mjs and silo-build-fill.mjs: a merge that changes only the shared
 // file deploys nothing, so a change there touches this folder too (last:
 // 2027-01-01, a mailbox read on from where the last run stopped).
-import { mergeRows, rowsFromSource, appResultRows, readPages, nextPage, heldWords, PAGES_MAX, requireRowArray, needsFill, applyFill, sortedIndexes } from '../_shared/silo-build-core.mjs';
-import { stretchOf, readOn } from '../_shared/silo-build-window.mjs';
+import { mergeRows, rowsFromSource, appResultRows, readPages, nextPage, heldWords, PAGES_MAX, requireRowArray, looseRows, needsFill, applyFill, sortedIndexes } from '../_shared/silo-build-core.mjs';
+import { stretchOf, readOn, beginning } from '../_shared/silo-build-window.mjs';
 import { fillRows, fillWords, writeBrief } from '../_shared/silo-build-fill.mjs';
 import { briefRows, briefOf, briefState, heldChecks, settled } from '../_shared/silo-build-brief.mjs';
 import { lookForReplies, applyReplies, repliesWords, readState } from '../_shared/silo-reply-match.mjs';
@@ -76,18 +76,28 @@ export async function freshRows({ db, build, grid, source, fetchImpl, now, actio
       if (!got.ok) throw new Refusal(got.error || 'The connected app did not answer.', 502);
       return got;
     };
-    const listed = (got) => appResultRows(got, grid.rows_path || source.rows_path || null, grid, { allowEmpty });
-    const keyed = (list) => rowsFromSource(list, { columns: grid.columns, key: grid.key || null, source: source.id });
+    const listed = (got, loose = false) => appResultRows(got, grid.rows_path || source.rows_path || null, grid, { allowEmpty, loose });
     const stretch = stretchOf(source, grid, build.schedule?.mode, PAGES_MAX);
     if (stretch) {
       const held = await db.from('silo_build_reading').select('place').eq('build_id', build.id).maybeSingle();
       if (held.error) throw new Refusal('Where the last run stopped could not be read.', 502);
+      const short = new Set(), unread = new Set();
+      let saved = held.data?.place;
+      if (!saved) {
+        // Where it begins is kept before the first read: first runs that fail lose no day.
+        saved = beginning(stretch, Math.floor(clock() / 1000));
+        check(await db.from('silo_build_reading').insert({ build_id: build.id, company_entity_id: build.company_entity_id, place: saved }));
+      }
       const until = Math.min(deadline - ROOM_MS, clock() + READ_MS);
-      const on = await readOn({ stretch, saved: held.data?.place, now: Math.floor(clock() / 1000), room: () => clock() < until,
-        readPage: async (args) => { const got = await call(args); return { rows: keyed(listed(got)), next: nextPage(got) }; } });
-      return Object.assign(on.rows, { place: on.place, trouble: on.trouble });
+      const on = await readOn({ stretch, saved, now: Math.floor(clock() / 1000), room: () => clock() < until,
+        readPage: async (args) => {
+          const got = await call(args), page = looseRows(listed(got, true), { columns: grid.columns, key: grid.key, source: source.id });
+          page.short.forEach((k) => short.add(k)); page.unread.forEach((k) => unread.add(k));
+          return { rows: page.rows, next: nextPage(got) };
+        } });
+      return Object.assign(on.rows, { place: on.place, trouble: on.trouble, short, unread });
     }
-    const all = await readPages(source, call, listed);
+    const all = await readPages(source, call, (got) => listed(got));
     const rows = rowsFromSource(all.rows, { columns: grid.columns, key: grid.key || null, source: source.id });
     if (all.more) rows.more = true;
     return rows;
@@ -208,8 +218,12 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
     merged.rows = heldChecks(merged.rows, grid);
     const held = new Set(merged.rows.map((r) => String(r._key))), place = fresh.place ? fresh.place((k) => held.has(String(k))) : null;
     const rest = merged.held ? heldWords(merged.held) : fresh.trouble ? `Stopped early: ${said(fresh.trouble)} The next run goes on from there.` : place?.left.length ? 'More matched; the next run reads on.' : '';
-    const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, fresh.more ? `More than ${fresh.length} matched, not all were read.` : '', rest, answers, words].filter(Boolean).join(' ');
-    const outcome = looked?.unread || fresh.more || rest ? 'partial' : 'ok';
+    // Said by the run that puts them in; their rows say it after that.
+    const had = new Set(current.rows.map((r) => String(r._key))), news = (set) => [...(set || [])].filter((k) => held.has(k) && !had.has(k)).length;
+    const unread = news(fresh.unread), short = news(fresh.short);
+    const flaws = [unread ? `${unread} could not be read, marked in its row.` : '', short ? `${short} came with something missing, left blank.` : ''].filter(Boolean).join(' ');
+    const note = [mode === 'append' ? (merged.added ? `Added ${merged.added} new.` : 'Nothing new.') : `Refreshed ${fresh.length} rows.`, fresh.more ? `More than ${fresh.length} matched, not all were read.` : '', rest, flaws, answers, words].filter(Boolean).join(' ');
+    const outcome = looked?.unread || fresh.more || rest || flaws ? 'partial' : 'ok';
     const stored = check(await store(merged.rows, outcome, note, merged.added, current.version, place));
     if (stored === true) {
       // Stored as the next version, unless nothing in it changed.

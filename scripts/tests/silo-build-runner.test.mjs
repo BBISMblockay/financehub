@@ -46,7 +46,7 @@ if (MUT === 'emptyfails') await swap('silo-build-run/handler.mjs', "    const al
 if (MUT === 'anyempty') await swap('_shared/silo-build-core.mjs', "rowObject(value) && Object.values(value).every((v) => Array.isArray(v) && v.length === 0)", "rowObject(value)");
 if (MUT === 'vaguenote') await swap('silo-build-run/handler.mjs', "error instanceof Refusal || error?.silo_build_core ? error.message", "error instanceof Refusal ? error.message");
 if (MUT === 'replytyped') await swap('_shared/silo-reply-match.mjs', "if (was !== '' && (was === v || ai !== was)) continue;", "if (was !== '' && was === v) continue;");
-if (MUT === 'replyquiet') await swap('silo-build-run/handler.mjs', "const outcome = looked?.unread || fresh.more || rest ? 'partial' : 'ok';", "const outcome = 'ok';");
+if (MUT === 'replyquiet') await swap('silo-build-run/handler.mjs', "const outcome = looked?.unread || fresh.more || rest || flaws ? 'partial' : 'ok';", "const outcome = 'ok';");
 if (MUT === 'boxname') await swap('silo-build-run/handler.mjs', "connectionId: source.connection_id, toolName: source.tool", "toolName: source.tool");
 if (MUT === 'fillname') await swap('silo-build-run/handler.mjs', "connectionId: source.connection_id, toolName, args", "toolName, args");
 if (MUT === 'replyname') await swap('silo-build-run/handler.mjs', "connectionId: grid.replies.connection_id, ", "");

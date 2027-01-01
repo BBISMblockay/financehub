@@ -411,7 +411,7 @@ const answer = async (q, p, pick) => { await as(null); try { return { data: pick
 const api = {
   rpc: async (n, a) => n === 'silo_actions_enabled' ? { data: true, error: null } : n === 'silo_build_owner_connections' ? { data: [], error: null }
     : answer(`select public.${n}(${Object.keys(a).map((k, i) => `${k} => $${i + 1}`).join(', ')}) as r`, Object.values(a).map((v) => (v && typeof v === 'object' ? JSON.stringify(v) : v)), (r) => r[0].r),
-  from: (t) => ({ select: (c) => ({ eq: (k, v) => ({ maybeSingle: () => answer(`select ${c} from public.${t} where ${k} = $1`, [v], (r) => r[0] || null) }) }) }),
+  from: (t) => ({ insert: (r) => answer(`insert into public.${t} (${Object.keys(r).join(', ')}) values (${Object.keys(r).map((_, i) => '$' + (i + 1)).join(', ')})`, Object.values(r), () => null), select: (c) => ({ eq: (k, v) => ({ maybeSingle: () => answer(`select ${c} from public.${t} where ${k} = $1`, [v], (r) => r[0] || null) }) }) }),
 };
 const mailRun = async (day) => { const [b] = await owner('select * from public.silo_builds where id = $1', [MAILS]); return runBuild({ db: api, build: { ...b, owner_live: true }, read: readMail, clock: () => (T0 + day * 86400) * 1000 }); };
 const kept = async () => (await owner('select place, company_entity_id from public.silo_build_reading where build_id = $1', [MAILS]))[0];
@@ -420,7 +420,8 @@ assert.equal(await mailRun(0), 'partial'); assert.equal((await held()).length, 2
 assert.equal((await kept()).company_entity_id, A); const first = (await kept()).place; assert.equal(first.left.length, 1);
 assert.equal(await mailRun(1), 'partial'); assert.equal(await mailRun(2), 'ok');
 assert.deepEqual((await held()).sort(), inbox.map((t) => t.id).sort(), 'every one of them, once');
-assert.deepEqual((await kept()).place, { of: first.of, to: T0 + 2 * 86400, left: [] });
+const { mark, ...got2 } = (await kept()).place; assert.ok(mark.ids.length && mark.ids.every((k) => /^m\d+$/.test(k)));
+assert.deepEqual(got2, { of: first.of, to: T0 + 2 * 86400, left: [] });
 assert.equal((await owner('select count(*)::int as n from public.silo_build_told where build_id = $1', [MAILS]))[0].n, 430, 'each told once');
 const notices = async () => (await owner("select count(*)::int as n from public.silo_notifications where kind = 'tracker.found' and source_id = $1", [MAILS]))[0].n;
 const toldRuns = await notices();

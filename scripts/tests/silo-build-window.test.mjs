@@ -15,20 +15,32 @@ const MUTS = {
   forgets: [W_, '    if (begun) open.push({ ...first, token: begun });', ''],
   neveron: [W_, '    for (let n = 0, i = 0; i < left.length', '    for (let n = 0, i = 0; i < 0'],
   nooverlap: [W_, 'export const OVERLAP = HOUR;', 'export const OVERLAP = 0;'],
-  gapskipped: [W_, 'was.to - OVERLAP, same ? now - 1 : start)', 'now - 1, start)'],
+  gapskipped: [W_, 'was.to - OVERLAP, sure ? now - 1 : start)', 'now - 1, start)'],
   pastheld: [W_, 'const gap = pages.find((p) => !p.rows.every((r) => has(r._key)));', 'const gap = null;'],
   oldmarks: [W_, '(same ? w : { from: w.from, to: w.to })', '(w)'],
   badmark: [W_, '        if (!token) throw error;', '        throw error;'],
   downloses: [W_, "then = await page(halves[0], '');\n        left.splice(i, 1, ...halves);", "left.splice(i, 1);\n        then = await page(halves[0], '');"],
-  blocked: [W_, '    if (at) left = [...left.filter((w) => w !== at), at];', ''],
+  blocked: [W_, '    if (at) {\n      const mid', '    if (false) {\n      const mid'],
   emptystops: [W_, "got.next || '', rows: got.rows }]);\n    return got.next || '';", "got.next || '', rows: got.rows }]);\n    return got.rows.length ? got.next || '' : '';"],
   evicts: [C_, 'if (held || now.length + adds.length >= ROWS_MAX || bytes + takes > BYTES_MAX) { held += 1; continue; }', 'if (now.length + adds.length >= ROWS_MAX) now.pop();'],
   bytesblind: [C_, ' || bytes + takes > BYTES_MAX', ''],
   quietfull: [H_, 'merged.held ? heldWords(merged.held) : ', ''],
-  quietrest: [H_, 'fresh.more || rest ?', 'fresh.more ?'],
+  quietrest: [H_, 'fresh.more || rest ||', 'fresh.more ||'],
   twosaves: [H_, "place ? db.rpc('silo_build_store_run_v3', { ...run, p_place: place }) : ", ''],
   unreadplace: [H_, "if (held.error) throw new Refusal('Where the last run stopped could not be read.', 502);", ''],
   quietsave: [H_, "p_outcome: 'failed', p_note: 'What was read could not", "p_outcome: 'ok', p_note: 'What was read could not"],
+  onebad: [H_, 'grid, { allowEmpty, loose });', 'grid, { allowEmpty });'],
+  quietbad: [H_, 'rest || flaws ?', 'rest ?'],
+  lostbad: [C_, "    if (!rows.some((x) => x._key === row._key)) rows.push(row);", "    if (ok) rows.push(row);"],
+  anyshape: [C_, 'if (list.length >= 5 && (', 'if (false && ('],
+  readsbad: [C_, '(#\\d+$|unread:)', '(#\\d+$)'],
+  sameid: [W_, 'if (!sure && (ids.size || !got.next)) same = false;', 'sure = true;'],
+  sameidmarks: [W_, 'if (!sure && (ids.size || !got.next)) same = false;', ''],
+  nobeginning: [H_, "        check(await db.from('silo_build_reading').insert(", "        void ("],
+  unsure: [W_, 'sure ? now - 1 : start', 'same ? now - 1 : start'],
+  markfails: [W_, '} catch { /* not known', '} catch (e) { throw e; /* not known'],
+  oneold: [W_, '    if (first.from >= start) throw error;', '    throw error;'],
+  neveralone: [W_, 'cut = !at.token &&', 'cut = false &&'],
   quietempty: [C_, "if (list === undefined && allowEmpty", 'if (false && allowEmpty'],
 };
 const MUT = process.env.SILO_BUILD_WINDOW_MUTATION || '';
@@ -59,7 +71,7 @@ function mailbox(threads) {
     const all = box.threads.filter((t) => t.at >= from && t.at < to).sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : 1));
     const at = Number(off || 0), size = q.args.pageSize, blank = box.emptyAt.delete(nth);
     const page = blank ? [] : all.slice(at, at + size), next = blank ? at : at + size;
-    return { ok: true, structured: { ...(page.length ? { threads: page.map((t) => ({ id: t.id, subject: 'Invoice ' + t.id })) } : {}), ...(next < all.length ? { nextPageToken: `${q.connectionId}|${from}|${to}@${next}` } : {}) } };
+    return { ok: true, structured: { ...(page.length ? { threads: page.map((t) => ('raw' in t ? t.raw : { id: t.id, subject: 'Invoice ' + t.id })) } : {}), ...(next < all.length ? { nextPageToken: `${q.connectionId}|${from}|${to}@${next}` } : {}) } };
   };
   return box;
 }
@@ -87,7 +99,7 @@ function tracker({ rows = [], box = BOX, query = QUERY, pages = 4 } = {}) {
       if (name === 'silo_actions_enabled') return { data: true, error: null };
       return { data: null, error: { message: 'unexpected ' + name } };
     },
-    from: (table) => ({ select: () => ({ eq: () => ({ maybeSingle: async () => (table === 'silo_build_reading' ? { data: t.place ? { place: structuredClone(t.place) } : null, error: t.readError } : { data: t.build(), error: null }) }) }) }),
+    from: (table) => ({ insert: async (r) => { assert.equal(table, 'silo_build_reading'); if (t.place) return { error: { message: 'duplicate' } }; t.place = structuredClone(r.place); return { data: null, error: null }; }, select: () => ({ eq: () => ({ maybeSingle: async () => (table === 'silo_build_reading' ? { data: t.place ? { place: structuredClone(t.place) } : null, error: t.readError } : { data: t.build(), error: null }) }) }) }),
   };
   t.run = (box, at, over = {}) => H.runBuild({ db: t.db, build: t.build(), read: box.read, clock: () => at * 1000, ...over });
   t.keys = () => t.rows.map((r) => r._key);
@@ -152,6 +164,12 @@ test('days missed are read, not skipped', async () => {
   whole(t, box);
 });
 
+test('the first runs of all fail: nothing of those days is lost', async () => {
+  const box = mailbox(mail(5, T0)), t = tracker(); box.down = true;
+  for (let d = 0; d < 5; d += 1) assert.equal(await t.run(box, T0 + d * DAY), 'failed');
+  box.down = false; await t.run(box, T0 + 5 * DAY); whole(t, box);
+});
+
 test('a page that fails part way keeps what was read, says so, and goes on from there', async () => {
   const box = mailbox(mail(180, T0)), t = tracker();
   box.failAt = 3;
@@ -166,7 +184,7 @@ test('a save that fails leaves the place where it was, is recorded, and the next
   const handler = (at) => H.createBuildRunHandler({ env: (k) => (k === 'SILO_CRON_KEY' ? 'k' : ''), createDb: () => t.db, clock: () => at * 1000, read: box.read });
   t.failSave = 1;
   await assert.rejects(t.run(box, T0));
-  assert.equal(t.place, null); assert.equal(t.rows.length, 0);
+  assert.equal(t.place.to, T0 - 2 * DAY + W.OVERLAP, 'only where it begins'); assert.equal(t.rows.length, 0);
   // Through the handler the clock calls: the failure is on the tracker.
   t.due = true; t.failSave = 0; t.ownerLive = true;
   const real = t.db.rpc; t.db.rpc = (n, a) => (n === 'silo_actions_enabled' || n === 'silo_build_owner_connections' ? real(n, a) : n === 'silo_build_store_run_v2' && a.p_rows === null && !t.threw ? (t.threw = true, Promise.reject(new Error('lost'))) : real(n, a));
@@ -299,4 +317,73 @@ test('a place that cannot be understood is not half used, and a long list of str
   const next = got.place(() => true);
   assert.equal(next.left.length, W.LEFT_MAX);
   for (const w of left) assert.ok(next.left.some((x) => x.from <= w.from && x.to >= w.to), 'every second still owed');
+});
+
+/* ------------------------------------------------ one bad email among others */
+const daily = (days, n = 3) => Array.from({ length: days * n }, (_, i) => ({ id: 'd' + i, at: T0 - 1000 + Math.floor(i / n) * DAY - (i % n) * 60 }));
+test('an email with no subject, three a day for 30 days: it is in with a blank, said once, and holds up nothing', async () => {
+  const box = mailbox(daily(30)), t = tracker(); box.threads[7].raw = { id: 'd7' };
+  for (let d = 0; d < 30; d += 1) await t.run({ read: (q) => box.read(q) }, T0 + d * DAY);
+  whole(t, box);
+  assert.deepEqual(t.runs.map((r) => r.outcome), t.runs.map((_, d) => (d === 2 ? 'partial' : 'ok')));
+  assert.equal(t.runs[2].note, 'Added 3 new. 1 came with something missing, left blank.');
+  const row = t.rows.find((r) => r._key === 'd7'); assert.equal(row.Subject ?? '', ''); assert.equal(row.Status, 'Open');
+});
+
+test('an entry with no id, or no email at all: a row says it could not be read, once, and nothing waits for it', async () => {
+  for (const [raw, words] of [[{ subject: 'Invoice 9' }, 'Invoice 9'], [{ id: '', from: 'x' }, 'Could not be read'], [null, 'Could not be read'], ['odd', 'Could not be read']]) {
+    const box = mailbox(daily(6)), t = tracker(); box.threads[4].raw = raw;
+    // Something to read in full: never asked for a row that has no id.
+    t.spec.blocks[0].detail = { tool: 'get_thread', argument: 'threadId', text: 'body' };
+    for (let d = 0; d < 6; d += 1) await t.run(box, T0 + d * DAY);
+    const bad = t.rows.filter((r) => String(r._key).startsWith('unread:'));
+    assert.equal(bad.length, 1); assert.equal(bad[0].Subject, words); assert.equal('_due' in bad[0] || '_full' in bad[0], false); assert.ok(t.rows.some((r) => r._full === 'x'));
+    assert.equal(t.rows.length, 18); assert.ok(box.threads.every((x) => x.id === 'd4' || t.keys().includes(x.id)));
+    assert.equal(t.runs[1].outcome, 'partial'); assert.match(t.runs[1].note, /1 could not be read, marked in its row\./);
+    assert.ok(t.runs.slice(2).every((r) => r.outcome === 'ok')); assert.equal(new Set(t.told).size, t.told.length);
+  }
+});
+
+test('a whole page that changed shape is still refused, and is read once it is right', async () => {
+  const box = mailbox(mail(8, T0)), t = tracker(), right = box.read;
+  for (const wrong of [(x) => ({ id: x.id, title: x.subject }), (x) => ({ subject: x.subject })]) {
+    assert.equal(await t.run({ read: async (q) => { const r = await right(q); if (r.structured.threads) r.structured.threads = r.structured.threads.map(wrong); return r; } }, T0), 'failed');
+    assert.match(t.runs.at(-1).note, /did not return the expected grid fields/); assert.equal(t.rows.length, 0); assert.equal(t.place.to, T0 - 2 * DAY + W.OVERLAP);
+  }
+  await t.run(box, T0 + DAY); whole(t, box);
+});
+
+test('an email its mailbox cannot list at all ends up alone: the others are read, and it is still said', async () => {
+  const box = mailbox(daily(30)), t = tracker(), poison = box.threads[7];
+  const read = async (q) => { const m = /after:(\d+) before:(\d+)/.exec(q.args?.query || ''); return m && poison.at >= +m[1] && poison.at < +m[2] ? { ok: false, error: 'Internal error.' } : box.read(q); };
+  for (let d = 0; d < 30; d += 1) await t.run({ read }, T0 + d * DAY);
+  assert.deepEqual(box.threads.filter((x) => !t.keys().includes(x.id)).map((x) => x.id), ['d7']);
+  assert.equal(t.runs.at(-1).outcome, 'partial'); assert.match(t.runs.at(-1).note, /Stopped early: Internal error\./);
+  assert.ok(t.place.left.every((w) => w.to - w.from === 1)); assert.ok(t.place.left.some((w) => w.from <= poison.at && w.to > poison.at));
+  await t.run(box, T0 + 30 * DAY); await t.run(box, T0 + 31 * DAY); whole(t, box);
+});
+
+/* ------------------------------ the same connection, signed in to another account */
+test('another account under the same connection: its recent days and every stretch owed are read', async () => {
+  for (const old of [1, 430, 0]) {
+    const one = mailbox(mail(old, T0)), t = tracker(); await t.run(one, T0);
+    const two = mailbox([1, 20, 40].map((h) => ({ id: 'two' + h, at: T0 + DAY - h * 3600 })));
+    const owed = mail(60, T0 - 15 * 3600, 60, 'owed'); if (old === 430) two.threads.push(...owed);
+    const marks = new Set(t.place.left.map((w) => w.token));
+    await t.run(two, T0 + DAY); await t.run(two, T0 + 2 * DAY);
+    assert.ok(two.threads.every((x) => t.keys().includes(x.id)), `all of it, after ${old}`);
+    assert.ok(two.asked.every((a) => !a.pageToken || !marks.has(a.pageToken)), 'no page mark of the old account is used');
+    assert.equal(new Set(t.keys()).size, t.rows.length); assert.equal(new Set(t.told).size, t.told.length);
+  }
+});
+
+test('the same account signed in again changes nothing, and one page a run is what it costs to know', async () => {
+  const box = mailbox(daily(5)), t = tracker();
+  for (let d = 0; d < 5; d += 1) await t.run(box, T0 + d * DAY);
+  whole(t, box); assert.equal(box.asked.length, 1 + 4 * 2);
+  const froms = box.asked.map((a) => Number(/after:(\d+)/.exec(a.query)[1])); assert.equal(froms.at(-1), T0 + 3 * DAY - W.OVERLAP);
+  // A quiet day keeps what it knows it by; asking for it may fail, and the run goes on.
+  await t.run(box, T0 + 5 * DAY); const mark = t.place.mark; assert.ok(mark.ids.length);
+  box.failAt = box.asked.length + 1;
+  assert.equal(await t.run(box, T0 + 6 * DAY), 'ok'); assert.deepEqual(t.place.mark, mark); whole(t, box);
 });

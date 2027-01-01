@@ -114,8 +114,9 @@ export async function readPages(source, read, rowsOf) {
     args = { ...args, pageToken: next };
   }
 }
-export function appResultRows(reply, path, { columns = [], key = null } = {}, { allowEmpty = false } = {}) {
+export function appResultRows(reply, path, { columns = [], key = null } = {}, { allowEmpty = false, loose = false } = {}) {
   const validate = (rows) => {
+    if (loose) return rows;
     const valid = requireRowArray(rows);
     const fields = columns.filter((column) => column?.field).map((column) => column.field);
     if (valid.length && ((fields.length && !valid.every(row => fields.every(field => pick(row, field) !== undefined))) ||
@@ -152,6 +153,40 @@ export function appResultRows(reply, path, { columns = [], key = null } = {}, { 
   // lists ({ threads: [] }). Any other value means the shape is wrong.
   if (allowEmpty && rowObject(value) && Object.values(value).every((v) => Array.isArray(v) && v.length === 0)) return [];
   return requireRowArray(null);
+}
+
+/** Could not be read: what its row says where its subject would be. */
+export const UNREAD = 'Could not be read';
+/**
+ * A list's rows, one at a time: one bad entry never holds up the others.
+ *   * without something the grid shows: its row, with that cell blank (`short`);
+ *   * without the key it is known by, or no row at all: a row that says so
+ *     (`unread`), known by its own content, so it is there once.
+ * A whole page (5 or more) bad the same way is the app's answer changing shape,
+ * and is refused as it always was.
+ */
+export function looseRows(list, { columns = [], key = null, source = null } = {}) {
+  if (!Array.isArray(list)) return requireRowArray(null);
+  const fields = columns.filter((c) => c?.field), known = (r) => rowObject(r) && !blank(pick(r, key));
+  const lacks = (r, c) => pick(r, c.field) === undefined;
+  if (list.length >= 5 && (!list.some(known) || fields.some((c) => list.every((r) => !rowObject(r) || lacks(r, c))))) {
+    throw shapeError('The source did not return the expected grid fields; existing rows were kept.');
+  }
+  const rows = [], short = new Set(), unread = new Set();
+  for (const r of list) {
+    const ok = known(r);
+    if (ok && fields.some((c) => lacks(r, c))) short.add(String(pick(r, key)).slice(0, 200));
+    const [row] = rowsFromSource([rowObject(r) ? r : {}], { columns, key, source });
+    if (!ok) {
+      let h = 0xcbf29ce484222325n;
+      for (const c of JSON.stringify(r) ?? '') h = BigInt.asUintN(64, (h ^ BigInt(c.codePointAt(0))) * 0x100000001b3n);
+      row._key = 'unread:' + h.toString(16); unread.add(row._key);
+      const at = fields.find((c) => c.type === 'text' && blank(row[c.name]));
+      if (at) row[at.name] = UNREAD;
+    }
+    if (!rows.some((x) => x._key === row._key)) rows.push(row);
+  }
+  return { rows, short, unread };
 }
 
 function keyOf(obj, key) {
@@ -255,7 +290,7 @@ export function newRow(row, columns, detail = null) {
   const out = { ...row };
   for (const c of columns || []) if (c.start !== undefined && blank(out[c.name])) out[c.name] = c.start;
   // Without a key of its own a row cannot be found again.
-  if (needsFill(columns, detail) && !out._manual && !/^#\d+$/.test(String(out._key))) out._due = { n: 0 };
+  if (needsFill(columns, detail) && !out._manual && !/^(#\d+$|unread:)/.test(String(out._key))) out._due = { n: 0 };
   return out;
 }
 
