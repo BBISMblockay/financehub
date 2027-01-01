@@ -18,10 +18,12 @@
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
 'use strict';
 
+const fs = require('fs'), path = require('path');
 const { startSuite } = require('../lib/harness');
 const { createReporter } = require('../lib/assert');
 const { tables, rpc, edge, CO, BOARD } = require('../lib/canvas-phone-fixtures');
 const { measure, downThePage, problems, footPlace } = require('../lib/canvas-phone-measure');
+const { samePicture, withNoise } = require('../lib/same-picture');
 
 const R = createReporter('canvas-phone');
 const MUT = process.env.CANVAS_PHONE_MUTATION || '';
@@ -106,6 +108,20 @@ const transform = (rel, source) => {
 const SIZES = [[390, 844], [430, 932], [951, 587], [951, 669], [844, 390]];
 const META = { canvas_phone: 'on', ask_about: 'on', tracker_notices: 'on' };
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+/** Small, real changes to a wide page: each must be seen. Each gives back its undo. */
+const CHANGES = {
+  'a press moved by one pixel': () => { const n = [...document.querySelectorAll('.sf-home .bcn-btn--primary')].find((e) => e.checkVisibility()); n.style.transform = 'translateX(1px)'; return () => n.style.removeProperty('transform'); },
+  'one letter of a line': () => { const w = document.createTreeWalker(document.querySelector('.sf-home'), NodeFilter.SHOW_TEXT, (t) => /[a-z]{3}/.test(t.data) && t.parentElement.checkVisibility() ? 1 : 2), t = w.nextNode(), was = t.data; t.data = was.replace(/[a-z](?=[^a-z]*$)/, (c) => c === 'x' ? 'o' : 'x'); return () => { t.data = was; }; },
+  'a press a few shades darker': () => { const n = [...document.querySelectorAll('.sf-home .bcn-btn--primary')].find((e) => e.checkVisibility()); n.style.filter = 'brightness(.97)'; return () => n.style.removeProperty('filter'); },
+};
+/** The pictures of a pair that differed, for whoever reads the failure. */
+const keep = (name, pictures) => {
+  const dir = process.env.CANVAS_PHONE_PICTURES;
+  if (!dir || MUT) return;
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [which, png] of Object.entries(pictures)) if (png) fs.writeFileSync(path.join(dir, `${name.replace(/\W+/g, '-')}-${which}.png`), Buffer.from(png, 'base64'));
+};
 
 // Every check of a run is told, not only the first that fails.
 const same = (got, want, said) => R.ok(said, got === want, `expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
@@ -357,7 +373,7 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
     const desk = await startSuite({ viewport: { width: 1440, height: 900 }, context: { reducedMotion: 'reduce' }, transform, secureContext: true });
     try {
       await desk.context.route('https://cdn.example.com/**', (r) => r.fulfill({ status: 200, contentType: 'image/png', body: PNG }));
-      const shots = {};
+      const shots = {}, changed = {};
       // One moment for both, in the page and in its data: a minute that turns between them is other words.
       await desk.context.clock.setFixedTime(new Date());
       const world = Object.fromEntries(['off', 'on'].map((on) => [on, tables({ ...META, canvas_phone: on })]));
@@ -365,13 +381,21 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
         const p = await desk.open('/v2/today.html?canvas=beacon', world[on], { cachedCompany: CO, rpc, edge, ready: () => !!document.querySelector('.tc-cmd input') });
         p.setDefaultTimeout(9000);
         const got = shots[on] = {};
+        const picture = async () => (await p.screenshot({ animations: 'disabled', caret: 'hide', mask: [p.locator('.sf-top small, [data-checked]')] })).toString('base64');
         const shoot = async (screen) => {
           for (const [w, h] of [[1440, 900], [1120, 720]]) {
             await p.setViewportSize({ width: w, height: h }); await p.mouse.move(0, 0); await p.waitForTimeout(350);
-            got[`${screen} at ${w}x${h}`] = (await p.screenshot({ animations: 'disabled', caret: 'hide', mask: [p.locator('.sf-top small, [data-checked]')] })).toString('base64');
+            got[`${screen} at ${w}x${h}`] = await picture();
           }
         };
         await settled(p); await shoot('home');
+        if (on === 'off') for (const [what, change] of Object.entries(CHANGES)) {
+          const before = await picture(), undo = await p.evaluateHandle(change);
+          changed[what] = [before, await picture()];
+          await undo.evaluate((f) => f());
+          // Put back, or the next change is told apart by this one.
+          changed[what + ', put back'] = [before, await picture()];
+        }
         await p.locator('.tc-workflows-open').click(); await p.locator('.tc-workflow-nav button').filter({ hasText: /^Boards$/ }).click();
         await p.locator('[data-build-row] .sb-open').first().click();
         await p.waitForSelector('[data-build-grid] td.tc-askrow'); await p.waitForSelector('[data-board-needs]'); await shoot('a tracker');
@@ -379,7 +403,21 @@ const at = (n) => !ONLY || ONLY.split(',').includes(String(n));
         if (on === 'off') { await p.setViewportSize({ width: 390, height: 844 }); await p.waitForTimeout(200); got.phone = await p.evaluate(() => document.documentElement.className + document.querySelectorAll('[class*="tc-phone-back"], .tc-phone-open, .tc-phone-more').length); }
         await p.close();
       }
-      for (const k of Object.keys(shots.on)) R.ok(k === 'asked' ? 'it asks the server for nothing new' : `${k} is the same picture`, shots.on[k] === shots.off[k]);
+      const eye = await desk.context.newPage(), { asked, ...pictures } = shots.on;
+      R.ok('it asks the server for nothing new', asked === shots.off.asked);
+      for (const k of Object.keys(pictures)) {
+        const t = await samePicture(eye, shots.off[k], pictures[k]);
+        R.ok(`${k} is the same picture`, t.same, t.why);
+        if (!t.same) keep(k, { off: shots.off[k], on: pictures[k], differs: t.marks });
+      }
+      // What "the same" lets through, and what it does not.
+      const plain = shots.off['home at 1440x900'], told = async (b, a = plain) => samePicture(eye, a, b);
+      R.ok('a few pixels a shade or two off are the same picture', (await told(await withNoise(eye, plain, 36, 2))).same);
+      R.ok('so are two a dozen off, left by a repaint', (await told(await withNoise(eye, plain, 2, 12))).same);
+      R.ok('two that anyone could see are not', !(await told(await withNoise(eye, plain, 2, 60))).same);
+      R.ok('nor are a few dozen a dozen off', !(await told(await withNoise(eye, plain, 36, 12))).same);
+      R.ok('nor is the faintest tint over an area', !(await told(await withNoise(eye, plain, 2000, 1))).same);
+      for (const [what, [a, b]] of Object.entries(changed)) { const t = await told(b, a); R.ok(what.endsWith('put back') ? what : `${what} is another picture`, t.same === what.endsWith('put back'), t.why || 'no pixel differs'); }
       same(shots.off.phone, '0', 'switched off, a phone gets nothing of it');
     } catch (error) { R.ok('no error stopped the desktop part', false, String((error && error.stack) || error)); }
     finally { await desk.close(); }
