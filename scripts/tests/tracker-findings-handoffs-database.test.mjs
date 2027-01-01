@@ -418,7 +418,7 @@ const kept = async () => (await owner('select place, company_entity_id from publ
 const held = async () => (await owner('select rows from public.silo_builds where id = $1', [MAILS]))[0].rows.map((r) => r._key);
 assert.equal(await mailRun(0), 'partial'); assert.equal((await held()).length, 200);
 assert.equal((await kept()).company_entity_id, A); const first = (await kept()).place; assert.equal(first.left.length, 1);
-assert.equal(await mailRun(1), 'partial'); assert.equal(await mailRun(2), 'ok');
+assert.equal(await mailRun(1), 'ok'); assert.equal(await mailRun(2), 'ok');
 assert.deepEqual((await held()).sort(), inbox.map((t) => t.id).sort(), 'every one of them, once');
 const { mark, ...got2 } = (await kept()).place; assert.ok(mark.ids.length && mark.ids.every((k) => /^m\d+$/.test(k)));
 assert.deepEqual(got2, { of: first.of, to: T0 + 2 * 86400, left: [] });

@@ -12,15 +12,14 @@ import { pathToFileURL } from 'node:url';
 
 const W_ = '_shared/silo-build-window.mjs', C_ = '_shared/silo-build-core.mjs', H_ = 'silo-build-run/handler.mjs';
 const MUTS = {
-  forgets: [W_, '    if (begun) open.push({ ...first, token: begun });', ''],
+  forgets: [W_, '    if (!again && !done(first, has)) open.push({ ...first });', ''],
   neveron: [W_, '    for (let n = 0, i = 0; i < left.length', '    for (let n = 0, i = 0; i < 0'],
   nooverlap: [W_, 'export const OVERLAP = HOUR;', 'export const OVERLAP = 0;'],
   gapskipped: [W_, 'was.to - OVERLAP, sure ? now - 1 : start)', 'now - 1, start)'],
-  pastheld: [W_, 'const gap = pages.find((p) => !p.rows.every((r) => has(r._key)));', 'const gap = null;'],
-  oldmarks: [W_, '(same ? w : { from: w.from, to: w.to })', '(w)'],
-  badmark: [W_, '        if (!token) throw error;', '        throw error;'],
-  downloses: [W_, "then = await page(halves[0], '');\n        left.splice(i, 1, ...halves);", "left.splice(i, 1);\n        then = await page(halves[0], '');"],
-  blocked: [W_, '    if (at) {\n      const mid', '    if (false) {\n      const mid'],
+  pastheld: [W_, ' && taken.get(w).every((p) => p.rows.every((r) => has(r._key)));', ';'],
+  neverends: [W_, 'return !!pages && !pages[pages.length - 1].next;', 'return !!pages;'],
+  fewowed: [W_, 'export const OWED_PAGES = 20;', 'export const OWED_PAGES = 4;'],
+  blocked: [W_, '[...left.filter((w) => w !== at), ...halves(at)]', '[...halves(at), ...left.filter((w) => w !== at)]'],
   emptystops: [W_, "got.next || '', rows: got.rows }]);\n    return got.next || '';", "got.next || '', rows: got.rows }]);\n    return got.rows.length ? got.next || '' : '';"],
   evicts: [C_, 'if (held || now.length + adds.length >= ROWS_MAX || bytes + takes > BYTES_MAX) { held += 1; continue; }', 'if (now.length + adds.length >= ROWS_MAX) now.pop();'],
   bytesblind: [C_, ' || bytes + takes > BYTES_MAX', ''],
@@ -35,12 +34,11 @@ const MUTS = {
   anyshape: [C_, 'if (list.length >= 5 && (', 'if (false && ('],
   readsbad: [C_, '(#\\d+$|unread:)', '(#\\d+$)'],
   sameid: [W_, 'if (!sure && (ids.size || !got.next)) same = false;', 'sure = true;'],
-  sameidmarks: [W_, 'if (!sure && (ids.size || !got.next)) same = false;', ''],
   nobeginning: [H_, "        check(await db.from('silo_build_reading').insert(", "        void ("],
   unsure: [W_, 'sure ? now - 1 : start', 'same ? now - 1 : start'],
   markfails: [W_, '} catch { /* not known', '} catch (e) { throw e; /* not known'],
   oneold: [W_, '    if (first.from >= start) throw error;', '    throw error;'],
-  neveralone: [W_, 'cut = !at.token &&', 'cut = false &&'],
+  neveralone: [W_, 'return w.to - w.from > 1 ? ', 'return false ? '],
   quietempty: [C_, "if (list === undefined && allowEmpty", 'if (false && allowEmpty'],
 };
 const MUT = process.env.SILO_BUILD_WINDOW_MUTATION || '';
@@ -119,8 +117,8 @@ test('over 200 matches in two days: the next runs read the rest, and then it is 
   assert.equal(t.rows.length, 200); assert.match(t.runs[0].note, /More matched; the next run reads on\./);
   // New mail arrives every day too, and goes first.
   box.threads.push(...mail(30, T0 + DAY, 60, 'n'));
-  assert.equal(await t.run(box, T0 + DAY), 'partial');
-  assert.equal(t.rows.length, 430);
+  assert.equal(await t.run(box, T0 + DAY), 'ok');
+  assert.equal(t.rows.length, 460);
   assert.equal(t.keys()[0], 'n0');
   assert.equal(await t.run(box, T0 + 2 * DAY), 'ok');
   whole(t, box);
@@ -135,6 +133,9 @@ test('the same second over a page boundary, and mail that turns up late at the e
   box.threads.push({ id: 'late', at: T0 - 5 }, { id: 'edge', at: T0 });
   await t.run(box, T0 + DAY); await t.run(box, T0 + 2 * DAY);
   whole(t, box);
+  // And where nothing is owed, so only the early start of the next stretch finds it.
+  const few = mailbox(mail(5, T0)), u = tracker(); await u.run(few, T0); assert.deepEqual(u.place.left, []);
+  few.threads.push({ id: 'late', at: T0 - 5 }); await u.run(few, T0 + DAY); whole(u, few);
 });
 
 test('an empty page with a next page is not the end', async () => {
@@ -207,16 +208,35 @@ test('the owner saves meanwhile: the rows and the place go in together on the ne
   await t.run(box, T0 + 3 * DAY); whole(t, box);
 });
 
-test('page marks that stopped working: read in shorter stretches, and it still finishes', async () => {
+test('no page mark of one run is used in the next', async () => {
   const box = mailbox(mail(900, T0, 180)), t = tracker();
-  await t.run(box, T0);
-  for (let d = 1; d <= 12 && (t.place.left.length || d === 1); d += 1) {
-    // Every mark kept overnight is refused; those handed out in the run work.
-    const real = box.read; const first = new Set(t.place.left.map((w) => w.token).filter(Boolean));
-    await t.run({ read: (q) => (first.has(q.args?.pageToken) ? Promise.resolve({ ok: false, error: 'Invalid page token.' }) : real(q)) }, T0 + d * DAY);
+  const once = (now) => ({ read: async (q) => { const p = q.args?.pageToken; assert.ok(!p || now.has(p), 'handed out in this run'); const r = await box.read(q); if (r.structured?.nextPageToken) now.add(r.structured.nextPageToken); return r; } });
+  for (let d = 0; d <= 3; d += 1) await t.run(once(new Set()), T0 + d * DAY);
+  assert.deepEqual(t.place.left, []); whole(t, box);
+});
+
+test('mail deleted or answered between two runs hides none of the rest', async () => {
+  for (const n of [1, 10, 60, 200]) {
+    const box = mailbox(mail(430, T0)), t = tracker(); await t.run(box, T0);
+    // Already read, so their rows stay; the pages behind them move up.
+    const gone = new Set(t.keys().slice(0, n)); box.threads = box.threads.filter((x) => !gone.has(x.id));
+    for (let d = 1; d <= 5; d += 1) await t.run(box, T0 + d * DAY);
+    assert.deepEqual(box.threads.filter((x) => !t.keys().includes(x.id)), [], `${n} deleted`);
+    assert.equal(t.rows.length, 430); assert.equal(new Set(t.told).size, 430); assert.deepEqual(t.place.left, []); assert.equal(t.runs.at(-1).outcome, 'ok');
   }
-  assert.deepEqual(t.place.left, []);
-  whole(t, box);
+  // Answered: an unread one moves to the front of its list, where the last run has been.
+  const box = mailbox(mail(430, T0)), t = tracker(); await t.run(box, T0); box.threads[300].at = T0 - 1;
+  await t.run(box, T0 + 2 * DAY); await t.run(box, T0 + 3 * DAY); whole(t, box);
+  assert.ok(t.place.left.every((w) => !('token' in w)));
+});
+
+test('more than one run can hold, and some of it deleted every day: cut shorter until it is all read', async () => {
+  const box = mailbox(mail(1500, T0, 100)), t = tracker(); await t.run(box, T0);
+  for (let d = 1; d <= 8; d += 1) {
+    const gone = new Set((t.place.mark?.ids || [])); box.threads = box.threads.filter((x) => !gone.has(x.id));
+    box.threads.push(...mail(3, T0 + d * DAY, 60, `e${d}_`)); await t.run(box, T0 + d * DAY);
+  }
+  assert.deepEqual(box.threads.filter((x) => !t.keys().includes(x.id)), []); assert.deepEqual(t.place.left, []);
 });
 
 test('a mailbox that goes down while the rest is read loses no place', async () => {

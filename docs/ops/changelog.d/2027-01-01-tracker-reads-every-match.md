@@ -10,4 +10,6 @@
 - One email that comes without its subject, or that cannot be read, no longer holds up the others: it has a row, and the run
   says so.
 - A connection signed in again to another account is noticed by its mail, and that account's recent days are read.
-- Not proven: a real mailbox. Gmail's page marks between days and its exact-second search are tested with made-up mail only.
+- What is left is read again from its beginning until one run reaches its end, so mail deleted or answered between two runs
+  does not make it skip others. A row removed from the tracker comes back if its stretch is still being read.
+- Not proven: a real mailbox. Gmail's exact-second search is tested with made-up mail only.
