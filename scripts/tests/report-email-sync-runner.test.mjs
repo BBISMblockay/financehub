@@ -6,7 +6,7 @@
 // to the next month, the delivery failed, and the runner moved on. So these
 // tests drive main() itself, with a fake Supabase client and a fake fetch.
 
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 process.env.SUPABASE_URL = 'https://example.supabase.co';
@@ -53,6 +53,10 @@ function fakeClient(schedules, log, afterSelect) {
     },
   };
 }
+
+// The schedule below is due 1 December. The clock is held there, or the next
+// slot stops being January once the real January arrives.
+mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-01T15:05:00.000Z') });
 
 const monthly = () => ([{
   id: 'S1', name: 'Monthly export', cadence_preset: 'month_first_0700',
