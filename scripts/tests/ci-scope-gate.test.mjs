@@ -812,7 +812,9 @@ test('each-guard starts a guard only where an unmutated run started there and pa
   assert.deepEqual(ran.slice(0, 6), ['control 0', 'control 0', 'control 1', 'control 1', 'control 2', 'control 2'], 'every start has its own controls, two at a time');
   assert.deepEqual(ran.slice(6).sort(), ['a 0', 'b 1', 'c 2', 'd 2']);
   // One of the two failing is enough, and a guard never runs without them.
-  const half = run('if [ -n "${M:-}" ]; then exit 1; fi; [ "$V2_TEST_START" != 1 ] || mkdir once 2>/dev/null');
+  // The shell makes the file itself (O_EXCL), so exactly one can. Two mkdir
+  // at the same moment did not reliably leave one failing on the CI image.
+  const half = run('if [ -n "${M:-}" ]; then exit 1; fi; [ "$V2_TEST_START" != 1 ] || ( set -C; : > once ) 2>/dev/null');
   assert.notEqual(half.status, 0, half.stdout);
   assert.doesNotMatch(half.stdout, /^guard /m);
   writeFileSync(join(cwd, 'starts'), 'a 0\nb 1\n'); writeFileSync(join(cwd, 'passed-0'), '');
