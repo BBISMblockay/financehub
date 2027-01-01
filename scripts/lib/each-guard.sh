@@ -15,13 +15,14 @@
 #
 # GUARD_STARTS=<file> (optional) lets a guard begin its suite at the part that
 # catches it, through V2_TEST_START; the suite still runs every other part after
-# it. Every start used has its own unmutated control, run in that same order.
+# it. Every start used has its own unmutated controls, as many side by side as
+# the sweep runs, all from that start: guards that share one run together too.
 set -uo pipefail
 
 if [ "${1:-}" = "--one" ]; then
   env_name=$2; limit=$3; suite=$4; name=$5
   # Written by this script for every guard, beside the controls it ran.
-  start=$(awk -v n="$name" '$1 == n { print $2 }' "$GUARD_LOGS/starts")
+  start=$(awk -v n="$name" '$1 "" == n "" { print $2 }' "$GUARD_LOGS/starts")
   [ -n "$start" ] && [ -f "$GUARD_LOGS/passed-$start" ] || { echo "::error::mutation $name has no passing control for its start"; exit 1; }
   log="$GUARD_LOGS/$name.log"
   began=$SECONDS
@@ -73,7 +74,8 @@ if [ "${1:-}" = "--one" ]; then
     echo "::error::mutation $name $why"; tail -20 "$log"
     exit 1
   fi
-  echo "guard $name $((SECONDS - began))s$([ "$start" = 0 ] || echo " from part $start")"
+  ended=$(sed -n 's/^ *Ended in part \([0-9]*\),.*/\1/p' "$log" | tail -1)
+  echo "guard $name $((SECONDS - began))s$([ "$start" = 0 ] || echo " from part $start")$([ "${ended:-$start}" = "$start" ] || echo ", caught in part $ended")"
   exit 0
 fi
 
@@ -91,9 +93,10 @@ else
   printf '%s 0\n' "$@" >"$GUARD_LOGS/starts"
 fi
 mapfile -t orders < <(awk '{ print $2 }' "$GUARD_LOGS/starts" | sort -nu)
-# Never fewer than the sweep runs at once, and always that many side by side.
-controls=("${orders[@]}")
-while [ $(( ${#controls[@]} % jobs )) != 0 ]; do controls+=("${orders[$(( ${#controls[@]} % ${#orders[@]} ))]}"); done
+controls=()
+for order in "${orders[@]}"; do
+  for ((i = 0; i < jobs; i++)); do controls+=("$order"); done
+done
 bad=0
 for ((from = 0; from < ${#controls[@]}; from += jobs)); do
   pids=()
@@ -102,9 +105,9 @@ for ((from = 0; from < ${#controls[@]}; from += jobs)); do
   done
   for i in "${!pids[@]}"; do
     n=$((from + i))
-    if wait "${pids[$i]}"; then touch "$GUARD_LOGS/passed-${controls[$n]}"
-    else bad=1; echo "::error::the unmutated suite fails with $jobs at once (from part ${controls[$n]})"; tail -20 "$GUARD_LOGS/control-$n.log"; fi
+    wait "${pids[$i]}" || { bad=1; echo "::error::the unmutated suite fails with $jobs at once (from part ${controls[$n]})"; tail -20 "$GUARD_LOGS/control-$n.log"; }
   done
+  [ "$bad" = 1 ] || touch "$GUARD_LOGS/passed-${controls[$from]}"
 done
 [ "$bad" = 0 ] || exit 1
 echo "Controls passed: ${#controls[@]} (from part ${orders[*]})"

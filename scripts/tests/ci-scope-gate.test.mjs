@@ -121,6 +121,8 @@ test('every Affiliate Studio guard and step belongs to a shard that runs', () =>
   assert.deepEqual(shards, shards.map((_, i) => i), 'shards count up from 0');
   assert.match(text, new RegExp(`name: Affiliate Studio guards \\(\\$\\{\\{ matrix\\.shard \\}\\}/${shards.length}\\)`));
   assert.equal(/each-guard-starts\.mjs share "\$starts" "\$\{\{ matrix\.shard \}\}" (\d+) \$all/.exec(text)?.[1], String(shards.length), 'the list is dealt over every shard');
+  for (const line of ['all="$all $m"', `mine=$(node scripts/lib/each-guard-starts.mjs share "$starts" "\${{ matrix.shard }}" ${shards.length} $all) || exit 1`,
+    "'node v2/tests/browser/affiliate-studio.test.js' -- $mine"]) assert.ok(text.split('\n').some((l) => l.trim() === line), `the whole list reaches the sweep: ${line}`);
   const steps = text.slice(text.indexOf('name: Install Chromium')).split(/^ {6}- /m).slice(1);
   assert.equal(steps.length, 3, 'the steps were found');
   steps.forEach((step, i) => {
@@ -807,8 +809,20 @@ test('each-guard starts a guard only where an unmutated run started there and pa
   const good = run('[ -z "${M:-}" ]');
   assert.equal(good.status, 0, good.stdout + good.stderr);
   const ran = readFileSync(join(cwd, 'ran'), 'utf8').trim().split('\n');
-  assert.deepEqual(ran.slice(0, 4).sort(), ['control 0', 'control 0', 'control 1', 'control 2'], 'every start has a control, two at a time');
-  assert.deepEqual(ran.slice(4).sort(), ['a 0', 'b 1', 'c 2', 'd 2']);
+  assert.deepEqual(ran.slice(0, 6), ['control 0', 'control 0', 'control 1', 'control 1', 'control 2', 'control 2'], 'every start has its own controls, two at a time');
+  assert.deepEqual(ran.slice(6).sort(), ['a 0', 'b 1', 'c 2', 'd 2']);
+  // One of the two failing is enough, and a guard never runs without them.
+  const half = run('if [ -n "${M:-}" ]; then exit 1; fi; [ "$V2_TEST_START" != 1 ] || mkdir once 2>/dev/null');
+  assert.notEqual(half.status, 0, half.stdout);
+  assert.doesNotMatch(half.stdout, /^guard /m);
+  writeFileSync(join(cwd, 'starts'), 'a 0\nb 1\n'); writeFileSync(join(cwd, 'passed-0'), '');
+  const one = (name) => spawnSync('bash', [fileURLToPath(new URL('scripts/lib/each-guard.sh', root)), '--one', 'M', '3', 'echo "  Ended in part 4, having started at 0"; exit 1', name],
+    { cwd, encoding: 'utf8', env: { ...process.env, GUARD_LOGS: cwd } });
+  assert.match(one('a').stdout, /^guard a \d+s, caught in part 4$/m);
+  for (const name of ['b', 'c']) {
+    assert.equal(one(name).status, 1);
+    assert.match(one(name).stdout, new RegExp(`mutation ${name} has no passing control`));
+  }
   const red = run('[ -z "${M:-}" ] && [ "$V2_TEST_START" != 2 ]');
   assert.notEqual(red.status, 0, 'one start that fails unmutated fails the sweep');
   assert.match(red.stdout, /unmutated suite fails with 2 at once \(from part 2\)/);

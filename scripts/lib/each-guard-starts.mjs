@@ -5,8 +5,8 @@
 //
 // The file lists, per start, the guards caught there. A guard it does not name
 // starts at 0, the plain order: the file only saves time, so it can be behind.
-// A start is never split over two shards: each start a shard uses costs it one
-// more unmutated control.
+// A start is never split over two shards: each start a shard uses costs it a
+// round of unmutated controls.
 import { readFileSync } from 'node:fs';
 
 const [mode, file, ...rest] = process.argv.slice(2);
