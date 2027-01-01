@@ -12,13 +12,17 @@ import { pathToFileURL } from 'node:url';
 
 const W_ = '_shared/silo-build-window.mjs', C_ = '_shared/silo-build-core.mjs', H_ = 'silo-build-run/handler.mjs';
 const MUTS = {
-  forgets: [W_, '    if (begun) open.push({ ...first, token: begun });', ''],
+  forgets: [W_, '    if (begun && !none) owe(first, begun);', ''],
   neveron: [W_, '    for (let n = 0, i = 0; i < left.length', '    for (let n = 0, i = 0; i < 0'],
   nooverlap: [W_, 'export const OVERLAP = HOUR;', 'export const OVERLAP = 0;'],
   gapskipped: [W_, 'was.to - OVERLAP, sure ? now - 1 : start)', 'now - 1, start)'],
-  pastheld: [W_, 'const gap = pages.find((p) => !p.rows.every((r) => has(r._key)));', 'const gap = null;'],
+  pastheld: [W_, 'const gap = pages.findIndex((p) => !p.rows.every((r) => has(r._key)));', 'const gap = -1;'],
   oldmarks: [W_, '(same ? w : { from: w.from, to: w.to })', '(w)'],
-  badmark: [W_, '        if (!token) throw error;', '        throw error;'],
+  badmark: [W_, 'if (refused && !token) throw refused;', 'if (refused) throw refused;'],
+  movedup: [W_, 'if (token && (refused || !still(w.ids, taken.get(w)[0].rows))) {', 'if (token && refused) {'],
+  movedkept: [W_, 'taken.delete(w); }', '}'],
+  emptystuck: [W_, 'return { cut: true };', 'return from;'],
+  nextpage: [W_, 'return last ? { token: last.token, ids: keys(last.rows).slice(-KNOWN) } : from;', 'if (gap < 0) return { token: pages[pages.length - 1].next, ids: keys(pages[pages.length - 1].rows).slice(-KNOWN) }; return last ? { token: last.token, ids: keys(last.rows).slice(-KNOWN) } : from;'],
   downloses: [W_, "then = await page(halves[0], '');\n        left.splice(i, 1, ...halves);", "left.splice(i, 1);\n        then = await page(halves[0], '');"],
   blocked: [W_, '    if (at) {\n      const mid', '    if (false) {\n      const mid'],
   emptystops: [W_, "got.next || '', rows: got.rows }]);\n    return got.next || '';", "got.next || '', rows: got.rows }]);\n    return got.rows.length ? got.next || '' : '';"],
@@ -34,8 +38,8 @@ const MUTS = {
   lostbad: [C_, "    if (!rows.some((x) => x._key === row._key)) rows.push(row);", "    if (ok) rows.push(row);"],
   anyshape: [C_, 'if (list.length >= 5 && (', 'if (false && ('],
   readsbad: [C_, '(#\\d+$|unread:)', '(#\\d+$)'],
-  sameid: [W_, 'if (!sure && (ids.size || !got.next)) same = false;', 'sure = true;'],
-  sameidmarks: [W_, 'if (!sure && (ids.size || !got.next)) same = false;', ''],
+  sameid: [W_, 'if (!sure && (got.rows.length || !got.next)) same = false;', 'sure = true;'],
+  sameidmarks: [W_, 'if (!sure && (got.rows.length || !got.next)) same = false;', ''],
   nobeginning: [H_, "        check(await db.from('silo_build_reading').insert(", "        void ("],
   unsure: [W_, 'sure ? now - 1 : start', 'same ? now - 1 : start'],
   markfails: [W_, '} catch { /* not known', '} catch (e) { throw e; /* not known'],
@@ -316,7 +320,7 @@ test('a place that cannot be understood is not half used, and a long list of str
   const got = await W.readOn({ stretch: { of: 'x', days: 2, pages: 2, args: (w) => w }, saved: { of: 'x', to: T0, left }, now: T0 + 50, readPage: async () => ({ rows: [], next: 'more' }) });
   const next = got.place(() => true);
   assert.equal(next.left.length, W.LEFT_MAX);
-  for (const w of left) assert.ok(next.left.some((x) => x.from <= w.from && x.to >= w.to), 'every second still owed');
+  for (const w of left) for (let s = w.from; s < w.to; s += 1) assert.ok(next.left.some((x) => x.from <= s && x.to > s), 'every second still owed');
 });
 
 /* ------------------------------------------------ one bad email among others */
@@ -386,4 +390,53 @@ test('the same account signed in again changes nothing, and one page a run is wh
   await t.run(box, T0 + 5 * DAY); const mark = t.place.mark; assert.ok(mark.ids.length);
   box.failAt = box.asked.length + 1;
   assert.equal(await t.run(box, T0 + 6 * DAY), 'ok'); assert.deepEqual(t.place.mark, mark); whole(t, box);
+});
+
+/* ---------------------------------------------- mail deleted after it was read */
+// A page mark may be a place in a list that has moved up since.
+const gone = (box, out) => { box.threads = box.threads.filter((x) => !out(x)); };
+const unread = (t, box) => box.threads.filter((x) => !t.keys().includes(x.id)).map((x) => x.id);
+const num = (x) => Number(x.id.replace(/\D/g, ''));
+for (const [what, out] of [
+  ['one email read', (x) => num(x) === 3], ['the last one read', (x) => num(x) === 199], ['some of them', (x) => num(x) < 20], ['most of them', (x) => num(x) < 45],
+  ['the whole page last read', (x) => num(x) >= 150 && num(x) < 200], ['all but the last page', (x) => num(x) < 150], ['every one read', (x) => num(x) < 200], ['some read and some not', (x) => num(x) % 3 === 0],
+]) test(`deleted after it was read, ${what}: none of the rest is skipped`, async () => {
+  const box = mailbox(mail(900, T0, 180)), t = tracker();
+  await t.run(box, T0); gone(box, out);
+  for (let d = 1; d <= 12; d += 1) await t.run(box, T0 + d * DAY);
+  assert.deepEqual(unread(t, box), []); assert.deepEqual(t.place.left, []);
+  assert.equal(new Set(t.keys()).size, t.rows.length); assert.equal(new Set(t.told).size, t.told.length);
+});
+
+test('mail moved up and the next read fails: its place is not taken from the moved page', async () => {
+  const box = mailbox(mail(900, T0, 180)), t = tracker();
+  await t.run(box, T0); gone(box, (x) => num(x) >= 20 && num(x) < 199);
+  const left = structuredClone(t.place.left);
+  // The mark's page, the new stretch's, the moved one, then it goes down.
+  box.failAt = box.asked.length + 4; await t.run(box, T0 + 3600);
+  assert.deepEqual(t.place.left.filter((w) => w.to === T0), left);
+  for (let d = 1; d <= 12; d += 1) await t.run(box, T0 + d * DAY);
+  assert.deepEqual(unread(t, box), []); assert.deepEqual(t.place.left, []);
+});
+
+test('page after page of nothing before the mail: it is reached', async () => {
+  // A page is four hours of the mailbox, mail in it or not.
+  const box = mailbox([{ id: 'far', at: T0 - 2 * DAY + 60 }]), t = tracker();
+  const read = async (q) => {
+    const [, from, to] = /after:(\d+) before:(\d+)/.exec(q.args.query).map(Number), end = Number(q.args.pageToken || to), at = Math.max(from, end - 4 * 3600);
+    return { ok: true, structured: { threads: box.threads.filter((x) => x.at >= at && x.at < end).map((x) => ({ id: x.id, subject: 's' })), ...(at > from ? { nextPageToken: String(at) } : {}) } };
+  };
+  for (let d = 0; d <= 8; d += 1) await t.run({ read }, T0 + d * 3600);
+  assert.deepEqual(unread(t, box), []);
+});
+
+test('deleted day after day while older mail is caught up with: none of the rest is skipped', async () => {
+  const box = mailbox(mail(1500, T0, 110)), t = tracker();
+  for (let d = 0; d <= 25; d += 1) {
+    box.threads.push(...mail(5, T0 + d * DAY, 60, 'n' + d + 'x'));
+    await t.run(box, T0 + d * DAY);
+    // A tenth of what is in the tracker, oldest and newest, leaves the mailbox.
+    const have = new Set(t.keys()); let i = 0; if (d < 12) gone(box, (x) => have.has(x.id) && (i += 1) % 10 === d % 10);
+  }
+  assert.deepEqual(unread(t, box), []); assert.deepEqual(t.place.left, []);
 });

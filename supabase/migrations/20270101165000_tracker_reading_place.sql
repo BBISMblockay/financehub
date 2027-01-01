@@ -7,7 +7,7 @@
 --
 -- The place and the rows are ONE save (silo_build_store_run_v3): both, or
 -- neither. Only the runner reads or writes it. It holds times, the mailbox's
--- own page marks and the ids of the last new mail, and no mail. Re-runnable.
+-- own page marks and the ids it knows its pages by, and no mail. Re-runnable.
 
 create table if not exists public.silo_build_reading (
   build_id uuid primary key references public.silo_builds(id) on delete cascade,
