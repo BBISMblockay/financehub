@@ -615,7 +615,7 @@ await test('the run log keeps whatever the widest window needs, and prunes past 
            ('silo_affiliate_autopay', now() - interval '2 days', now() - interval '2 days', 'ok');
   `);
   const res = (await one('select public.silo_cron_watchdog() as r')).r;
-  const left = await all("select job_key, round(extract(epoch from age(now(), started_at)) / 86400) as days from public.silo_cron_runs order by started_at");
+  const left = await all("select job_key, round(extract(epoch from now() - started_at) / 86400) as days from public.silo_cron_runs order by started_at");
 
   // The widest ACTIVE window is the monthly forecast run's 32 days, so the log
   // keeps 39. The 31-day row therefore SURVIVES -- it is the row a 32-day
